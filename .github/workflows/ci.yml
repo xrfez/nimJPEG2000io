@@ -1,7 +1,7 @@
-# Background check on every push, never a merge gate (.agents/workflow.md).
+# Background check on every push.
 # PUBLIC repositories only: every job is skipped in a private one, where GitHub bills the minutes
-# (Windows at twice, macOS at ten times the Linux rate; 2,000 free a month). Owner, 2026-12-09.
-# What it encodes (AGENTS.md, "Tests and CI"): tests also run NATIVELY on Windows, because
+# (Windows at twice, macOS at ten times the Linux rate; 2,000 free a month).
+# Tests also run NATIVELY on Windows, because
 # path names (long vs 8.3), memory-mapped files and line endings differ there; the .exe is
 # cross-built with zig as in the container, checked for stray DLLs, then run on Windows.
 name: CI
@@ -17,7 +17,7 @@ on:
 
 concurrency:                          # one run per branch at a time; a newer push WAITS (only the
   group: ci-${{ github.workflow }}-${{ github.ref }}   # newest waiting one is kept), so every run
-  cancel-in-progress: false           # finishes and says something (owner, 2026-12-17)
+  cancel-in-progress: false           # finishes and says something
 
 jobs:
   linux:
