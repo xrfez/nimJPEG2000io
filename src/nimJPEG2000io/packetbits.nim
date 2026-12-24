@@ -1,0 +1,238 @@
+## Reads stuffed packet header bits and incremental tag trees (T.800 B.10).
+
+import ./[budget, source, types]
+
+const MaxLevels = 64 # An int64 axis reaches one in at most 63 ceil-halvings.
+
+type
+  Bits* = object
+    ## Packet header cursor and buffered byte. The caller supplies the bytes on each read.
+    cursor: Cursor
+    current: uint8
+    left: int
+
+  Node = object
+    parent: int
+    lower: int
+    known: bool
+
+  Level = object
+    start, width, height: int
+
+  Tree* = object
+    ## Tag tree for one precinct and sub-band, with row-major leaves starting at zero.
+    ## Keep one owner for its budgeted storage and reuse it across packet headers.
+    nodes: seq[Node]
+    leaves, depth: int
+
+proc initBits*(
+    data: openArray[byte], span: Span, bits: var Bits
+): J2kStatus {.raises: [].} =
+  ## Starts a header at `span.offset` within `data`. A failed span check preserves `bits`.
+  var fresh: Bits
+  result = initCursor(data, span.offset, span.len, fresh.cursor)
+  if result == j2Ok:
+    bits = fresh
+
+proc refill(bits: var Bits, data: openArray[byte], budget: var Budget): J2kStatus =
+  var
+    cursor = bits.cursor
+    value: uint8
+  result = cursor.readU8(data, value)
+  if result == j2Ok:
+    # T.800 B.10.1: the MSB after FF is a stuffed zero, leaving seven payload bits.
+    let stuffed = bits.current == 0xFF
+    if stuffed and value >= 0x80:
+      result = j2BadPacket
+    else:
+      result = budget.charge(costWork, 1)
+      if result == j2Ok:
+        bits = Bits(cursor: cursor, current: value, left: 8 - int(stuffed))
+
+proc takeBit(bits: var Bits, value: var bool) {.inline.} =
+  dec bits.left
+  value = ((bits.current shr bits.left) and 1) != 0
+
+proc bit*(
+    bits: var Bits, data: openArray[byte], budget: var Budget, value: var bool
+): J2kStatus {.inline, raises: [].} =
+  ## Reads the next payload bit, most significant first. Charges one work unit per fetched byte.
+  ## Returns `j2CutData` at the span end or `j2BadPacket` for a nonzero stuffed MSB.
+  if bits.left != 0:
+    bits.takeBit(value)
+    result = j2Ok
+  else:
+    result = bits.refill(data, budget)
+    if result == j2Ok:
+      bits.takeBit(value)
+
+proc readBits*(
+    bits: var Bits,
+    data: openArray[byte],
+    count: int,
+    budget: var Budget,
+    value: var uint64,
+): J2kStatus {.raises: [].} =
+  ## Reads 0 to 64 payload bits as an unsigned integer. On failure, successful bits stay consumed
+  ## and `value` is unchanged.
+  if count < 0 or count > 64:
+    result = j2InvalidRequest
+  else:
+    var number = 0'u64
+    for i in 0 ..< count:
+      var one: bool
+      result = bits.bit(data, budget, one)
+      if result != j2Ok:
+        return
+      number = (number shl 1) or uint64(one)
+    value = number
+    result = j2Ok
+
+proc finish*(
+    bits: var Bits, data: openArray[byte], budget: var Budget, next: var int64
+): J2kStatus {.raises: [].} =
+  ## Discards padding and returns the absolute byte offset after the header in `next`.
+  ## A terminal FF requires one more byte with a zero MSB (T.800 B.10.1).
+  result =
+    if bits.current == 0xFF:
+      bits.refill(data, budget)
+    else:
+      j2Ok
+  if result == j2Ok:
+    bits.left = 0
+    next = bits.cursor.position
+
+proc treeLayout(
+    width, height: int64,
+    levels: var array[MaxLevels, Level],
+    depth: var int,
+    count: var int64,
+): J2kStatus =
+  # Include room for the sequence header in the native allocation size.
+  const MaxNodes = (int64(high(int)) - 2 * sizeof(int)) div sizeof(Node)
+  var
+    w = width
+    h = height
+  while true:
+    if w > (MaxNodes - count) div h:
+      return j2LimitReached
+    levels[depth] = Level(start: int(count), width: int(w), height: int(h))
+    count += w * h
+    inc depth
+    if w == 1 and h == 1:
+      break
+    w = w div 2 + w mod 2
+    h = h div 2 + h mod 2
+  result = j2Ok
+
+proc linkParents(nodes: var openArray[Node], levels: openArray[Level], depth: int) =
+  for level in 0 ..< depth - 1:
+    let
+      child = levels[level]
+      parent = levels[level + 1]
+    var index = child.start
+    for y in 0 ..< child.height:
+      let row = parent.start + (y div 2) * parent.width
+      for x in 0 ..< child.width:
+        nodes[index].parent = row + x div 2
+        inc index
+
+proc initTree*(
+    width, height: int64, budget: var Budget, tree: var Tree
+): J2kStatus {.raises: [].} =
+  ## Allocates a tree with positive dimensions after reserving memory for every level.
+  ## The tree must be empty. A refused request preserves the tree and budget.
+  if width <= 0 or height <= 0 or tree.nodes.len != 0:
+    result = j2InvalidRequest
+  else:
+    var
+      levels: array[MaxLevels, Level]
+      count: int64
+      depth: int
+    result = treeLayout(width, height, levels, depth, count)
+    if result == j2Ok:
+      result = budget.charge(costMemory, count * sizeof(Node))
+      if result == j2Ok:
+        tree = Tree(
+          nodes: newSeq[Node](int(count)), leaves: int(width * height), depth: depth
+        )
+        linkParents(tree.nodes, levels, depth)
+
+proc clear*(tree: var Tree) {.raises: [].} =
+  ## Forgets all decoded values while retaining the shape, storage, and reservation.
+  for node in tree.nodes.mitems:
+    node.lower = 0
+    node.known = false
+
+proc releaseTree*(tree: var Tree, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Drops the tree and returns its storage charge to the budget used by `initTree`.
+  result = budget.releaseMemory(int64(tree.nodes.len) * sizeof(Node))
+  if result == j2Ok:
+    tree = Tree()
+
+proc decodeNode(
+    bits: var Bits,
+    node: var Node,
+    data: openArray[byte],
+    inherited, threshold: int,
+    budget: var Budget,
+): J2kStatus =
+  # T.800 B.10.2: a parent's minimum is the starting bound for each child.
+  node.lower = max(node.lower, inherited)
+  while not node.known and node.lower < threshold:
+    result = budget.charge(costWork, 1)
+    if result != j2Ok:
+      return
+    result = bits.bit(data, budget, node.known)
+    if result != j2Ok:
+      return
+    node.lower += int(not node.known)
+  result = j2Ok
+
+proc below*(
+    bits: var Bits,
+    tree: var Tree,
+    data: openArray[byte],
+    leaf, threshold: int,
+    budget: var Budget,
+    found: var bool,
+): J2kStatus {.raises: [].} =
+  ## Reports whether the leaf value is strictly below `threshold`. Charges work for every node
+  ## on the path and every coded tree bit. Zero bits can raise a bound only up to the threshold.
+  ## On failure, the tree retains successfully read information and `found` is unchanged.
+  if leaf < 0 or leaf >= tree.leaves or threshold < 0:
+    result = j2InvalidRequest
+  else:
+    result = budget.charge(costWork, tree.depth)
+    if result == j2Ok:
+      var path {.noinit.}: array[MaxLevels, int] # Filled up to the depth just below.
+      path[0] = leaf
+      for level in 1 ..< tree.depth:
+        path[level] = tree.nodes[path[level - 1]].parent
+      var lower = 0
+      for level in countdown(tree.depth - 1, 0):
+        let index = path[level]
+        result = decodeNode(bits, tree.nodes[index], data, lower, threshold, budget)
+        if result != j2Ok:
+          return
+        lower = tree.nodes[index].lower
+      found = lower < threshold
+
+proc readValue*(
+    bits: var Bits,
+    tree: var Tree,
+    data: openArray[byte],
+    leaf, limit: int,
+    budget: var Budget,
+    value: var int,
+): J2kStatus {.raises: [].} =
+  ## Reads a tag value, such as the number of zero bit-planes (T.800 B.10.5).
+  ## Returns `j2BadPacket` if the value is at or above the exclusive `limit`, so a caller can tell
+  ## a damaged header from an exhausted budget. The zero bits read up to the limit stay consumed.
+  var found: bool
+  result = below(bits, tree, data, leaf, limit, budget, found)
+  if result == j2Ok:
+    if found:
+      value = tree.nodes[leaf].lower
+    else:
+      result = j2BadPacket
