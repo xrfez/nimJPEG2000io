@@ -44,7 +44,7 @@ grey97blocks.jp2 grey97blocks.r0.raw 61 43 1 8 0 lossy
 grey97size1x1.jp2 grey97size1x1.r0.raw 1 1 1 8 0 lossy
 grey97size1x9.jp2 grey97size1x9.r0.raw 1 9 1 8 0 lossy
 grey97size17x1.jp2 grey97size17x1.r0.raw 17 1 1 8 0 lossy
-grey97size2x2.jp2 grey97size2x2.r0.raw 2 2 1 8 0 lossy
+grey97size2x2.jp2 grey97size2x2.r0.raw 2 2 1 8 0 exact
 rgb97thin.jp2 rgb97thin.r0.raw 61 43 3 8 0 lossy
 rgb97tiles.jp2 rgb97tiles.r0.raw 61 43 3 8 0 lossy
 rgb97tiles.jp2 rgb97tiles.r1.raw 31 22 3 8 1 lossy
