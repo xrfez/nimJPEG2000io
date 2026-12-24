@@ -34,19 +34,24 @@ task winRelease, "Cross-compile the Windows .exe with zig cc (no MinGW)":
     "--passC:'-target x86_64-windows-gnu' --passL:'-target x86_64-windows-gnu' " &
     "-o:bin/nimJPEG2000io.exe " & main
 
-task test, "Run the test suite (tests/t*.nim, in parallel; names narrow it)":
-  # Everything after the word "test" on the command line goes to the tester.
-  var args = ""
+proc namesAfter(task: string): string =
+  ## Everything after the word `task` on the command line: test names and options for the tester.
   var seen = false
   for i in 1 .. paramCount():
-    if seen: args.add " " & quoteShell(paramStr(i))
-    elif paramStr(i) == "test": seen = true
-  selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim" & args
+    if seen:
+      result.add " " & quoteShell(paramStr(i))
+    elif paramStr(i) == task:
+      seen = true
 
-task asan, "Run the tests under AddressSanitizer (clang)":
+task test, "Run the test suite (tests/t*.nim, in parallel; names narrow it)":
+  selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim" &
+    namesAfter("test")
+
+task asan, "Run the tests under AddressSanitizer (clang; names narrow it)":
   selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim " &
     "--flags:'--cc:clang -d:useMalloc -d:noSignalHandler --debugger:native " &
-    "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address'"
+    "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address'" &
+    namesAfter("asan")
 
 task fmt, "Format every Nim file with nph (only when no one is editing them)":
   exec "nph src tests tools"
