@@ -1,5 +1,7 @@
-## Without boxes.nim the import fails. Removing header, parent, file or budget
-## checks misclassifies a box, exposes bytes beyond its bounds, or skips a work limit.
+## Without boxes.nim the import fails. Broken on purpose, one at a time, each seen to fail
+## here: the bound of the parent for a box and for its header, the bytes a cut parent lacks,
+## the least length of a header, LBox=0 kept to the top level, the end of the data, `done` on a
+## cut header, the end of the walk after a cut, and the work charge.
 
 import std/assertions
 import nimJPEG2000io/[boxes, budget, types]
@@ -16,12 +18,18 @@ const
     "\xB1\x76\xFF\xD9"
   Preamble =
     "\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A" &
-    "\x00\x00\x00\x14ftypjp2 \x00\x00\x00\x00jp2 " &
-    "\x00\x00\x00\x2Djp2h" &
+    "\x00\x00\x00\x14ftypjp2 \x00\x00\x00\x00jp2 " & "\x00\x00\x00\x2Djp2h" &
     "\x00\x00\x00\x16ihdr\x00\x00\x00\x09\x00\x00\x00\x01\x00\x01\x07\x07\x00\x00" &
     "\x00\x00\x00\x0Fcolr\x01\x00\x00\x00\x00\x00\x11"
   Codestream = 0x6A703263'u32
   Sentinel = Box(kind: 0xFFFFFFFF'u32, content: Span(offset: -1, len: -1))
+
+func box(kind: uint32, offset, len: int, missing = 0'u64): Box =
+  Box(kind: kind, content: Span(offset: offset, len: len), missing: missing)
+
+func parent(len: int, missing = 0'u64): Box =
+  ## A box whose content is the first `len` bytes of the data.
+  box(0, 0, len, missing)
 
 proc appendBe(data: var seq[byte], value: uint64, width: int) =
   for i in countdown(width - 1, 0):
@@ -45,145 +53,204 @@ proc wrapped(short: uint32): seq[byte] =
 proc workBudget(work: int64): Budget =
   doAssert initBudget(0, work, 0, result) == j2Ok
 
-proc checkChildren(data: openArray[byte], parent: Span, budget: var Budget) =
-  var cursor: BoxCursor
-  doAssert initBoxCursor(data, parent, cursor) == j2Ok
-  var done = true
-  var box = Sentinel
-  doAssert cursor.next(data, budget, box, done) == j2Ok and not done
-  doAssert box == Box(kind: 0x69686472'u32, content: Span(offset: 48, len: 14))
-  doAssert cursor.next(data, budget, box, done) == j2Ok and not done
-  doAssert box == Box(kind: 0x636F6C72'u32, content: Span(offset: 70, len: 7))
-  doAssert cursor.next(data, budget, box, done) == j2Ok and done,
-    "Nested walk must stop before the codestream sibling"
+type Expected = object
+  ## A box of the example file: where it starts, where its content starts, where it ends.
+  kind: uint32
+  start, content, stop: int
 
-proc checkPrefix(data: openArray[byte], zeroLength: bool, streamStart: int) =
-  const Kinds = [0x6A502020'u32, 0x66747970, 0x6A703268, Codestream]
-  const Starts = [0, 12, 32, Preamble.len]
-  let ends = [12, 32, Preamble.len, streamStart + Example.len]
-  let contentStarts = [8, 20, 40, streamStart]
+proc checkWalk(
+    data: openArray[byte],
+    cursor: var BoxCursor,
+    expected: openArray[Expected],
+    toEnd: bool,
+) =
+  ## Walks `data`, a prefix of a file whose boxes are `expected`. With `toEnd` the last one
+  ## has the length 0 and ends wherever the prefix ends.
+  var budget = workBudget(expected.len)
+  for i, want in expected:
+    var got = Sentinel
+    var done = false
+    let status = cursor.next(data, budget, got, done)
+    if data.len <= want.start:
+      doAssert status == j2Ok and done and got == Sentinel,
+        "a cut between boxes ends the walk"
+      return
+    if data.len < want.content:
+      doAssert status == j2CutData and done and got == Sentinel,
+        "a cut header gives no box"
+    else:
+      let stop = min(data.len, want.stop)
+      let missing =
+        if toEnd and i == expected.high:
+          0
+        else:
+          want.stop - stop
+      doAssert not done
+      doAssert got == box(want.kind, want.content, stop - want.content, uint64(missing))
+      doAssert status == (if missing > 0: j2CutData else: j2Ok)
+    if status == j2CutData:
+      break
+  var got = Sentinel
+  var done = false
+  doAssert cursor.next(data, budget, got, done) == j2Ok and done and got == Sentinel,
+    "the walk ends after the last box and after a cut, without a charge"
+
+proc checkPrefix(data: openArray[byte], toEnd: bool, stream: int) =
+  let file = [
+    Expected(kind: 0x6A502020, start: 0, content: 8, stop: 12),
+    Expected(kind: 0x66747970, start: 12, content: 20, stop: 32),
+    Expected(kind: 0x6A703268, start: 32, content: 40, stop: Preamble.len),
+    Expected(
+      kind: Codestream, start: Preamble.len, content: stream, stop: stream + Example.len
+    ),
+  ]
+  const Children = [
+    Expected(kind: 0x69686472, start: 40, content: 48, stop: 62),
+    Expected(kind: 0x636F6C72, start: 62, content: 70, stop: Preamble.len),
+  ]
   var cursor: BoxCursor
   doAssert initBoxCursor(data, cursor) == j2Ok
-  var budget = workBudget(6)
-  var done = true
-  for i, start in Starts:
-    var box = Sentinel
-    let status = cursor.next(data, budget, box, done)
-    if data.len == start:
-      doAssert status == j2Ok and done and box == Sentinel,
-        "End of parent must preserve the box and report done"
-      return
-    if data.len < contentStarts[i]:
-      doAssert status == j2CutData and not done and box == Sentinel,
-        "Incomplete top-level header must report cut data without a box"
-      return
-    let stop = min(data.len, ends[i])
-    let expected = if stop < ends[i] and not (zeroLength and i == 3): j2CutData else: j2Ok
-    doAssert status == expected and not done, "Unexpected status for a complete box header"
-    doAssert box == Box(
-      kind: Kinds[i], content: Span(offset: contentStarts[i], len: stop - contentStarts[i])
-    ), "Box must expose exactly its available content"
-    if i == 2 and status == j2Ok:
-      checkChildren(data, box.content, budget)
-    if i == 3:
-      for j in 0..<int(box.content.len):
-        doAssert data[streamStart + j] == byte(Example[j]), "J.10 codestream byte changed"
-    if status == j2CutData:
-      doAssert cursor.next(data, budget, box, done) == j2Ok and done,
-        "Cut payload must finish the walk"
-      return
-  var box = Sentinel
-  doAssert cursor.next(data, budget, box, done) == j2Ok and done and box == Sentinel
+  checkWalk(data, cursor, file, toEnd)
+  if data.len >= 40:
+    let have = min(data.len, Preamble.len)
+    let header = box(0x6A703268, 40, have - 40, uint64(Preamble.len - have))
+    doAssert initBoxCursor(data, header, cursor) == j2Ok
+    checkWalk(data.toOpenArray(0, have - 1), cursor, Children, toEnd = false)
+
+proc checkNext(
+    data: openArray[byte],
+    cursor: var BoxCursor,
+    status: J2kStatus,
+    expected: Box,
+    message: string,
+) =
+  ## One visit. `Sentinel` stands for no box.
+  var budget = workBudget(1)
+  var done = false
+  var got = Sentinel
+  doAssert cursor.next(data, budget, got, done) == status, message
+  doAssert got == expected, message
+  doAssert done == (status == j2CutData and expected == Sentinel), message
 
 proc checkBox(data: openArray[byte], status: J2kStatus, expected: Box) =
   var cursor: BoxCursor
   doAssert initBoxCursor(data, cursor) == j2Ok
-  var budget = workBudget(1)
-  var done = true
-  var box = Sentinel
-  doAssert cursor.next(data, budget, box, done) == status and not done,
-    "Unexpected status for top-level box length"
-  doAssert box == expected, "Unexpected top-level box content"
+  checkNext(data, cursor, status, expected, "top-level box")
 
-proc checkBadChild(data: openArray[byte], parent: Span, message: string) =
+proc checkChild(
+    data: openArray[byte],
+    parent: Box,
+    status: J2kStatus,
+    expected: Box,
+    message: string,
+) =
   var cursor: BoxCursor
   doAssert initBoxCursor(data, parent, cursor) == j2Ok
-  var budget = workBudget(1)
-  var done = true
-  var box = Sentinel
-  doAssert cursor.next(data, budget, box, done) == j2BadBox and not done, message
-  doAssert box == Sentinel, "Malformed child must preserve the box"
+  checkNext(data, cursor, status, expected, message)
 
 block jp2Prefixes:
   for short in [uint32(8 + Example.len), 1'u32, 0'u32]:
     let data = wrapped(short)
-    let streamStart = data.len - Example.len
-    for cut in 0..data.len:
-      checkPrefix(data.toOpenArray(0, cut - 1), short == 0, streamStart)
+    let stream = data.len - Example.len
+    for i, ch in Example:
+      doAssert data[stream + i] == byte(ch)
+    for cut in 0 .. data.len:
+      checkPrefix(data.toOpenArray(0, cut - 1), short == 0, stream)
 
 block lengths:
-  let empty = Box(kind: Codestream, content: Span(offset: 8, len: 0))
-  checkBox(header(0), j2Ok, empty)
-  checkBox(header(8), j2Ok, empty)
-  checkBox(header(9), j2CutData, empty)
-  for short in 2'u32..7'u32:
+  checkBox(header(0), j2Ok, box(Codestream, 8, 0))
+  checkBox(header(8), j2Ok, box(Codestream, 8, 0))
+  checkBox(header(9), j2CutData, box(Codestream, 8, 0, 1))
+  checkBox(header(15), j2CutData, box(Codestream, 8, 0, 7))
+  checkBox(header(16), j2CutData, box(Codestream, 8, 0, 8))
+  checkBox(header(high(uint32)), j2CutData, box(Codestream, 8, 0, high(uint32) - 8))
+  checkBox(header(1), j2BadBox, Sentinel) # XLBox 0
+  for short in 2'u32 .. 7'u32:
     checkBox(header(short), j2BadBox, Sentinel)
-  for extended in [0'u64, 7, 8, 15]:
+  for extended in 1'u64 .. 15'u64:
     checkBox(header(1, extended), j2BadBox, Sentinel)
-  checkBox(
-    header(1, 16), j2Ok, Box(kind: Codestream, content: Span(offset: 16, len: 0))
-  )
+  checkBox(header(1, 16), j2Ok, box(Codestream, 16, 0))
   for extended in [1'u64 shl 63, high(uint64)]:
-    var data = header(1, extended)
-    data.add 0xFF'u8
-    checkBox(data, j2CutData, Box(kind: Codestream, content: Span(offset: 16, len: 1)))
+    checkBox(
+      header(1, extended) & @[0xFF'u8], j2CutData, box(Codestream, 16, 1, extended - 17)
+    )
   let extended = header(1, 16)
   checkBox(extended.toOpenArray(0, 14), j2CutData, Sentinel)
 
 block parentBounds:
-  checkBadChild(header(9) & @[0'u8], Span(offset: 0, len: 8),
-    "A short child cannot take one byte from a sibling")
-  checkBadChild(header(1, 17) & @[0'u8], Span(offset: 0, len: 16),
-    "An extended child cannot take one byte from a sibling")
-  checkBadChild(header(1, high(uint64)), Span(offset: 0, len: 16),
-    "An extended child past both its parent and EOF must be a bad box")
-  checkBadChild(header(0), Span(offset: 0, len: 8), "Nested LBox=0 must be a bad box")
-  checkBadChild(header(8), Span(offset: 0, len: 7),
-    "A child's short header cannot cross its parent")
-  checkBadChild(header(1, 16), Span(offset: 0, len: 15),
-    "A child's extended header cannot cross its parent")
+  let sibling = @[0'u8]
+  checkChild(
+    header(9) & sibling, parent(9), j2Ok, box(Codestream, 8, 1), "fits exactly"
+  )
+  checkChild(header(9) & sibling, parent(8), j2BadBox, Sentinel, "one byte too long")
+  checkChild(
+    header(1, 17) & sibling, parent(16), j2BadBox, Sentinel, "XLBox one too long"
+  )
+  for extended in [1'u64 shl 63, high(uint64)]:
+    checkChild(header(1, extended), parent(16), j2BadBox, Sentinel, "huge XLBox")
+  checkChild(header(0), parent(8), j2BadBox, Sentinel, "LBox=0 in a superbox")
+  checkChild(header(8), parent(7), j2BadBox, Sentinel, "header over the parent's end")
+  checkChild(
+    header(1, 16), parent(15), j2BadBox, Sentinel, "XLBox over the parent's end"
+  )
+
+block cutParent:
+  checkChild(
+    header(12), parent(8, 4), j2CutData, box(Codestream, 8, 0, 4), "ends with it"
+  )
+  checkChild(header(13), parent(8, 4), j2BadBox, Sentinel, "one byte past a cut parent")
+  checkChild(
+    header(1, high(uint64)),
+    parent(16, high(uint64) - 16),
+    j2CutData,
+    box(Codestream, 16, 0, high(uint64) - 16),
+    "the longest child of the longest parent",
+  )
+  checkChild(
+    header(12) & @[0'u8, 0, 0, 0],
+    parent(10, 2),
+    j2CutData,
+    box(Codestream, 8, 2, 2),
+    "content stays inside the parent's span when the data goes on",
+  )
+  let data = header(1, 16)
+  checkChild(data.toOpenArray(0, 5), parent(6, 2), j2CutData, Sentinel, "cut header")
+  checkChild(
+    data.toOpenArray(0, 5), parent(6, 1), j2BadBox, Sentinel, "7 bytes, no header"
+  )
+  checkChild(data.toOpenArray(0, 14), parent(15, 1), j2CutData, Sentinel, "cut XLBox")
+  checkChild(
+    data.toOpenArray(0, 11), parent(12, 3), j2BadBox, Sentinel, "15 bytes, no XLBox"
+  )
 
 block cursorSetup:
   let data = header(8)
   var cursor: BoxCursor
   var budget = workBudget(0)
   var done = false
-  var box = Sentinel
-  doAssert initBoxCursor(data, Span(offset: 8, len: 0), cursor) == j2Ok
-  doAssert initBoxCursor(data, Span(offset: -1, len: 0), cursor) == j2InvalidRequest
-  doAssert initBoxCursor(data, Span(offset: 8, len: 1), cursor) == j2CutData
-  doAssert cursor.next(data, budget, box, done) == j2Ok and done and box == Sentinel,
-    "Empty child span must finish without a work charge or box"
+  var got = Sentinel
+  doAssert initBoxCursor(data, box(0, 8, 0), cursor) == j2Ok
+  doAssert initBoxCursor(data, box(0, -1, 0), cursor) == j2InvalidRequest
+  doAssert initBoxCursor(data, box(0, 8, 1), cursor) == j2CutData
+  doAssert cursor.next(data, budget, got, done) == j2Ok and done and got == Sentinel,
+    "an empty parent ends at once and costs nothing"
 
   let toEnd = header(0)
   doAssert initBoxCursor(toEnd, cursor) == j2Ok
-  doAssert initBoxCursor(toEnd, Span(offset: 8, len: 1), cursor) == j2CutData
-  budget = workBudget(1)
-  doAssert cursor.next(toEnd, budget, box, done) == j2Ok and not done,
-    "Failed child setup must preserve top-level scope"
+  doAssert initBoxCursor(toEnd, box(0, 8, 1), cursor) == j2CutData
+  checkNext(
+    toEnd, cursor, j2Ok, box(Codestream, 8, 0), "a refused parent keeps the cursor"
+  )
 
 block shortenedBuffer:
+  # Against the contract, but it must not give a span outside the bytes.
   let data = header(9) & @[0xFF'u8]
-  var cursor: BoxCursor
-  var budget = workBudget(2)
-  var done = true
-  var box = Sentinel
-  doAssert initBoxCursor(data, Span(offset: 0, len: 9), cursor) == j2Ok
-  doAssert cursor.next(data.toOpenArray(0, 6), budget, box, done) == j2CutData and
-    box == Sentinel, "Missing file bytes must report a cut header inside a valid parent"
-  doAssert cursor.next(data.toOpenArray(0, 7), budget, box, done) == j2CutData and
-    box == Box(kind: Codestream, content: Span(offset: 8, len: 0)),
-    "Missing file bytes must shorten content inside a valid parent"
+  for (have, expected) in [(7, Sentinel), (8, box(Codestream, 8, 0, 1))]:
+    var cursor: BoxCursor
+    doAssert initBoxCursor(data, parent(9), cursor) == j2Ok
+    checkNext(
+      data.toOpenArray(0, have - 1), cursor, j2CutData, expected, "shorter data"
+    )
 
 block budgetLimit:
   let data = header(8) & header(8)
@@ -191,12 +258,14 @@ block budgetLimit:
   doAssert initBoxCursor(data, cursor) == j2Ok
   var budget = workBudget(1)
   var done = true
-  var box = Sentinel
-  doAssert cursor.next(data, budget, box, done) == j2Ok and not done
-  doAssert box.content == Span(offset: 8, len: 0)
-  doAssert cursor.next(data, budget, box, done) == j2LimitReached and not done,
+  var got = Sentinel
+  doAssert cursor.next(data, budget, got, done) == j2Ok and not done
+  doAssert got.content == Span(offset: 8, len: 0)
+  doAssert cursor.next(data, budget, got, done) == j2LimitReached and not done,
     "Each box visit must charge one unit of work"
-  doAssert box.content == Span(offset: 8, len: 0), "A refused charge must preserve the box"
+  doAssert got.content == Span(offset: 8, len: 0),
+    "A refused charge must preserve the box"
   budget = workBudget(1)
-  doAssert cursor.next(data, budget, box, done) == j2Ok and not done
-  doAssert box.content == Span(offset: 16, len: 0), "A refused charge must preserve the cursor"
+  doAssert cursor.next(data, budget, got, done) == j2Ok and not done
+  doAssert got.content == Span(offset: 16, len: 0),
+    "A refused charge must preserve the cursor"

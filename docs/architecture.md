@@ -14,6 +14,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands and synthesis windows.
 - `boxes.nim` walks bounded JP2 box spans and preserves available content from cut boxes.
+- `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
