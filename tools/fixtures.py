@@ -15,18 +15,24 @@ from PIL import Image, ImageFile, features
 WIDTH, HEIGHT = 61, 43  # odd, so that every level of the wavelet has an uneven split
 
 
-def picture(channels, width=WIDTH, height=HEIGHT, top=255):
-    """Ramps, a hard edge, single extreme samples and a little noise; the same on every run."""
+def picture(channels, width=WIDTH, height=HEIGHT, top=255, shift=(0, 0)):
+    """Ramps, a hard edge, single extreme samples and a little noise; the same on every run.
+
+    shift moves the coordinates the ramps, the edge and the extremes are computed from.
+    (0, 0) keeps every other picture byte for byte the same.
+    """
     seed, samples = 1, []
+    x0, y0 = shift
     for y in range(height):
         for x in range(width):
+            sx, sy = x + x0, y + y0
             for c in range(channels):
                 seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-                value = (x * (3 + c) + y * (5 - c)) * top // 512 + (seed >> 16) % (top // 16)
-                if width // 4 <= x < width // 2 and height // 4 <= y < height // 2:
+                value = (sx * (3 + c) + sy * (5 - c)) * top // 512 + (seed >> 16) % (top // 16)
+                if width // 4 <= sx < width // 2 and height // 4 <= sy < height // 2:
                     value = (top, top // 6, top // 3, top // 2)[c]
-                if (x + 2 * y + c) % 97 == 0:
-                    value = (0, top)[(x + y) & 1]
+                if (sx + 2 * sy + c) % 97 == 0:
+                    value = (0, top)[(sx + sy) & 1]
                 samples.append(min(max(value, 0), top))
     if top > 255:
         data = b"".join(s.to_bytes(2, "little") for s in samples)
@@ -64,9 +70,12 @@ def main(out):
                 f.write(decoded.tobytes())
             bits = 16 if decoded.mode.startswith("I") else 8
             whole = options.get("quality_layers", [1])[-1] == 1  # nothing thrown away
-            kind = "exact" if whole and not options.get("irreversible") else "lossy"
+            # Full size and equal to the source is exact even with the irreversible
+            # transform. A reduction keeps the label the options give.
+            equal = reduction == 0 and decoded.tobytes() == image.tobytes()
+            kind = "exact" if (whole and not options.get("irreversible")) or equal else "lossy"
             if reduction == 0 and kind == "exact":
-                assert decoded.tobytes() == image.tobytes(), name
+                assert equal, name
             channels = len(decoded.getbands())
             lines.append(f"{file} {raw} {decoded.width} {decoded.height} {channels} {bits} {reduction} {kind}")
 
@@ -80,8 +89,9 @@ def main(out):
         save(f"rgb{kind}raw", rgb, no_jp2=True, mct=1, **both)
         save(f"grey{kind}level0", grey, num_resolutions=1, **both)
         save(f"grey{kind}blocks", grey, codeblock_size=(4, 16), **both)
+        # (0, 0) is nearly black and the 1x1 is 0. (80, 0) is the mid-range ramp.
         for width, height in ((1, 1), (1, 9), (17, 1), (2, 2)):
-            save(f"grey{kind}size{width}x{height}", picture(1, width, height), **both)
+            save(f"grey{kind}size{width}x{height}", picture(1, width, height, shift=(80, 0)), **both)
         # 61 = 2 * 30 + 1 and 43 = 2 * 21 + 1: the last tiles are one sample wide or high
         save(f"rgb{kind}thin", rgb, tile_size=(30, 21), mct=1, **small, **both)
         # Read small only where every tile corner divides by the step: Pillow 13.0.0 writes past

@@ -12,6 +12,7 @@ const
 
 type
   Kind* = enum
+    ## exact or lossy, the comparison the manifest asks for.
     kExact = "exact"
     kLossy = "lossy"
 
@@ -28,12 +29,12 @@ type
     x*, y*: int ## where `largest` first occurs; 0, 0 when the channel is equal
     mse*: float ## mean squared error
 
-  Comparison* = object
+  Comparison* = object ## Differences per channel, or why nothing was compared.
     problem*: string ## why nothing was compared; empty otherwise
     channels*: seq[Difference] ## empty when there is a `problem`
     channel*: int ## the first channel with the largest difference of all
 
-  Verdict* = object
+  Verdict* = object ## Whether samples are close enough to the reference.
     same*: bool
     why*: string ## the picture and what differs; empty when `same`
 
@@ -69,9 +70,11 @@ proc bytesOf(name: string): seq[byte] =
   result = @(text.toOpenArrayByte(0, text.high))
 
 proc fileBytes*(r: Reference): seq[byte] =
+  ## The bytes of the JPEG 2000 file.
   bytesOf(r.file)
 
 proc sampleBytes*(r: Reference): seq[byte] =
+  ## The bytes of the decoded samples.
   bytesOf(r.samples)
 
 proc sample(data: openArray[byte], i, bits: int): int =
