@@ -3,19 +3,20 @@
 type
   J2kStatus* = enum
     ## Outcome of a JPEG 2000 operation.
-    j2Ok
-    j2NotJpeg2000
-    j2BadBox
-    j2BadHeader
-    j2BadPacket
-    j2CutData
+    j2Ok ## The operation succeeded.
+    j2NotJpeg2000 ## The bytes are not a JPEG 2000 image.
+    j2BadBox ## A box in the file's wrapper is present but not legal.
+    j2BadHeader ## A header field is present but not legal.
+    j2BadPacket ## A packet is present, but its header or body is not legal.
+    j2CutData ## The file ends before bytes a length or marker requires.
     j2DamagedData
-    j2UnsupportedFeature
-    j2InvalidRequest
-    j2LimitReached
-    j2BufferTooSmall
-    j2IoFailed
-    j2Stopped
+      ## Image data is long enough to read, but inconsistent, and not one bad packet.
+    j2UnsupportedFeature ## The headers name a feature this version does not decode.
+    j2InvalidRequest ## The caller's options are not a request that can be attempted.
+    j2LimitReached ## The image would pass a width, height, sample, byte or work limit.
+    j2BufferTooSmall ## The caller's output buffer cannot hold the pixels.
+    j2IoFailed ## The image data could not be read.
+    j2Stopped ## The caller asked the operation to stop.
 
   J2kFeature* = enum
     ## Feature named when a decoder cannot handle it.
@@ -69,19 +70,20 @@ type
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
     j2fJpx = "the JPX file format"
-    j2fPart2AnnexA = "JPEG 2000 Part 2 Annex A"
-    j2fPart2AnnexB = "JPEG 2000 Part 2 Annex B"
-    j2fPart2AnnexC = "JPEG 2000 Part 2 Annex C"
-    j2fPart2AnnexD = "JPEG 2000 Part 2 Annex D"
-    j2fPart2AnnexE = "JPEG 2000 Part 2 Annex E"
-    j2fPart2AnnexF = "JPEG 2000 Part 2 Annex F"
-    j2fPart2AnnexG = "JPEG 2000 Part 2 Annex G"
-    j2fPart2AnnexH = "JPEG 2000 Part 2 Annex H"
-    j2fPart2AnnexI = "JPEG 2000 Part 2 Annex I"
-    j2fPart2AnnexJ = "JPEG 2000 Part 2 Annex J"
-    j2fPart2AnnexK = "JPEG 2000 Part 2 Annex K"
-    j2fPart2AnnexL = "JPEG 2000 Part 2 Annex L"
-    j2fPart2AnnexP = "JPEG 2000 Part 2 Annex P"
+    j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)"
+    j2fPart2AnnexB = "variable DC offsets (JPEG 2000 Part 2, Annex B)"
+    j2fPart2AnnexC = "variable scalar quantisation (JPEG 2000 Part 2, Annex C)"
+    j2fPart2AnnexD = "trellis-coded quantisation (JPEG 2000 Part 2, Annex D)"
+    j2fPart2AnnexE = "visual masking (JPEG 2000 Part 2, Annex E)"
+    j2fPart2AnnexF = "custom wavelet decompositions (JPEG 2000 Part 2, Annex F)"
+    j2fPart2AnnexG =
+      "custom wavelet filters, whole-sample symmetric (JPEG 2000 Part 2, Annex G)"
+    j2fPart2AnnexH = "custom wavelet filters, arbitrary (JPEG 2000 Part 2, Annex H)"
+    j2fPart2AnnexI = "single-sample overlap (JPEG 2000 Part 2, Annex I)"
+    j2fPart2AnnexJ = "multiple component transforms (JPEG 2000 Part 2, Annex J)"
+    j2fPart2AnnexK = "non-linear point transforms (JPEG 2000 Part 2, Annex K)"
+    j2fPart2AnnexL = "regions of interest by scaling (JPEG 2000 Part 2, Annex L)"
+    j2fPart2AnnexP = "block coder extensions (JPEG 2000 Part 2, Annex P)"
     j2fMotionJpeg2000 = "Motion JPEG 2000 (Part 3)"
     j2fJpip = "the JPEG 2000 Interactive Protocol (JPIP, Part 9)"
     j2fPart10 = "volumetric JPEG 2000 (Part 10)"
@@ -89,19 +91,44 @@ type
   J2kRect* = object ## Half-open rectangle expressed as a top-left position and size.
     x*, y*, width*, height*: int64
 
+const
+  DefaultMaxWidth* = 4_294_967_295'i64
+    ## Limit used when maxWidth is zero: 2^32 - 1 points on the reference grid.
+  DefaultMaxHeight* = 4_294_967_295'i64
+    ## Limit used when maxHeight is zero: 2^32 - 1 points on the reference grid.
+  DefaultMaxSamples* = 67_108_864'i64
+    ## Limit used when maxSamples is zero: 2^26 output samples.
+  DefaultMaxBytes* = 536_870_912'i64
+    ## Limit used when maxBytes is zero: 512 MiB of live workspace.
+  DefaultMaxWork* = 4_294_967_296'i64
+    ## Limit used when maxWork is zero: 2^32 decoding work units.
+
+type
   J2kOptions* = object
     ## Selects the region, resolution, and resource limits for an operation.
     reduce*: int
-      ## Number of highest resolution levels to skip. Zero keeps full resolution.
+      ## Highest resolution levels to skip. Each step halves width and height.
+      ## The bound is mainLevels unless a tile or component has fewer.
+      ## Zero keeps the full resolution.
     region*: J2kRect
       ## Full-resolution rectangle relative to the image origin. All zero selects
       ## the whole picture.
     stop*: proc(): bool {.gcsafe, raises: [].} ## Optional callback. Return true to stop.
-    maxWidth*: int64 = 4_294_967_295'i64 ## Maximum source width on the reference grid.
-    maxHeight*: int64 = 4_294_967_295'i64 ## Maximum source height on the reference grid.
-    maxSamples*: int64 = 67_108_864'i64 ## Maximum output samples across all channels.
-    maxBytes*: int64 = 536_870_912'i64 ## Maximum live workspace bytes (512 MiB).
-    maxWork*: int64 = 4_294_967_296'i64 ## Maximum decoding work units.
+    maxWidth*: int64
+      ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
+      ## A negative value is an invalid request.
+    maxHeight*: int64
+      ## Maximum source height on the reference grid. Zero means DefaultMaxHeight.
+      ## A negative value is an invalid request.
+    maxSamples*: int64
+      ## Maximum output samples across all channels. Zero means DefaultMaxSamples.
+      ## A negative value is an invalid request.
+    maxBytes*: int64
+      ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
+      ## A negative value is an invalid request.
+    maxWork*: int64
+      ## Maximum decoding work units. Zero means DefaultMaxWork.
+      ## A negative value is an invalid request.
 
   J2kWrapper* = enum
     ## Container identified in the input.
@@ -125,6 +152,10 @@ type
     enumCs*: uint32
       ## Original EnumCS for an enumerated specification, including unknown codes.
       ## Zero for an ICC specification.
+    precedence*: int8
+      ## The file's precedence (T.800 I.5.3.3). To be ignored for a JP2; meant for JPX.
+    approximation*: uint8
+      ## The file's approximation (T.800 I.5.3.3). To be ignored for a JP2; meant for JPX.
     iccProfile*: seq[byte] ## The embedded profile bytes when specified.
 
   J2kComponent* = object
@@ -148,20 +179,38 @@ type
     association*: uint16
       ## Colour index, with 0 for the whole image and 65535 for no association.
 
+  J2kOutputChannel* = object ## One channel of the interleaved output.
+    offset*: int64 ## Byte offset of this channel within one pixel.
+    depth*: int64 ## Bits in the sample, including the sign bit when signed.
+    signed*: bool
+      ## True when the sample is two's complement; otherwise it is zero-extended.
+    bytes*: int64
+      ## Stored width of one sample: 1, 2, 4 or 8. Samples of 2, 4 or 8 bytes
+      ## are little-endian.
+
   J2kInfo* = object ## Describes the source and the requested interleaved output.
     image*: J2kRect
-      ## Source origin and dimensions on the full-resolution reference grid.
+      ## Source origin and size. The reference grid is the full-resolution plane
+      ## the image and its tiles are placed on; positions increase to the right
+      ## and down (T.800 B.2).
     firstTile*: J2kRect ## Tile-grid origin and nominal tile size on the reference grid.
     tilesAcross*, tilesDown*: int64 ## Tile counts along the two axes.
     components*: seq[J2kComponent] ## In codestream order.
-    mainLevels*: int64 ## Decomposition levels from the main COD default (T.800 A.6.1).
+    mainLevels*: int64
+      ## Decomposition levels from the main COD default (T.800 A.6.1).
+      ## The bound on reduce, unless a tile or component has fewer.
     mainLayers*: int64 ## Quality layers from the main COD default (T.800 A.6.1).
     wrapper*: J2kWrapper
     colourSpaces*: seq[J2kColourSpace]
       ## In declaration order. Empty for a bare codestream.
-    channels*: seq[J2kChannel] ## Channel definitions, including opacity associations.
+    channels*: seq[J2kChannel]
+      ## Never empty once the header was read. With no channel definition box
+      ## in a JP2, one row a channel (colour 1, 2, 3 in order, T.800 I.5.3.6).
+      ## For a bare codestream, one row a channel of kind j2chUnspecified.
     output*: J2kRect ## Output rectangle on the reduced reference grid.
-    channelOffsets*: seq[int64] ## Byte offsets within a pixel, in output channel order.
+    outputChannels*: seq[J2kOutputChannel]
+      ## One record per output channel, in output order. Samples of 2, 4 or 8
+      ## bytes are little-endian.
     pixelStride*: int64 ## Bytes per interleaved pixel. Rows are tightly packed.
     incomplete*: bool ## The codestream legally omits some encoded image contributions.
 
@@ -173,12 +222,18 @@ type
     written*: int
       ## Bytes of output produced. A cut or damaged decode keeps the pixels it produced.
       ## Zero for a peek, a refusal, a limit, a stop, or a decode that produced no pixels.
-    feature*: J2kFeature ## The reason for a j2UnsupportedFeature status.
+    feature*: J2kFeature
+      ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.
     box*: uint32 ## JP2 box type code at the failure, or zero when unavailable.
 
   Span* = object ## A byte range in the caller's buffer, expressed as offset and length.
     offset*, len*: int64
+
+func limitInForce*(value, defaultLimit: int64): int64 {.inline, raises: [].} =
+  ## The limit in force for one options field. Zero means `defaultLimit`.
+  ## A negative value is an invalid request and is returned unchanged.
+  if value == 0: defaultLimit else: value
 
 func ok*(r: J2kResult): bool {.inline, raises: [].} =
   ## Returns true when the operation succeeded.
@@ -202,8 +257,9 @@ func describe*(status: J2kStatus): string {.raises: [].} =
   of j2Stopped: "The operation was stopped."
 
 func describe*(r: J2kResult): string {.raises: [].} =
-  ## Returns a sentence about the outcome, naming the feature on an unsupported result.
-  if r.status == j2UnsupportedFeature:
+  ## Returns a sentence about the outcome. An unsupported result names its
+  ## feature, except j2fUnspecified, which reads like describe(status).
+  if r.status == j2UnsupportedFeature and r.feature != j2fUnspecified:
     result = "This decoder does not support " & $r.feature & "."
   else:
     result = describe(r.status)

@@ -7,7 +7,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
 - `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C).
-- `types.nim` defines the public options, image information, outcomes, and messages, plus byte spans.
+- `types.nim` defines the public options, image information, outcomes, and
+  messages, plus byte spans.
 - `budget.nim` checks count arithmetic and enforces limits on live bytes, work, and output samples.
 - `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes.
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
