@@ -1,4 +1,4 @@
-## Status values shared by JPEG 2000 modules.
+## Status values and byte ranges shared by JPEG 2000 modules.
 
 type J2kStatus* = enum
   ## Outcome of a JPEG 2000 operation.
@@ -15,6 +15,10 @@ type J2kStatus* = enum
   j2BufferTooSmall
   j2IoFailed
   j2Stopped
+
+type Span* = object
+  ## A byte range in the caller's buffer, expressed as offset and length.
+  offset*, len*: int64
 
 func describe*(status: J2kStatus): string {.raises: [].} =
   ## Returns a short message suitable for showing to the caller.

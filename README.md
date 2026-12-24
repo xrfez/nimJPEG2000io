@@ -4,6 +4,7 @@ A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be
 
 The internal modules share status codes with user-readable messages.
 A single budget tracks live memory, work, and output samples against caller limits.
+Reads stay within byte spans over caller-owned buffers.
 See the [architecture](docs/architecture.md).
 
 ## Build
