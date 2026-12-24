@@ -155,7 +155,7 @@ func signContribution*(
 ): SignContribution {.inline, raises: [].} =
   ## Combines two neighbours along one axis (T.800 Table D.2). Index by their
   ## signs, using −1 for negative, 0 for insignificant, and 1 for positive.
-  ## The counts must be within their ranges, because -d:danger does not check them.
+  ## The signs must be within their ranges, because -d:danger does not check them.
   SignContributions[a][b]
 
 func signContext*(
@@ -163,7 +163,7 @@ func signContext*(
 ): SignContext {.inline, raises: [].} =
   ## Returns the sign context and XOR bit from T.800 Table D.3, indexed by
   ## horizontal contribution then vertical contribution, each from −1 to 1.
-  ## The counts must be within their ranges, because -d:danger does not check them.
+  ## The contributions must be within their ranges, because -d:danger does not check them.
   SignContexts[horizontal][vertical]
 
 func refinementContext*(

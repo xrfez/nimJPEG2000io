@@ -6,6 +6,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `src/nimJPEG2000io.nim`: the entry module.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
+- `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C).
 - `types.nim` defines status codes and their messages.
 - `types.nim` defines status codes, their messages, and byte spans.
 - `budget.nim` checks count arithmetic and enforces limits on live bytes, work, and output samples.
