@@ -1,5 +1,7 @@
 ## Checks the entropy tables against T.800 C.2 and D.1–D.4, D.7.
 ## With tables.nim absent, the test fails to build at its import.
+## A wrong NMPS or NLPS fails that row's equality. Seen failing: NMPS of
+## state 5 set to 37, NLPS of state 13 set to 20, NLPS of state 4 set to 9.
 
 import std/assertions
 import nimJPEG2000io/tables
@@ -22,6 +24,20 @@ const BinaryQe = [
   0b0000_0000_1000_0101, 0b0000_0000_0100_1001, 0b0000_0000_0010_0101,
   0b0000_0000_0001_0101, 0b0000_0000_0000_1001, 0b0000_0000_0000_0101,
   0b0000_0000_0000_0001, 0b0101_0110_0000_0001,
+]
+
+# Independent transcription of the NMPS column of T.800 Table C.2.
+const Nmps: array[47, int] = [
+  1, 2, 3, 4, 5, 38, 7, 8, 9, 10, 11, 12, 13, 29, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+  24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+  45, 45, 46,
+]
+
+# Independent transcription of the NLPS column of T.800 Table C.2.
+const Nlps: array[47, int] = [
+  1, 6, 9, 12, 29, 33, 6, 14, 14, 14, 17, 18, 20, 21, 14, 14, 15, 16, 17, 18, 19, 19,
+  20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+  41, 42, 43, 46,
 ]
 
 func lhRule(h, v, d: int): int =
@@ -63,12 +79,13 @@ func hhRule(axial, d: int): int =
 proc main*() =
   block arithmeticStates:
     doAssert MqStates.len == BinaryQe.len
+    doAssert MqStates.len == Nmps.len
+    doAssert MqStates.len == Nlps.len
     for i, state in MqStates:
       doAssert int(state.qe) == BinaryQe[i], "Qe at state " & $i
-      doAssert int(state.nextMps) in 0 .. 46, "NMPS at state " & $i
-      doAssert int(state.nextLps) in 0 .. 46, "NLPS at state " & $i
+      doAssert int(state.nextMps) == Nmps[i], "NMPS at state " & $i
+      doAssert int(state.nextLps) == Nlps[i], "NLPS at state " & $i
       doAssert state.switchMps == (i in {0, 6, 14}), "SWITCH at state " & $i
-    doAssert MqStates[46].nextMps == 46 and MqStates[46].nextLps == 46
 
   block initialContexts:
     doAssert InitialMqStates.len == 19

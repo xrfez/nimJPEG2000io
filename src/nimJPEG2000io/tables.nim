@@ -4,11 +4,14 @@ type
   MqState* = object
     ## Probability and transitions for one arithmetic coder state from T.800 Table C.2.
     qe*: uint16 ## Qe interval value for the less probable symbol.
-    nextMps*, nextLps*: uint8 ## Next state after the more or less probable symbol.
+    nextMps*, nextLps*: uint8
+      ## Next state when a more probable symbol causes renormalization (NMPS),
+      ## or after a less probable symbol (NLPS).
     switchMps*: bool ## Invert the more probable symbol after the less probable symbol.
 
   SubBand* {.pure.} = enum
-    ## Sub-band orientation for significance coding.
+    ## Sub-band orientation for significance coding:
+    ## first letter horizontal, second vertical; HL is horizontally high-pass.
     LL
     HL
     LH
@@ -143,7 +146,8 @@ const
 
 func context*(n: Neighbours, band: SubBand): int {.inline, raises: [].} =
   ## Returns the significance context from T.800 Table D.1. The index is the
-  ## sub-band, horizontal count, vertical count, then diagonal count.
+  ## sub-band, horizontal count, vertical count, then diagonal count. The counts
+  ## must be within their ranges, because -d:danger does not check them.
   int(SignificanceContexts[band][n.horizontal][n.vertical][n.diagonal])
 
 func signContribution*(
@@ -151,6 +155,7 @@ func signContribution*(
 ): SignContribution {.inline, raises: [].} =
   ## Combines two neighbours along one axis (T.800 Table D.2). Index by their
   ## signs, using −1 for negative, 0 for insignificant, and 1 for positive.
+  ## The counts must be within their ranges, because -d:danger does not check them.
   SignContributions[a][b]
 
 func signContext*(
@@ -158,6 +163,7 @@ func signContext*(
 ): SignContext {.inline, raises: [].} =
   ## Returns the sign context and XOR bit from T.800 Table D.3, indexed by
   ## horizontal contribution then vertical contribution, each from −1 to 1.
+  ## The counts must be within their ranges, because -d:danger does not check them.
   SignContexts[horizontal][vertical]
 
 func refinementContext*(
