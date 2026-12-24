@@ -4,6 +4,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 
 ## Modules
 - `src/nimJPEG2000io.nim`: the entry module.
+- `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
+  (T.800 Annexes C and D).
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
