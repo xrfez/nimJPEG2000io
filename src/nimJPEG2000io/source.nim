@@ -45,25 +45,25 @@ proc readBigEndian[T: SomeUnsignedInt](
 
 proc readU8*(
     cursor: var Cursor, data: openArray[byte], value: var uint8
-): J2kStatus {.raises: [].} =
+): J2kStatus {.inline, raises: [].} =
   ## Reads one byte. If it is unavailable, returns `j2CutData`.
   readBigEndian(cursor, data, value)
 
 proc readU16*(
     cursor: var Cursor, data: openArray[byte], value: var uint16
-): J2kStatus {.raises: [].} =
+): J2kStatus {.inline, raises: [].} =
   ## Reads a big-endian unsigned 16-bit value or returns `j2CutData`.
   readBigEndian(cursor, data, value)
 
 proc readU32*(
     cursor: var Cursor, data: openArray[byte], value: var uint32
-): J2kStatus {.raises: [].} =
+): J2kStatus {.inline, raises: [].} =
   ## Reads a big-endian unsigned 32-bit value or returns `j2CutData`.
   readBigEndian(cursor, data, value)
 
 proc readU64*(
     cursor: var Cursor, data: openArray[byte], value: var uint64
-): J2kStatus {.raises: [].} =
+): J2kStatus {.inline, raises: [].} =
   ## Reads a big-endian unsigned 64-bit value or returns `j2CutData`.
   readBigEndian(cursor, data, value)
 
