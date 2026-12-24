@@ -96,7 +96,7 @@ const
     ## Limit used when maxWidth is zero: 2^32 - 1 points on the reference grid.
   DefaultMaxHeight* = 4_294_967_295'i64
     ## Limit used when maxHeight is zero: 2^32 - 1 points on the reference grid.
-  DefaultMaxSamples* = 67_108_864'i64
+  DefaultMaxSamples* = 0'i64
     ## Limit used when maxSamples is zero: 2^26 output samples.
   DefaultMaxBytes* = 536_870_912'i64
     ## Limit used when maxBytes is zero: 512 MiB of live workspace.

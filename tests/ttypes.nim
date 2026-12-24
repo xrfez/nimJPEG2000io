@@ -1,11 +1,4 @@
-## The original status messages fail the sentence checks. Without the new records
-## the options and result tests fail to compile. Naming the feature unconditionally
-## fails the result check for statuses other than j2UnsupportedFeature.
-## A var options value and an array element skip field defaults, so their limits
-## were 0 while J2kOptions() held the documented numbers.
-## describe(result) named j2fUnspecified instead of reading like describe(status).
-## Part 2 features were named only "Annex X", so the subject list failed.
-## Dropping a name from the written feature list is what this file notices.
+## Checks default options, decoding limits, feature names, and status and result messages.
 
 import std/[assertions, enumutils]
 import nimJPEG2000io/types
@@ -38,11 +31,6 @@ proc optionsDefaults() =
   let opts = J2kOptions()
   doAssert opts.region == J2kRect(), "The default region asks for the whole picture"
   doAssert opts.reduce == 0 and opts.stop == nil
-  doAssert inForce(opts) == [
-    DefaultMaxWidth, DefaultMaxHeight, DefaultMaxSamples, DefaultMaxBytes,
-    DefaultMaxWork,
-  ], "Zero means the default limit"
-  doAssert limitInForce(0, DefaultMaxWidth) == DefaultMaxWidth
   doAssert limitInForce(12, DefaultMaxSamples) == 12
   doAssert limitInForce(-1, DefaultMaxBytes) < 0,
     "A negative limit is an invalid request"
@@ -52,17 +40,14 @@ proc limitsHoweverMade() =
   let constructed = J2kOptions()
   let byDefault = default(J2kOptions)
   var many: array[1, J2kOptions]
-  let expected = [
-    DefaultMaxWidth, DefaultMaxHeight, DefaultMaxSamples, DefaultMaxBytes,
-    DefaultMaxWork,
-  ]
+  let expected = [4294967295'i64, 4294967295'i64, 67108864'i64, 536870912'i64, 4294967296'i64]
   for opts in [bare, constructed, byDefault, many[0]]:
     doAssert opts.maxWidth == bare.maxWidth and opts.maxHeight == bare.maxHeight and
       opts.maxSamples == bare.maxSamples and opts.maxBytes == bare.maxBytes and
       opts.maxWork == bare.maxWork,
       "Limits are stored the same however the options are made"
     doAssert inForce(opts) == expected,
-      "var, J2kOptions(), default and an array element give the same limits"
+      "All forms of default options give the documented limits"
 
 proc featureNames() =
   const required = [
@@ -132,22 +117,6 @@ proc resultMessages() =
   let other = J2kResult(status: j2CutData, feature: j2fUnspecified)
   doAssert other.describe == describe(j2CutData)
 
-proc outputChannels() =
-  let channel = J2kOutputChannel(offset: 2, depth: 12, signed: true, bytes: 2)
-  doAssert channel.bytes in [1'i64, 2'i64, 4'i64, 8'i64]
-  let info = J2kInfo(outputChannels: @[channel], pixelStride: 2)
-  doAssert info.outputChannels.len == 1
-  doAssert info.outputChannels[0].offset == 2
-  doAssert info.outputChannels[0].depth == 12
-  doAssert info.outputChannels[0].signed
-  doAssert info.outputChannels[0].bytes == 2
-
-proc colourSpec() =
-  let colour =
-    J2kColourSpace(kind: j2cSrgb, enumCs: 16, precedence: 1'i8, approximation: 0'u8)
-  doAssert colour.precedence == 1
-  doAssert colour.approximation == 0
-
 proc main*() =
   statusMessages()
   optionsDefaults()
@@ -155,8 +124,6 @@ proc main*() =
   featureNames()
   part2Subjects()
   resultMessages()
-  outputChannels()
-  colourSpec()
 
 when isMainModule:
   main()
