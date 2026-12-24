@@ -1,4 +1,4 @@
-## Maps the JPEG 2000 reference grid to tiles, components, resolutions and bands.
+## Maps the JPEG 2000 reference grid to tiles and components, and partitions resolutions and bands.
 ## Geometry queries leave their output arguments unchanged on failure.
 
 import ./[budget, tables, types]
@@ -8,6 +8,8 @@ const
   MaxTiles = 65_535'i64
   MaxComponents = 16_384
   MaxDecompositionLevels* = 32 ## T.800 Table A.15 limit for Part 1.
+  GridUnsupportedFeatures* = {}
+    ## All Part 1 precinct and code-block sizes are supported.
 
 type
   Rect* = object ## Half-open bounds in the coordinate system of the operation.
@@ -16,7 +18,7 @@ type
   Component* = object ## SIZ component parameters.
     dx*, dy*: int64 ## Sample spacing on the reference grid.
     precision*: int64 ## Sample precision in bits, including the sign bit if present.
-    signed*: bool
+    signed*: bool ## Sign bit of the SIZ component field (Ssiz).
 
   Canvas* = object ## Image bounds, tile lattice and components signalled by SIZ.
     image*: Rect
@@ -40,6 +42,23 @@ type
 
   BandWindows* = array[0 .. MaxDecompositionLevels, BandTable]
     ## Needed band bounds, indexed by resolution. Unneeded higher resolutions have count zero.
+
+  GridSize* = object ## Dimensions and total count of a raster partition.
+    columns*, rows*, count*: int64
+
+  Partition = object
+    firstX, firstY: int64
+    width, height: int64
+    size: GridSize
+
+  PrecinctGrid* = object ## Precinct partition of a tile-component resolution.
+    resolution: Rect
+    bandShift: int
+    cells: Partition
+
+  CodeBlockGrid* = object ## Code-block partition of one precinct in one band.
+    bounds: Rect
+    cells: Partition
 
 func ordered(r: Rect): bool =
   r.x0 <= r.x1 and r.y0 <= r.y1
@@ -298,3 +317,147 @@ func bandWindows*(
         needed = split(expanded, false, false)
         bounds = split(bounds, false, false)
       windows[0] = lowBand(needed, levels)
+
+func size*(grid: PrecinctGrid | CodeBlockGrid): GridSize {.inline, raises: [].} =
+  ## Returns the raster dimensions and count. An empty partition has both axes zero.
+  grid.cells.size
+
+func cellIndices(
+    bounds: Rect, width, height: int64, firstX = 0'i64, firstY = 0'i64
+): Rect =
+  # T.800 B-16 and B.7. The first cell can start before the first sample.
+  if not bounds.empty:
+    result = Rect(
+      x0: bounds.x0 div width - firstX,
+      y0: bounds.y0 div height - firstY,
+      x1: ceilDiv(bounds.x1, width) - firstX,
+      y1: ceilDiv(bounds.y1, height) - firstY,
+    )
+  else:
+    result = Rect()
+
+func partition(bounds: Rect, width, height: int64): Partition =
+  let indices = cellIndices(bounds, width, height)
+  Partition(
+    firstX: indices.x0,
+    firstY: indices.y0,
+    width: width,
+    height: height,
+    size: GridSize(columns: indices.x1 - indices.x0, rows: indices.y1 - indices.y0),
+  )
+
+func precinctGrid*(
+    resolution: Rect, r, ppx, ppy: int, precincts: var PrecinctGrid
+): J2kStatus {.raises: [].} =
+  ## Partitions resolution bounds from `resolutionRect` using actual precinct exponents.
+  ## Exponents are 0..15 at resolution zero and 1..15 at higher resolutions.
+  ## Invalid bounds, levels or exponents return `j2InvalidRequest`. A count beyond
+  ## int64 returns `j2LimitReached`. An empty resolution has zero precincts.
+  let bandShift = int(r > 0)
+  if not validResolution(resolution, MaxDecompositionLevels, r):
+    result = j2InvalidRequest
+  elif ppx notin bandShift .. 15 or ppy notin bandShift .. 15:
+    result = j2InvalidRequest
+  else:
+    var cells = partition(resolution, 1'i64 shl ppx, 1'i64 shl ppy)
+    result = checkedMul(cells.size.columns, cells.size.rows, cells.size.count)
+    if result == j2Ok:
+      # T.800 B.6 and B.7. Detail precinct edges are even on the resolution
+      # grid, so both coefficient parities map them to the same band lattice.
+      cells.width = cells.width shr bandShift
+      cells.height = cells.height shr bandShift
+      precincts =
+        PrecinctGrid(resolution: resolution, bandShift: bandShift, cells: cells)
+
+func cellRect(cells: Partition, i: int64, bounds: Rect, cell: var Rect): J2kStatus =
+  if i < 0 or i >= cells.size.count:
+    result = j2InvalidRequest
+  else:
+    # Lattice coordinates are bounded by a SIZ coordinate plus one cell (at
+    # most 32768). An in-range index also implies a nonzero column count.
+    let x = (cells.firstX + i mod cells.size.columns) * cells.width
+    let y = (cells.firstY + i div cells.size.columns) * cells.height
+    cell = clip(Rect(x0: x, y0: y, x1: x + cells.width, y1: y + cells.height), bounds)
+    result = j2Ok
+
+func validBand(precincts: PrecinctGrid, band: SubBand): bool =
+  (band == LL) == (precincts.bandShift == 0)
+
+func bandBounds(precincts: PrecinctGrid, band: SubBand): Rect =
+  if band == LL:
+    result = precincts.resolution
+  else:
+    result = split(precincts.resolution, band in {HL, HH}, band in {LH, HH})
+
+func precinctRect*(
+    precincts: PrecinctGrid, band: SubBand, k: int64, bounds: var Rect
+): J2kStatus {.raises: [].} =
+  ## Returns raster precinct `k` clipped to `band`, in the band's coordinates.
+  ## An existing precinct can have empty bounds. An absent index, or a band
+  ## unavailable at this resolution, returns `j2InvalidRequest`.
+  if validBand(precincts, band):
+    result = cellRect(precincts.cells, k, bandBounds(precincts, band), bounds)
+  else:
+    result = j2InvalidRequest
+
+func codeBlockGrid*(
+    precincts: PrecinctGrid,
+    band: SubBand,
+    k: int64,
+    xcb, ycb: int,
+    blocks: var CodeBlockGrid,
+): J2kStatus {.raises: [].} =
+  ## Partitions raster precinct `k` in `band`. Supply nominal block exponents
+  ## directly (0..10 per axis). Effective sizes are capped by the precinct.
+  ## An existing precinct with no coefficients yields zero blocks. An invalid
+  ## band, precinct index or exponent returns `j2InvalidRequest`.
+  if xcb notin 0 .. 10 or ycb notin 0 .. 10:
+    result = j2InvalidRequest
+  else:
+    var bounds: Rect
+    result = precinctRect(precincts, band, k, bounds)
+    if result == j2Ok:
+      # T.800 B-17 and B-18. Each cell size is a power of two. Taking the
+      # minimum of the sizes is equivalent to taking the minimum exponent.
+      let width = min(1'i64 shl xcb, precincts.cells.width)
+      let height = min(1'i64 shl ycb, precincts.cells.height)
+      var cells = partition(bounds, width, height)
+      # The precinct spans at most 32768 coefficients on each axis.
+      cells.size.count = cells.size.columns * cells.size.rows
+      blocks = CodeBlockGrid(bounds: bounds, cells: cells)
+
+func codeBlockRect*(
+    blocks: CodeBlockGrid, i: int64, bounds: var Rect
+): J2kStatus {.raises: [].} =
+  ## Returns raster block `i` clipped to the band and precinct, in band coordinates.
+  ## An absent block index returns `j2InvalidRequest`.
+  cellRect(blocks.cells, i, blocks.bounds, bounds)
+
+func touched(cells: Partition, bounds, window: Rect, indices: var Rect): J2kStatus =
+  if window.ordered:
+    indices = cellIndices(
+      clip(window, bounds), cells.width, cells.height, cells.firstX, cells.firstY
+    )
+    result = j2Ok
+  else:
+    result = j2InvalidRequest
+
+func precinctsTouched*(
+    precincts: PrecinctGrid, band: SubBand, window: Rect, indices: var Rect
+): J2kStatus {.raises: [].} =
+  ## Returns the half-open range of local precinct columns and rows that contain
+  ## coefficients in the band-coordinate window. Raster stride is `size.columns`.
+  ## Empty overlap yields a zero rectangle. A reversed window or unavailable
+  ## band returns `j2InvalidRequest`.
+  if validBand(precincts, band):
+    result = touched(precincts.cells, bandBounds(precincts, band), window, indices)
+  else:
+    result = j2InvalidRequest
+
+func codeBlocksTouched*(
+    blocks: CodeBlockGrid, window: Rect, indices: var Rect
+): J2kStatus {.raises: [].} =
+  ## Returns the half-open range of local block columns and rows touched by the
+  ## band-coordinate window. Raster stride is `size.columns`. Empty overlap
+  ## yields a zero rectangle. A reversed window returns `j2InvalidRequest`.
+  touched(blocks.cells, blocks.bounds, window, indices)

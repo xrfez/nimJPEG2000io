@@ -2,6 +2,10 @@
 ## SIZ axis, tile count, component count or fields, tile or component index, ordered
 ## regions, empty crops, valid resolution, or synthesis window and reach bypassed.
 ## The brute-force checks also fail if synthesis expansion is removed.
+## Precinct tests fail with full-size detail cells, skipped empty-grid handling,
+## wrapped counts, or bypassed exponent, resolution, band, index or window checks.
+## They also fail if a failed precinct lookup overwrites the caller's block grid.
+## The sample oracle also fails if the precinct or block lattice starts at the tile.
 
 import std/assertions
 import nimJPEG2000io/[grid, tables, types]
@@ -394,3 +398,293 @@ block bruteDependencies:
             for reach in [0'i64, 1, 2, 4, 9]:
               checkWindows(rect(start, 1, stop, 8), rect(a, 3, b, 4), levels, reach)
               checkWindows(rect(1, start, 8, stop), rect(3, a, 4, b), levels, reach)
+
+block precinctExample:
+  # T.800 J.10.1 and J.10.3, including the two bands with no coefficients.
+  let tc = rect(0, 0, 1, 9)
+  for r in 0 .. 1:
+    var resolution: Rect
+    var precincts: PrecinctGrid
+    doAssert resolutionRect(tc, 1, r, resolution) == j2Ok
+    doAssert precinctGrid(resolution, r, 15, 15, precincts) == j2Ok
+    doAssert precincts.size == GridSize(columns: 1, rows: 1, count: 1), "J.10 precinct"
+    let bands =
+      if r == 0:
+        {LL}
+      else:
+        {HL, LH, HH}
+    for band in bands:
+      var bounds: Rect
+      var blocks: CodeBlockGrid
+      doAssert precinctRect(precincts, band, 0, bounds) == j2Ok
+      doAssert codeBlockGrid(precincts, band, 0, 6, 6, blocks) == j2Ok
+      if band in {LL, LH}:
+        let height = if band == LL: 5'i64 else: 4'i64
+        doAssert bounds == rect(0, 0, 1, height), "J.10 precinct bounds"
+        doAssert blocks.size == GridSize(columns: 1, rows: 1, count: 1), "J.10 block"
+        doAssert codeBlockRect(blocks, 0, bounds) == j2Ok
+        doAssert bounds == rect(0, 0, 1, height), "J.10 block bounds"
+      else:
+        doAssert bounds.empty and blocks.size == GridSize(), "J.10 empty band"
+
+block explicitPrecincts:
+  var precincts: PrecinctGrid
+  var blocks: CodeBlockGrid
+  var bounds: Rect
+  doAssert precinctGrid(rect(3, 1, 7, 4), 0, 1, 1, precincts) == j2Ok
+  doAssert precincts.size == GridSize(columns: 3, rows: 2, count: 6),
+    "offset precinct count"
+  doAssert precinctRect(precincts, LL, 0, bounds) == j2Ok
+  doAssert bounds == rect(3, 1, 4, 2), "tile starts inside precinct"
+  doAssert precinctRect(precincts, LL, 4, bounds) == j2Ok
+  doAssert bounds == rect(4, 2, 6, 4), "precinct raster order"
+  doAssert codeBlockGrid(precincts, LL, 4, 0, 1, blocks) == j2Ok
+  doAssert blocks.size == GridSize(columns: 2, rows: 1, count: 2)
+  doAssert codeBlockRect(blocks, 1, bounds) == j2Ok
+  doAssert bounds == rect(5, 2, 6, 4), "block raster order"
+
+  doAssert precinctGrid(rect(3, 1, 6, 4), 0, 0, 0, precincts) == j2Ok
+  doAssert precincts.size == GridSize(columns: 3, rows: 3, count: 9),
+    "one-sample precincts"
+  doAssert codeBlockGrid(precincts, LL, 8, 10, 2, blocks) == j2Ok
+  doAssert blocks.size == GridSize(columns: 1, rows: 1, count: 1)
+  doAssert codeBlockRect(blocks, 0, bounds) == j2Ok
+  doAssert bounds == rect(5, 3, 6, 4), "one-sample block"
+
+  doAssert precinctGrid(rect(1, 1, 5, 5), 1, 1, 1, precincts) == j2Ok
+  doAssert precincts.size == GridSize(columns: 3, rows: 3, count: 9)
+  doAssert precinctRect(precincts, HH, 4, bounds) == j2Ok
+  doAssert bounds == rect(1, 1, 2, 2), "half-size detail precinct"
+  doAssert precinctRect(precincts, HH, 8, bounds) == j2Ok
+  doAssert bounds.empty, "lower-right precinct has no HH coefficients"
+  doAssert codeBlockGrid(precincts, HH, 8, 6, 6, blocks) == j2Ok
+  doAssert blocks.size == GridSize(), "empty precinct has zero blocks"
+  doAssert codeBlockRect(blocks, 0, bounds) == j2InvalidRequest,
+    "empty precinct has no block"
+  doAssert precinctsTouched(precincts, HH, rect(2, 2, 3, 3), bounds) == j2Ok
+  doAssert bounds == Rect(), "window over an empty band's precinct"
+  doAssert codeBlocksTouched(blocks, rect(0, 0, 3, 3), bounds) == j2Ok
+  doAssert bounds == Rect(), "no blocks touched in an empty precinct"
+
+  doAssert precinctGrid(rect(3, 2, 3, 7), 0, 1, 1, precincts) == j2Ok
+  doAssert precincts.size == GridSize(), "empty resolution has no precincts"
+  doAssert precinctRect(precincts, LL, 0, bounds) == j2InvalidRequest,
+    "no precinct at index zero"
+
+block partitionLimits:
+  let maxSiz = (1'i64 shl 32) - 1
+  let resolution = rect(0, 0, maxSiz, maxSiz)
+  var precincts: PrecinctGrid
+  var bounds: Rect
+  doAssert precinctGrid(resolution, 0, 0, 1, precincts) == j2Ok
+  let size =
+    GridSize(columns: maxSiz, rows: 1'i64 shl 31, count: maxSiz * (1'i64 shl 31))
+  doAssert precincts.size == size, "precinct count above 2^62"
+  doAssert precinctRect(precincts, LL, size.count - 1, bounds) == j2Ok
+  doAssert bounds == rect(maxSiz - 1, maxSiz - 1, maxSiz, maxSiz),
+    "last clipped precinct"
+  doAssert precinctsTouched(precincts, LL, bounds, bounds) == j2Ok
+  doAssert bounds == rect(maxSiz - 1, size.rows - 1, maxSiz, size.rows),
+    "last precinct indices"
+  let overflow = precinctGrid(resolution, 0, 0, 0, precincts)
+  doAssert overflow == j2LimitReached and precincts.size == size,
+    "precinct product overflow"
+
+  doAssert precinctGrid(rect(0, 0, 32768, 32768), 0, 15, 15, precincts) == j2Ok
+  var blocks: CodeBlockGrid
+  doAssert codeBlockGrid(precincts, LL, 0, 0, 0, blocks) == j2Ok
+  let blockCount = 1'i64 shl 30
+  doAssert blocks.size == GridSize(columns: 32768, rows: 32768, count: blockCount)
+  doAssert codeBlockRect(blocks, blockCount - 1, bounds) == j2Ok
+  doAssert bounds == rect(32767, 32767, 32768, 32768), "last block of largest precinct"
+
+block invalidPartitions:
+  let resolution = rect(1, 1, 9, 9)
+  let sentinel = rect(4, 5, 6, 7)
+  var precincts: PrecinctGrid
+  var blocks: CodeBlockGrid
+  var bounds = sentinel
+  doAssert precinctGrid(resolution, 1, 2, 2, precincts) == j2Ok
+  let size = precincts.size
+  doAssert precinctGrid(rect(-1, 1, 9, 9), 1, 2, 2, precincts) == j2InvalidRequest,
+    "invalid partition resolution"
+  doAssert precinctGrid(resolution, 33, 2, 2, precincts) == j2InvalidRequest,
+    "invalid partition resolution level"
+  doAssert precinctGrid(resolution, 1, 0, 2, precincts) == j2InvalidRequest,
+    "zero detail PPx"
+  doAssert precinctGrid(resolution, 1, 2, 0, precincts) == j2InvalidRequest,
+    "zero detail PPy"
+  doAssert precinctGrid(resolution, 0, -1, 0, precincts) == j2InvalidRequest,
+    "negative PPx"
+  doAssert precinctGrid(resolution, 0, 0, 16, precincts) == j2InvalidRequest,
+    "oversized PPy"
+  doAssert precincts.size == size, "failed precinct initialization preserves output"
+  doAssert precinctRect(precincts, LL, 0, bounds) == j2InvalidRequest,
+    "LL at detail resolution"
+  doAssert precinctRect(precincts, HH, -1, bounds) == j2InvalidRequest,
+    "negative precinct index"
+  doAssert precinctsTouched(precincts, LL, resolution, bounds) == j2InvalidRequest,
+    "LL window at detail resolution"
+  let reversed = rect(1, 2, 0, 3)
+  doAssert precinctsTouched(precincts, HH, reversed, bounds) == j2InvalidRequest,
+    "reversed precinct window"
+  doAssert precinctRect(precincts, HH, size.count, bounds) == j2InvalidRequest,
+    "out-of-range precinct index"
+  doAssert codeBlockGrid(precincts, HH, 0, 1, 0, blocks) == j2Ok
+  let blockSize = blocks.size
+  doAssert codeBlockGrid(precincts, HH, 0, -1, 0, blocks) == j2InvalidRequest,
+    "negative block exponent"
+  doAssert codeBlockGrid(precincts, HH, 0, 0, 11, blocks) == j2InvalidRequest,
+    "oversized block exponent"
+  doAssert codeBlockGrid(precincts, HH, size.count, 0, 0, blocks) == j2InvalidRequest,
+    "block grid of absent precinct"
+  doAssert blocks.size == blockSize, "failed block initialization preserves output"
+  doAssert codeBlockRect(blocks, blockSize.count, bounds) == j2InvalidRequest,
+    "out-of-range block index"
+  doAssert codeBlocksTouched(blocks, reversed, bounds) == j2InvalidRequest,
+    "reversed block window"
+  doAssert bounds == sentinel, "failed partition queries preserve output"
+
+func includeIndex(indices: Rect, i, columns: int64): Rect =
+  let x = i mod columns
+  let y = i div columns
+  if indices.empty:
+    result = rect(x, y, x + 1, y + 1)
+  else:
+    result = rect(
+      min(indices.x0, x),
+      min(indices.y0, y),
+      max(indices.x1, x + 1),
+      max(indices.y1, y + 1),
+    )
+
+func intersects(a, b: Rect): bool =
+  max(a.x0, b.x0) < min(a.x1, b.x1) and max(a.y0, b.y0) < min(a.y1, b.y1)
+
+proc checkBlockWindows(
+    blocks: CodeBlockGrid, cells: openArray[Rect], windows: openArray[Rect]
+) =
+  for window in windows:
+    var expected, actual: Rect
+    for i, cell in cells:
+      if cell.intersects(window):
+        expected = includeIndex(expected, int64(i), blocks.size.columns)
+    doAssert codeBlocksTouched(blocks, window, actual) == j2Ok
+    doAssert actual == expected, "exact touched block range"
+    for i, cell in cells:
+      let k = int64(i)
+      doAssert actual.contains(k mod blocks.size.columns, k div blocks.size.columns) ==
+        cell.intersects(window), "block range membership"
+
+proc checkBandPartition(
+    precincts: PrecinctGrid,
+    b: Band,
+    r, ppx, ppy, xcb, ycb: int,
+    resolution: Rect,
+    windows: openArray[Rect],
+) =
+  let width = 1'i64 shl ppx
+  let height = 1'i64 shl ppy
+  let firstX = resolution.x0 div width
+  let firstY = resolution.y0 div height
+  var visits: array[19, array[19, int]]
+  var expectedPrecincts = newSeq[Rect](windows.len)
+  for k in 0'i64 ..< precincts.size.count:
+    var precinct: Rect
+    var blocks: CodeBlockGrid
+    doAssert precinctRect(precincts, b.orientation, k, precinct) == j2Ok
+    doAssert b.rect.x0 <= precinct.x0 and precinct.x1 <= b.rect.x1 and
+      b.rect.y0 <= precinct.y0 and precinct.y1 <= b.rect.y1,
+      "precinct is clipped to the band"
+    doAssert codeBlockGrid(precincts, b.orientation, k, xcb, ycb, blocks) == j2Ok
+    let px = firstX + k mod precincts.size.columns
+    let py = firstY + k div precincts.size.columns
+    for y in b.rect.y0 ..< b.rect.y1:
+      for x in b.rect.x0 ..< b.rect.x1:
+        let sample =
+          if r == 0:
+            (x: x, y: y)
+          else:
+            sourcePoint(b, x, y)
+        doAssert precinct.contains(x, y) ==
+          (sample.x div width == px and sample.y div height == py),
+          "precinct follows the coefficient's position on the resolution grid"
+    var cells = newSeq[Rect](int(blocks.size.count))
+    for i in 0'i64 ..< blocks.size.count:
+      var cell: Rect
+      doAssert codeBlockRect(blocks, i, cell) == j2Ok
+      doAssert not cell.empty, "listed block has coefficients"
+      let blockWidth = 1'i64 shl min(xcb, ppx - int(r > 0))
+      let blockHeight = 1'i64 shl min(ycb, ppy - int(r > 0))
+      let bx = precinct.x0 div blockWidth + i mod blocks.size.columns
+      let by = precinct.y0 div blockHeight + i div blocks.size.columns
+      for y in precinct.y0 ..< precinct.y1:
+        for x in precinct.x0 ..< precinct.x1:
+          doAssert cell.contains(x, y) ==
+            (x div blockWidth == bx and y div blockHeight == by),
+            "block follows the absolute block lattice"
+      for y in cell.y0 ..< cell.y1:
+        for x in cell.x0 ..< cell.x1:
+          doAssert b.rect.contains(x, y) and precinct.contains(x, y), "block is clipped"
+          inc visits[y][x]
+      cells[i] = cell
+    checkBlockWindows(blocks, cells, windows)
+    for i, window in windows:
+      if precinct.intersects(window):
+        expectedPrecincts[i] =
+          includeIndex(expectedPrecincts[i], k, precincts.size.columns)
+  for i, window in windows:
+    var actual: Rect
+    doAssert precinctsTouched(precincts, b.orientation, window, actual) == j2Ok
+    doAssert actual == expectedPrecincts[i], "exact touched precinct range"
+  for y in b.rect.y0 ..< b.rect.y1:
+    for x in b.rect.x0 ..< b.rect.x1:
+      doAssert visits[y][x] == 1, "each band coefficient belongs to exactly one block"
+
+proc checkSmallPartitions(
+    resolution: Rect, r, ppx, ppy, xcb, ycb: int, horizontal: bool
+) =
+  var precincts: PrecinctGrid
+  var bands: BandTable
+  doAssert precinctGrid(resolution, r, ppx, ppy, precincts) == j2Ok
+  doAssert bandTable(resolution, r, r, bands) == j2Ok
+  let width = 1'i64 shl ppx
+  let height = 1'i64 shl ppy
+  var columns, rows: int64
+  if not resolution.empty:
+    for x in resolution.x0 ..< resolution.x1:
+      if x == resolution.x0 or x mod width == 0:
+        inc columns
+    for y in resolution.y0 ..< resolution.y1:
+      if y == resolution.y0 or y mod height == 0:
+        inc rows
+  doAssert precincts.size ==
+    GridSize(columns: columns, rows: rows, count: columns * rows),
+    "precinct axes against enumerated resolution samples"
+  for i in 0 ..< bands.count:
+    let b = bands.bands[i]
+    let first = if horizontal: b.rect.x0 else: b.rect.y0
+    let stop = if horizontal: b.rect.x1 else: b.rect.y1
+    var windows = @[rect(low(int64), low(int64), high(int64), high(int64))]
+    for a in first - 1 .. stop + 1:
+      for z in a .. stop + 1:
+        if horizontal:
+          windows.add rect(a, b.rect.y0 - 1, z, b.rect.y1)
+          windows.add rect(a, b.rect.y0, z, b.rect.y0 + 1)
+        else:
+          windows.add rect(b.rect.x0 - 1, a, b.rect.x1, z)
+          windows.add rect(b.rect.x0, a, b.rect.x0 + 1, z)
+    checkBandPartition(precincts, b, r, ppx, ppy, xcb, ycb, resolution, windows)
+
+block brutePrecinctsAndBlocks:
+  for origin in 0'i64 .. 9:
+    for size in 0'i64 .. 9:
+      for r in 0 .. 1:
+        for pp in r .. 3:
+          for cb in 0 .. 3:
+            checkSmallPartitions(
+              rect(origin, 1, origin + size, 6), r, pp, 2, cb, 1, true
+            )
+            checkSmallPartitions(
+              rect(1, origin, 6, origin + size), r, 2, pp, 1, cb, false
+            )
