@@ -1,13 +1,16 @@
-## Returning a default style breaks the J.10 checks. Removing individual validation checks
-## breaks the malformed segment and insufficient-step assertions.
+## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim taken out
+## alone, with tile overrides applied before the main header's, with equation E-5 counting
+## sub-bands instead of levels, and with the default precinct exponent 14.
 
 import std/assertions
 import ../src/nimJPEG2000io/[budget, coding, types]
 
 const
   # T.800 J.10.1, from Lqcd at octal 057 through the last COD byte at octal 103.
-  Example = [0'u8, 7, 0x40, 0x40, 0x48, 0x48, 0x50, 0xff, 0x52,
-    0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1]
+  Example = [
+    0'u8, 7, 0x40, 0x40, 0x48, 0x48, 0x50, 0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0,
+    1,
+  ]
   QcdSpan = Span(offset: 0, len: 7)
   CodSpan = Span(offset: 9, len: 12)
   BasicCod = [0'u8, 12, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]
@@ -15,14 +18,21 @@ const
 proc ampleBudget(): Budget =
   doAssert initBudget(0, 10000, 0, result) == j2Ok
 
-proc cod(data: openArray[byte], header: var CodingHeader,
-    extensions: set[CodingExtension] = {}): J2kStatus =
+proc cod(
+    data: openArray[byte],
+    header: var CodingHeader,
+    extensions: set[CodingExtension] = {},
+): J2kStatus =
   var budget = ampleBudget()
   readCod(data, Span(len: data.len), extensions, budget, header)
 
-proc qcd(data: openArray[byte], header: var CodingHeader): J2kStatus =
+proc qcd(
+    data: openArray[byte],
+    header: var CodingHeader,
+    extensions: set[CodingExtension] = {},
+): J2kStatus =
   var budget = ampleBudget()
-  readQcd(data, Span(len: data.len), budget, header)
+  readQcd(data, Span(len: data.len), extensions, budget, header)
 
 proc codField(at: int, value: byte, expected: J2kStatus, message: string) =
   var data = BasicCod
@@ -32,15 +42,15 @@ proc codField(at: int, value: byte, expected: J2kStatus, message: string) =
 
 block workedExample:
   var styles: array[2, Style]
-  for i in 0..1:
+  for i in 0 .. 1:
     var s: CodingSet
     var budget = ampleBudget()
     if i == 0:
-      doAssert readQcd(Example, QcdSpan, budget, s.main) == j2Ok
+      doAssert readQcd(Example, QcdSpan, {}, budget, s.main) == j2Ok
       doAssert readCod(Example, CodSpan, {}, budget, s.main) == j2Ok
     else:
       doAssert readCod(Example, CodSpan, {}, budget, s.main) == j2Ok
-      doAssert readQcd(Example, QcdSpan, budget, s.main) == j2Ok
+      doAssert readQcd(Example, QcdSpan, {}, budget, s.main) == j2Ok
     doAssert resolve(s, 0, 0, budget, styles[i]) == j2Ok
   let style = styles[0]
   doAssert style == styles[1], "marker order changes style"
@@ -48,32 +58,53 @@ block workedExample:
   doAssert style.transform == ctNone and not style.packets.sop and not style.packets.eph
   doAssert style.coding.levels == 1 and style.coding.wavelet == wave53
   doAssert style.coding.blockWidth == 6 and style.coding.blockHeight == 6
-  doAssert style.coding.blockStyle == 0 and style.coding.blockCoder == blockMq
-  for r in 0..1:
+  doAssert style.coding.blockFlags == {} and style.coding.blockCoder == blockMq
+  for r in 0 .. 1:
     doAssert style.coding.precincts[r] == Precinct(x: 15, y: 15)
-  doAssert style.quantiser == quantNone and style.guardBits == 2 and style.stepCount == 4
+  doAssert style.quant.kind == quantNone and style.quant.guardBits == 2 and
+    style.quant.count == 4
   for i, exponent in [8'i16, 9, 9, 10]:
-    doAssert style.steps[i] == Step(exponent: exponent)
+    doAssert style.quant.steps[i] == Step(exponent: exponent)
 
 block segmentBounds:
   var budget = ampleBudget()
   var header: CodingHeader
   doAssert readCod(Example, CodSpan, {}, budget, header) == j2Ok
-  doAssert readQcd(Example, QcdSpan, budget, header) == j2Ok
+  doAssert readQcd(Example, QcdSpan, {}, budget, header) == j2Ok
   let original = header
-  for n in 0'i64..<CodSpan.len:
+  for n in 0'i64 ..< CodSpan.len:
     doAssert readCod(Example, Span(offset: CodSpan.offset, len: n), {}, budget, header) ==
       j2CutData, "COD prefix accepted"
-  for n in 0'i64..<QcdSpan.len:
-    doAssert readQcd(Example, Span(len: n), budget, header) == j2CutData,
+  for n in 0'i64 ..< QcdSpan.len:
+    doAssert readQcd(Example, Span(len: n), {}, budget, header) == j2CutData,
       "QCD prefix accepted"
   doAssert header == original, "partial read changed the header"
   doAssert readCod(Example, Span(offset: high(int64), len: 12), {}, budget, header) ==
     j2CutData
-  doAssert readQcd(Example, Span(offset: -1, len: 7), budget, header) == j2InvalidRequest
-  doAssert readQcd(Example, Span(len: 8), budget, header) == j2BadHeader,
+  doAssert readQcd(Example, Span(offset: -1, len: 7), {}, budget, header) ==
+    j2InvalidRequest
+  doAssert readQcd(Example, Span(len: 8), {}, budget, header) == j2BadHeader,
     "trailing bytes accepted"
   doAssert cod([0'u8, 2], header) == j2BadHeader, "short COD body accepted"
+  # Without the length check this would read as four steps where Lqcd leaves room for one.
+  doAssert qcd([0'u8, 4, 0x40, 0x40, 0x48, 0x48, 0x50], header) == j2BadHeader,
+    "bytes after Lqcd accepted"
+
+block shortSegments:
+  # Cut like a prefix, but with a length field that agrees.
+  var header: CodingHeader
+  for n in 2 ..< int(CodSpan.len):
+    var data = BasicCod
+    data[1] = byte(n)
+    doAssert cod(data.toOpenArray(0, n - 1), header) == j2BadHeader,
+      "short COD accepted"
+  for n in 2 .. int(QcdSpan.len):
+    var data: array[7, byte]
+    data[1] = byte(n)
+    # T.800 equation A-4: one step without levels, four with one level.
+    let expected = if n in {4, 7}: j2Ok else: j2BadHeader
+    doAssert qcd(data.toOpenArray(0, n - 1), header) == expected,
+      "wrong QCD length accepted"
 
 block codFields:
   var header: CodingHeader
@@ -86,6 +117,7 @@ block codFields:
   codField(5, 0, j2BadHeader, "zero layers accepted")
   codField(6, 2, j2BadHeader, "unsignalled Part 2 MCT accepted")
   codField(6, 1, j2Ok, "Part 1 MCT refused")
+  codField(7, 32, j2Ok, "32 decomposition levels refused")
   codField(7, 33, j2BadHeader, "33 decomposition levels accepted")
   codField(8, 9, j2BadHeader, "oversize code-block width accepted")
   codField(9, 9, j2BadHeader, "oversize code-block height accepted")
@@ -103,7 +135,18 @@ block codFields:
   doAssert header.cod.scod == 0xfe and header.cod.packets.layers == 65535
   doAssert header.cod.packets.sop and header.cod.packets.eph
   doAssert header.cod.coding.blockWidth == 10 and header.cod.coding.blockHeight == 2
-  doAssert header.cod.coding.blockStyle == 63 and header.cod.coding.blockCoder == blockMq
+  doAssert header.cod.coding.blockFlags == {low(BlockFlag) .. high(BlockFlag)}
+  doAssert header.cod.coding.blockCoder == blockMq,
+    "extension bits read without the extension"
+  # T.800 Table A.19, from the least significant bit.
+  for bit, flag in [
+    flagBypass, flagReset, flagTerminateAll, flagCausal, flagPredictable,
+    flagSegmentation,
+  ]:
+    var single = BasicCod
+    single[10] = 1'u8 shl bit
+    doAssert cod(single, header) == j2Ok
+    doAssert header.cod.coding.blockFlags == {flag}, "wrong block style bit"
   data[9] = 1
   doAssert cod(data, header) == j2BadHeader, "oversize code-block area accepted"
   data[8] = 0
@@ -117,8 +160,11 @@ block codFields:
   doAssert cod(data, header, {extPart2}) == j2Ok
   doAssert header.cod.packets.transform == ctPart2
   doAssert header.cod.coding.wavelet == wavePart2 and header.cod.coding.waveletId == 255
-  data[6] = 3
-  doAssert cod(data, header, {extPart2}) == j2BadHeader, "unknown MCT accepted"
+  doAssert header.cod.packets.transformId == 2
+  data[6] = 255
+  doAssert cod(data, header, {extPart2}) == j2Ok
+  doAssert header.cod.packets.transform == ctPart2 and
+    header.cod.packets.transformId == 255
   data = BasicCod
   data[10] = 0x40
   doAssert cod(data, header, {extHt}) == j2Ok
@@ -137,7 +183,7 @@ block precinctBounds:
   data[1] = 45
   data[2] = 1
   data[7] = 32
-  for i in 13..<data.len:
+  for i in 13 ..< data.len:
     data[i] = 0xff
   doAssert cod(data, header) == j2Ok
   doAssert header.cod.coding.levels == 32
@@ -145,7 +191,8 @@ block precinctBounds:
   doAssert header.cod.coding.precincts[32] == Precinct(x: 15, y: 15)
   for b in [0xf0'u8, 0x0f]:
     data[13] = b
-    doAssert cod(data, header) == j2BadHeader, "zero high-resolution precinct exponent accepted"
+    doAssert cod(data, header) == j2BadHeader,
+      "zero high-resolution precinct exponent accepted"
 
 block quantFields:
   var s: CodingSet
@@ -154,16 +201,21 @@ block quantFields:
   doAssert cod(BasicCod, s.main) == j2Ok
   doAssert qcd([0'u8, 4, 0xe0, 0xff], s.main) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2Ok
-  doAssert style.guardBits == 7 and style.steps[0] == Step(exponent: 31)
+  doAssert style.quant.guardBits == 7 and style.quant.steps[0] == Step(exponent: 31)
   doAssert qcd([0'u8, 4, 0, 0], s.main) == j2Ok
   doAssert s.main.quant.guardBits == 0 and s.main.quant.steps[0] == Step()
   for value in [3'u8, 31]:
-    doAssert qcd([0'u8, 4, value, 0], s.main) == j2BadHeader, "unknown quantiser accepted"
+    doAssert qcd([0'u8, 4, value, 0], s.main) == j2BadHeader,
+      "unknown quantiser accepted"
   doAssert qcd([0'u8, 2], s.main) == j2BadHeader, "missing Sqcd accepted"
   doAssert qcd([0'u8, 3, 0], s.main) == j2BadHeader, "empty quantiser accepted"
-  doAssert qcd([0'u8, 4, 2, 0], s.main) == j2BadHeader, "partial quantisation word accepted"
-  doAssert qcd([0'u8, 5, 0, 0, 0], s.main) == j2BadHeader, "invalid sub-band list size accepted"
-  doAssert qcd([0'u8, 7, 1, 0, 0, 0, 0], s.main) == j2BadHeader, "extra derived step accepted"
+  doAssert qcd([0'u8, 6, 2, 0, 0, 0], s.main) == j2BadHeader,
+    "partial quantisation word accepted"
+  doAssert qcd([0'u8, 5, 0, 0, 0], s.main) == j2BadHeader,
+    "invalid sub-band list size accepted"
+  # Four steps are a valid count, but only for the expounded style.
+  doAssert qcd([0'u8, 11, 1, 0, 0, 0, 0, 0, 0, 0, 0], s.main) == j2BadHeader,
+    "extra derived steps accepted"
   var data: array[197, byte]
   data[1] = 197
   data[2] = 2
@@ -177,9 +229,56 @@ block quantFields:
   oversized[2] = 2
   doAssert qcd(oversized, s.main) == j2BadHeader, "too many quantisation steps accepted"
 
+block part2Quantiser:
+  var s: CodingSet
+  var style: Style
+  var budget = ampleBudget()
+  const segment = [0'u8, 5, 0x43, 0x12, 0x34]
+  doAssert cod(BasicCod, s.main) == j2Ok
+  doAssert qcd(segment, s.main, {extHt}) == j2BadHeader,
+    "unsignalled Part 2 quantiser accepted"
+  doAssert qcd(segment, s.main, {extPart2}) == j2Ok,
+    "signalled Part 2 quantiser refused"
+  doAssert resolve(s, 0, 0, budget, style) == j2Ok
+  doAssert style.quant ==
+    Quantisation(
+      kind: quantPart2, kindId: 3, guardBits: 2, values: Span(offset: 3, len: 2)
+    )
+  doAssert qcd([0'u8, 4, 0, 0], s.main, {extPart2}) == j2Ok
+  doAssert s.main.quant.kind == quantNone, "Part 1 quantiser taken for a Part 2 one"
+
+block waveletAndQuantiser:
+  # T.800 Tables A.29 and A.30.
+  for (wavelet, quantiser, expected) in [
+    (0'u8, 0'u8, j2BadHeader),
+    (0'u8, 1'u8, j2Ok),
+    (0'u8, 2'u8, j2Ok),
+    (0'u8, 3'u8, j2Ok),
+    (1'u8, 0'u8, j2Ok),
+    (1'u8, 1'u8, j2BadHeader),
+    (1'u8, 2'u8, j2BadHeader),
+    (1'u8, 3'u8, j2Ok),
+    (2'u8, 0'u8, j2Ok),
+    (2'u8, 1'u8, j2Ok),
+    (2'u8, 2'u8, j2Ok),
+    (2'u8, 3'u8, j2Ok),
+  ]:
+    var s: CodingSet
+    var style: Style
+    var budget = ampleBudget()
+    var data = BasicCod
+    data[11] = wavelet
+    doAssert cod(data, s.main, {extPart2}) == j2Ok
+    if quantiser == 0:
+      doAssert qcd([0'u8, 4, 0, 0], s.main) == j2Ok
+    else:
+      doAssert qcd([0'u8, 5, quantiser, 0, 0], s.main, {extPart2}) == j2Ok
+    doAssert resolve(s, 0, 0, budget, style) == expected,
+      "wavelet and quantiser do not go together"
+
 block resolvedSteps:
   var s: CodingSet
-  var style = Style(guardBits: 7)
+  var style = Style(quant: Quantisation(guardBits: 7))
   var budget = ampleBudget()
   var data = BasicCod
   data[7] = 2
@@ -187,12 +286,15 @@ block resolvedSteps:
   doAssert cod(data, s.main) == j2Ok
   doAssert qcd([0'u8, 5, 0x41, 0x02, 0x34], s.main) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2Ok
-  doAssert style.quantiser == quantDerived and style.guardBits == 2 and style.stepCount == 7
+  doAssert style.quant.kind == quantDerived and style.quant.guardBits == 2 and
+    style.quant.count == 7
   for i, exponent in [0'i16, 0, 0, 0, -1, -1, -1]:
-    doAssert style.steps[i] == Step(exponent: exponent, mantissa: 0x234), "wrong E-5 step"
+    doAssert style.quant.steps[i] == Step(exponent: exponent, mantissa: 0x234),
+      "wrong E-5 step"
   let original = style
   s.main.quant.steps[0].exponent = low(int16)
-  doAssert resolve(s, 0, 0, budget, style) == j2BadHeader, "invalid derived base accepted"
+  doAssert resolve(s, 0, 0, budget, style) == j2BadHeader,
+    "invalid derived base accepted"
   doAssert qcd([0'u8, 5, 2, 0, 0], s.main) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2BadHeader, "too few steps accepted"
   doAssert style == original, "failed resolution changed style"
@@ -200,38 +302,70 @@ block resolvedSteps:
   doAssert cod(data, s.main) == j2Ok
   doAssert qcd([0'u8, 11, 2, 8, 1, 16, 2, 24, 3, 32, 4], s.main) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2Ok
-  doAssert style.stepCount == 1 and style.steps[0] == Step(exponent: 1, mantissa: 1)
-  doAssert style.steps[1] == Step(), "unneeded steps carried into resolved style"
+  doAssert style.quant.count == 1 and
+    style.quant.steps[0] == Step(exponent: 1, mantissa: 1)
+  doAssert style.quant.steps[1] == Step(), "unneeded steps carried into resolved style"
 
 proc codingParams(width: uint8, wavelet = wave53): CodingParams =
   CodingParams(blockWidth: width, blockHeight: 2, wavelet: wavelet)
 
-proc quantisation(exponent: int16): Quantisation =
-  result = Quantisation(kind: quantNone, count: 1)
+proc quantisation(exponent: int16, kind = quantNone): Quantisation =
+  result = Quantisation(kind: kind, count: 1)
   result.steps[0] = Step(exponent: exponent)
 
 block precedence:
   var s = CodingSet(
-    main: CodingHeader(hasCod: true,
-      cod: Cod(packets: PacketStyle(layers: 1, transform: ctPart1), coding: codingParams(2)),
+    main: CodingHeader(
+      hasCod: true,
+      cod: Cod(
+        packets: PacketStyle(layers: 1, transform: ctPart1), coding: codingParams(2)
+      ),
+      hasQuant: true,
       quant: quantisation(2),
       components: @[
-        ComponentCoding(id: 1, hasCoding: true, coding: codingParams(3), quant: quantisation(3)),
-        ComponentCoding(id: 2, quant: quantisation(3)),
-      ]),
+        ComponentCoding(
+          id: 1,
+          hasCoding: true,
+          coding: codingParams(3),
+          hasQuant: true,
+          quant: quantisation(3),
+        ),
+        ComponentCoding(id: 2, hasQuant: true, quant: quantisation(3)),
+      ],
+    ),
     tiles: @[
-      TileCoding(id: 7, header: CodingHeader(hasCod: true,
-        cod: Cod(packets: PacketStyle(layers: 4, progression: progCprl, transform: ctPart1),
-          coding: codingParams(4)),
-        quant: quantisation(4),
-        components: @[
-          ComponentCoding(id: 1, hasCoding: true, coding: codingParams(5)),
-          ComponentCoding(id: 2, quant: quantisation(5)),
-        ])),
-      TileCoding(id: 8, header: CodingHeader(components: @[
-        ComponentCoding(id: 2, hasCoding: true, coding: codingParams(6, wave97)),
-      ])),
-    ])
+      TileCoding(
+        id: 7,
+        header: CodingHeader(
+          hasCod: true,
+          cod: Cod(
+            packets: PacketStyle(layers: 4, progression: progCprl, transform: ctPart1),
+            coding: codingParams(4),
+          ),
+          hasQuant: true,
+          quant: quantisation(4),
+          components: @[
+            ComponentCoding(id: 1, hasCoding: true, coding: codingParams(5)),
+            ComponentCoding(id: 2, hasQuant: true, quant: quantisation(5)),
+          ],
+        ),
+      ),
+      TileCoding(
+        id: 8,
+        header: CodingHeader(
+          components: @[
+            ComponentCoding(
+              id: 2,
+              hasCoding: true,
+              coding: codingParams(6, wave97),
+              hasQuant: true,
+              quant: quantisation(6, quantExpounded),
+            )
+          ]
+        ),
+      ),
+    ],
+  )
   var budget = ampleBudget()
   var style: Style
   for (tile, comp, width, exponent, layers, progression, transform) in [
@@ -241,25 +375,33 @@ block precedence:
     (7, 1, 5, 4, 4, progCprl, ctReversible),
     (7, 2, 4, 5, 4, progCprl, ctReversible),
     (7, 3, 4, 4, 4, progCprl, ctNone),
-    (8, 2, 6, 3, 1, progLrcp, ctIrreversible),
+    (8, 1, 3, 3, 1, progLrcp, ctReversible),
+    (8, 2, 6, 6, 1, progLrcp, ctIrreversible),
   ]:
     doAssert resolve(s, uint16(tile), uint16(comp), budget, style) == j2Ok
-    doAssert int(style.coding.blockWidth) == width and int(style.steps[0].exponent) == exponent,
+    doAssert int(style.coding.blockWidth) == width and
+      int(style.quant.steps[0].exponent) == exponent,
       "wrong coding or quantisation precedence"
-    doAssert int(style.packets.layers) == layers and style.packets.progression == progression
+    doAssert int(style.packets.layers) == layers and
+      style.packets.progression == progression
     doAssert style.transform == transform
   s.main.hasCod = false
-  doAssert resolve(s, 0, 0, budget, style) == j2BadHeader, "missing main COD accepted"
+  doAssert resolve(s, 7, 0, budget, style) == j2BadHeader, "missing main COD accepted"
+  s.main.hasCod = true
+  s.main.hasQuant = false
+  doAssert resolve(s, 7, 0, budget, style) == j2BadHeader, "missing main QCD accepted"
 
 block workLimits:
   var budget: Budget
   var s: CodingSet
   var style: Style
-  doAssert readCod(Example, CodSpan, {}, budget, s.main) == j2LimitReached, "COD work bypassed"
-  doAssert readQcd(Example, QcdSpan, budget, s.main) == j2LimitReached, "QCD work bypassed"
+  doAssert readCod(Example, CodSpan, {}, budget, s.main) == j2LimitReached,
+    "COD work bypassed"
+  doAssert readQcd(Example, QcdSpan, {}, budget, s.main) == j2LimitReached,
+    "QCD work bypassed"
   var ample = ampleBudget()
   doAssert readCod(Example, CodSpan, {}, ample, s.main) == j2Ok
-  doAssert readQcd(Example, QcdSpan, ample, s.main) == j2Ok
+  doAssert readQcd(Example, QcdSpan, {}, ample, s.main) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "step work bypassed"
   s.main.components = @[ComponentCoding(id: 0)]
   doAssert initBudget(0, 4, 0, budget) == j2Ok
