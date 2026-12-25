@@ -13,6 +13,7 @@ const
     ## The most coding passes one packet can bring to a block (T.800 Table B.4). A whole block
     ## of `MaxPlanes` has fewer.
   MinCapacity = 64
+  MaxLinks = int64(high(uint32)) # The most spans that `SpanLink.next` can name.
   SegmentsUnsupportedFeatures* = {j2fBypass, j2fHighThroughput, j2fRgn}
     ## The features this module refuses. `j2fRgn` only for bands of more than `MaxPlanes`.
 
@@ -27,9 +28,10 @@ type
     first, last: int ## Links to its spans: an index plus one, zero for none.
 
   SpanLink = object
+    # One is held for every span of a tile. The two small fields share a word.
     span: Span
-    next: int
-    pass: int ## The block's passes before those the span carries.
+    next: uint32
+    pass: uint16 ## The block's passes before those the span carries.
 
   BlockSpans* = object
     ## The spans of all blocks in one array, in the order the packets bring them. Each block
@@ -140,13 +142,21 @@ proc add*(
   ## empty span adds the passes alone. Returns `j2BadPacket` for more passes than the block's
   ## planes have, `j2InvalidRequest` for less than one pass, a negative offset or length, or a
   ## block that links past the end of the list, and `j2LimitReached` when the list cannot grow:
-  ## memory is charged before it does.
+  ## memory is charged before it does, and no list holds more than 2^32 - 1 spans.
+  ##
+  ## Each span takes 24 bytes. A style that ends a segment after every pass has a span for each
+  ## pass with bytes, others one for each packet: 2,743 such passes in a picture of 30 kB hold
+  ## 66 kB. The list doubles when it is full, so it can hold twice that, and the old and the
+  ## new storage are both charged while the entries move.
+  ##
   ## A block from before `clear` or `release` that still lies inside the list is not
   ## recognised: it reads and extends the spans of other blocks. Start it anew with `initBlock`.
   ## A block has one `BlockSpec`: do not add to a copy of it. Both would extend the same chain,
   ## and one of them loses spans without an error.
   if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
     result = j2InvalidRequest
+  elif span.len > 0 and list.used >= MaxLinks:
+    result = j2LimitReached
   elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
     result = j2BadPacket
   else:
@@ -154,12 +164,12 @@ proc add*(
     if span.len > 0:
       result = grow(list.links, int64(list.used) + 1, budget)
       if result == j2Ok:
-        list.links[list.used] = SpanLink(span: span, pass: spec.passes)
+        list.links[list.used] = SpanLink(span: span, pass: uint16(spec.passes))
         inc list.used
         if spec.last == 0:
           spec.first = list.used
         else:
-          list.links[spec.last - 1].next = list.used
+          list.links[spec.last - 1].next = uint32(list.used)
         spec.last = list.used
     if result == j2Ok:
       spec.passes += int16(passes)
@@ -171,7 +181,7 @@ iterator chain(list: BlockSpans, spec: BlockSpec): int =
   while link > 0 and link <= list.used:
     let place = link - 1
     # Read before the `yield`: the loop body may release the list.
-    link = list.links[place].next
+    link = int(list.links[place].next)
     yield place
 
 iterator spans*(list: BlockSpans, spec: BlockSpec): Span {.raises: [].} =
@@ -207,8 +217,8 @@ proc split*(
 ): J2kStatus {.raises: [].} =
   ## Cuts `count` coding passes, 1 to `MaxPacketPasses`, where the style ends a segment. `first`
   ## is the number of the block's passes before them. A packet header holds one length for each
-  ## piece (T.800 B.10.7.2): give `add` the passes and bytes of each by themselves. For a style that is not built, returns `j2UnsupportedFeature` with
-  ## its name in `feature`.
+  ## piece (T.800 B.10.7.2): give `add` the passes and bytes of each by themselves. For a style
+  ## that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
   if first < 0 or count < 1 or count > MaxPacketPasses:
     result = j2InvalidRequest
   elif unbuilt(style.coding, feature):
@@ -253,9 +263,13 @@ proc cutAtPasses(list: BlockSpans, spec: BlockSpec, joined: var BlockBytes) =
   for i in 0 ..< joined.segmentCount:
     joined.segments[i] = Span(offset: at)
   for place in list.chain(spec):
-    let len = list.links[place].span.len
-    # `add` lets no pass in beyond those of `MaxPlanes`, so each has a segment.
-    joined.segments[list.links[place].pass] = Span(offset: at, len: len)
+    let
+      len = list.links[place].span.len
+      pass = int(list.links[place].pass)
+    # `add` counts passes by the block's own fields, which a caller can write: only a block as
+    # `initBlock` makes it has a segment for each.
+    if pass < joined.segmentCount:
+      joined.segments[pass] = Span(offset: at, len: len)
     at += len
 
 proc join*(
@@ -268,8 +282,8 @@ proc join*(
 ): J2kStatus {.raises: [].} =
   ## Gives the block's bytes in one piece for the arithmetic decoder and, when `style` ends a
   ## segment after every pass, where the bytes of each pass lie. A block with one span or none
-  ## is not copied: `joined.span` and the segments then lie in `data`. The storage grows to the largest
-  ## block, charged before it grows. Returns `j2CutData` for a span outside `data`,
+  ## is not copied: `joined.span` and the segments then lie in `data`. The storage grows to the
+  ## largest block, charged before it grows. Returns `j2CutData` for a span outside `data`,
   ## `j2InvalidRequest` for spans that overlap and together hold more than `data`, and
   ## `j2LimitReached` when the storage cannot grow.
   var

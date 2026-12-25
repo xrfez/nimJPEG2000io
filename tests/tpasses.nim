@@ -6,7 +6,8 @@
 ## For passes that are terminated one by one: seen to fail with no new start for a pass, with
 ## the contexts reset at each start and with the data read for a block that was joined in the
 ## storage (`small_blocks_come_back`), and with each condition on the list of segments taken
-## out alone (`segments_that_do_not_fit`).
+## out alone (`segments_that_do_not_fit`). `a_segment_wiped_out` fails when a pass with an empty
+## segment goes on with the decoder of the pass before it.
 
 import std/[assertions, bitops, random, sequtils]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
@@ -397,6 +398,7 @@ block a_segment_wiped_out:
   var
     rng = initRand(10)
     bench = initBench()
+    filled = initBench()
     damaged = 0
   for (width, height, planes) in [(16, 16, 8), (5, 11, 6), (33, 7, 10)]:
     for band in Bands:
@@ -417,6 +419,13 @@ block a_segment_wiped_out:
               let where = "refinement " & $lost & ", coefficient " & $i
               doAssert topBit(bench.coeff.magnitude[i]) == topBit(abs(value)), where
               doAssert bench.coeff.negative[i] == (value < 0), where
+        # T.800 D.4.1: a pass without bytes starts anew too, and finds ones.
+        var segments = encoded.segments
+        segments[lost] = @[]
+        doAssert bench.decodeEach(spec, segments) == j2Ok
+        segments[lost] = @[0xFF'u8, 0xFF]
+        doAssert filled.decodeEach(spec, segments) == j2Ok
+        doAssert bench.coeff == filled.coeff, "empty segment " & $lost
   doAssert damaged > 0, "a lost segment does lose something"
 
 block any_bytes_end:
@@ -511,11 +520,14 @@ block segments_that_do_not_fit:
     doAssert result == j2Ok or bench.coeff == Coeff()
 
   doAssert status(good) == j2Ok
+  doAssert status(good, Style()) == j2InvalidRequest, "joined a pass at a time"
   for count in [low(int), -1, 0, 6]:
     var joined = good
     joined.segmentCount = count
     doAssert status(joined) == j2InvalidRequest, "count " & $count
-    doAssert status(joined, Style()) == j2Ok, "the default style has no use for a list"
+    # The default style takes only what was joined without segments.
+    let expected = if count == 0: j2Ok else: j2InvalidRequest
+    doAssert status(joined, Style()) == expected, "default style, count " & $count
   let last = good.span.len
   for segment in [
     Span(offset: -1, len: 1),

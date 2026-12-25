@@ -8,10 +8,11 @@
 ## with one array left out of `CoeffBytes`, `coefficients_charge` fails.
 ## `segments_keep_their_ends` fails when `add` does not note the pass, when a pass without bytes
 ## keeps the segment of an earlier block, and when `join` lists segments for every style or
-## keeps an old count. Without its bound, `more_passes_than_a_block_can_have` writes past the
-## list.
+## keeps an old count. Without its bounds, on the count and on the pass of a span,
+## `more_passes_than_a_block_can_have` writes past the list. `full_list` fails without the
+## refusal of more spans than a link can name, and with one more or one less.
 
-import std/[assertions, sequtils]
+import std/[assertions, importutils, sequtils]
 import nimJPEG2000io/[budget, coding, segments, tables, types]
 
 const
@@ -267,12 +268,12 @@ block refused_memory:
     var other = makeBlock(4, 4, 1)
     status = list.add(other, 1, Span(offset: held, len: 1), budget)
     held += int(status == j2Ok)
-  # 64 spans of 32 bytes fit. Growing to 128 needs 4096 bytes beside the 2048 still held.
+  # 64 spans of 24 bytes fit. Growing to 128 needs 3072 bytes beside the 1536 still held.
   doAssert status == j2LimitReached
   doAssert held == 64, "held " & $held
   doAssert list.release(budget) == j2Ok
   # A span is charged with its link and the number of its first pass.
-  for (memory, expected) in [(64 * 32, j2Ok), (64 * 32 - 1, j2LimitReached)]:
+  for (memory, expected) in [(64 * 24, j2Ok), (64 * 24 - 1, j2LimitReached)]:
     var exact = makeBudget(memory)
     var other = makeBlock(4, 4, 1)
     doAssert list.add(other, 1, Span(len: 1), exact) == expected
@@ -284,6 +285,25 @@ block refused_memory:
   var none = makeBudget(0)
   doAssert list.join(spec, Style(), data, joint, none) == j2LimitReached
   doAssert joint == BlockBytes()
+
+block full_list:
+  # A list of 2^32 - 1 spans takes 103 GB, so its count is written here. The passes are more
+  # than the block has: what is let through ends as j2BadPacket, before anything is stored.
+  privateAccess(BlockSpans)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    spec = makeBlock(4, 4, 1)
+  for (used, expected) in [
+    (int(high(uint32)) - 1, j2BadPacket),
+    (int(high(uint32)), j2LimitReached),
+    (high(int), j2LimitReached),
+  ]:
+    list.used = used
+    doAssert list.add(spec, 2, Span(len: 1), budget) == expected, $used
+    doAssert list.add(spec, 2, Span(), budget) == j2BadPacket, "no bytes, no span"
+  doAssert spec == makeBlock(4, 4, 1)
+  doAssert list.add(spec, 1, Span(), budget) == j2Ok, "a full list still takes passes"
 
 block cleared_list:
   var
@@ -481,3 +501,20 @@ block more_passes_than_a_block_can_have:
   spec.passes = 110
   doAssert list.join(spec, EachPass, [], joint, budget) == j2Ok
   doAssert joint.segmentCount == 109 and joint.segments.len == 109
+
+  # So is `planes`: then `add` lets in more passes than there are segments.
+  let data = numbered(200)
+  spec = makeBlock(4, 4, 37)
+  spec.planes = 60
+  for i in 0 ..< 150:
+    doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert joint.segmentsOf(data) == data[0 ..< 109].mapIt(@[it])
+
+  # And a count below zero: the first five spans belong to no pass.
+  spec = makeBlock(4, 4, 37)
+  spec.passes = -5
+  for i in 0 ..< 8:
+    doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert joint.segmentsOf(data) == @[@[5'u8], @[6'u8], @[7'u8]]

@@ -358,11 +358,11 @@ proc decodeBlock*(
   ## budget they are given: `release` both before you use another budget.
   ##
   ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
-  ## for a span that does not lie in its bytes. Also returns `j2InvalidRequest` when the style
-  ## needs a segment for every pass and `joined` lacks one, as after a `join` for another style,
-  ## or has one outside its span. For a style that is not built, returns
-  ## `j2UnsupportedFeature` with its name in `feature`. After a failure `coeff` still holds
-  ## what it held before.
+  ## for a span that does not lie in its bytes. Also returns `j2InvalidRequest` when `joined` was
+  ## made for another style: it lacks a segment for a pass that needs one, or has segments when
+  ## the style does not end one after every pass. So it does for a segment outside the span.
+  ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
+  ## After a failure `coeff` still holds what it held before.
   if unbuilt(style.coding, feature):
     result = j2UnsupportedFeature
   else:
@@ -376,7 +376,12 @@ proc decodeBlock*(
     if result == j2Ok:
       result = mq.start(data, joined, joined.span)
     if result == j2Ok:
-      if eachPass and not joined.covers(passes):
+      let fits =
+        if eachPass:
+          joined.covers(passes)
+        else:
+          joined.segmentCount == 0
+      if not fits:
         result = j2InvalidRequest
     if result == j2Ok:
       result = scratch.start(area, budget)
