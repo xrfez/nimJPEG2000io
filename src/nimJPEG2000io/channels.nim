@@ -484,7 +484,8 @@ proc readChannels*(
   ##   that is not built, by the name of the feature.
   ## - `j2CutData`: what else is `j2BadBox`, in a JPX file (form `j2wJpx`) that ends too
   ##   early (`wrapper.cut`): the lost bytes may have held the box that is missing, or one in
-  ##   place of the box that is wrong.
+  ##   place of the box that is wrong. Every bad box beside `cut` is told so, also where no
+  ##   lost byte could mend it.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
   ## On the last three `channels` keeps what was read before. `feature` changes only when a

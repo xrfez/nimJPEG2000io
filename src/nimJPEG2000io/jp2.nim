@@ -83,8 +83,10 @@ type
     cut*: bool
       ## The data ends inside the jp2c box or, in a JPX file, inside a box or a box header
       ## behind it while the first jpch or jplh is unmet or not whole: the header boxes
-      ## recorded here are then those that were read whole. An end between two boxes, or in a
-      ## codestream that has no written length, is not told, since such a file looks whole.
+      ## recorded here are then those that were read whole, except a cut colour group of the
+      ## first layer: its whole colours count, and jp2h's do not. An end between two boxes, or
+      ## in a codestream that has no written length, is not told, since such a file looks
+      ## whole.
     colourBox*: Box
       ## The box that holds the colours, which `initColourCursor` starts from: jp2h, once its
       ## first child was read, or the colour group (cgrp) of the first layer.
@@ -494,7 +496,7 @@ func replaceBoxes(wrapper: var Wrapper, own: Wrapper) =
     wrapper.opacity = own.opacity
     wrapper.channelDefinitions = Span() # T.801 M.11.7: no cdef counts beside opct.
 
-func judgeWhole(walk: JpxWalk, status: J2kStatus, wrapper: var Wrapper): J2kStatus =
+func judgeJpx(walk: JpxWalk, status: J2kStatus, wrapper: var Wrapper): J2kStatus =
   ## The status of a JPX file whose header boxes are all in their place in `wrapper`. `status`
   ## is the walk's own. Sets `wrapper.cut` also for a header box that is cut.
   let
@@ -546,7 +548,7 @@ proc walkJpx(
   if walk.layer.resolutionElsewhere:
     wrapper.resolution = Span()
   wrapper.replaceBoxes(walk.layer.boxes)
-  result = judgeWhole(walk, result, wrapper)
+  result = judgeJpx(walk, result, wrapper)
 
 proc readBoxes(
     data: openArray[byte], budget: var Budget, wrapper: var Wrapper
