@@ -9,7 +9,7 @@ const
 
 type
   Box* = object ## A box's type code and the part of its content that the data holds.
-    kind*: uint32
+    kind*: uint32 ## The four-byte type code (TBox).
     content*: Span ## Starts after the header.
     missing*: uint64 ## Content bytes past the end of the data. Zero for a whole box.
 
