@@ -43,12 +43,13 @@ proc getrusage(
   who: cint, usage: var Rusage
 ): cint {.importc, header: "<sys/resource.h>".}
 
-proc ppm(width, height: int64, pixels: openArray[byte]): string =
-  result = "P6\n" & $width & " " & $height & "\n255\n"
-  for value in pixels:
-    result.add char(value)
+proc writePpm(path: string, width, height: int64, pixels: openArray[byte]) =
+  let file = open(path, fmWrite)
+  file.write "P6\n" & $width & " " & $height & "\n255\n"
+  doAssert file.writeBytes(pixels, 0, pixels.len) == pixels.len
+  file.close()
 
-proc picture(): string =
+proc writePicture(path: string) =
   ## The same PPM on every run: waves of colour, discs and light noise.
   var rng = initRand(Seed)
   var pixels = newSeq[byte](Side * Side * 3)
@@ -70,13 +71,13 @@ proc picture(): string =
       for c in 0 .. 2:
         let value = colour[c] + rng.rand(-Noise .. Noise)
         pixels[(y * Side + x) * 3 + c] = byte(clamp(value, 0, 255))
-  ppm(Side, Side, pixels)
+  writePpm(path, Side, Side, pixels)
 
 proc decode(file: string, options: J2kOptions): tuple[r: J2kResult, pixels: seq[byte]] =
   let data = readFile(file)
   let peek = peekJ2k(data.toOpenArrayByte(0, data.high), options)
   doAssert peek.ok, peek.describe
-  result.pixels = newSeq[byte](outputSize(peek.info))
+  result.pixels = newSeq[byte](outputSize(peek.info, options))
   result.r = decodeJ2k(data.toOpenArrayByte(0, data.high), result.pixels, options)
 
 proc memory(file: string, options: J2kOptions): int64 =
@@ -123,7 +124,7 @@ proc userSeconds(program: string, args: openArray[string]): float =
 proc measure(dir: string) =
   createDir(dir)
   let source = dir / "source.ppm"
-  writeFile(source, picture())
+  writePicture(source)
   for coding in Codings:
     let file = dir / coding.name.replace("/", "") & ".j2k"
     run("opj_compress", @["-i", source, "-o", file] & coding.args)
@@ -151,8 +152,8 @@ proc measure(dir: string) =
 proc main() =
   if paramCount() == 3: # A measured child: file, view, output.
     let (r, pixels) = decode(paramStr(1), Views[parseInt(paramStr(2))].ours)
-    doAssert r.ok, r.describe
-    writeFile(paramStr(3), ppm(r.info.output.width, r.info.output.height, pixels))
+    doAssert r.ok and r.written == pixels.len, r.describe
+    writePpm(paramStr(3), r.info.output.width, r.info.output.height, pixels)
   elif paramCount() == 1:
     measure(paramStr(1))
   else:

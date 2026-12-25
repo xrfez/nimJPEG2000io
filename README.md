@@ -71,12 +71,13 @@ A refusal names the feature, from a peek already. [What to do instead](docs/limi
 
 | 2048 x 2048 RGB, user time | 5/3: here | 5/3: OpenJPEG | 9/7: here | 9/7: OpenJPEG | memory here |
 |---|---|---|---|---|---|
-| whole picture | 1457 ms | 1100 ms | 482 ms | 466 ms | 235 MB |
-| 64 x 64 region | 131 ms | 49 ms | 95 ms | 27 ms | 0.5 MB |
-| `reduce` 3 (256 x 256) | 86 ms | 19 ms | 86 ms | 20 ms | 3.7 MB |
+| whole picture | 1310 ms | 1071 ms | 405 ms | 489 ms | 235 MB |
+| 64 x 64 region | 68 ms | 49 ms | 30 ms | 27 ms | 0.5 MB |
+| `reduce` 3 (256 x 256) | 24 ms | 20 ms | 18 ms | 18 ms | 3.7 MB |
 
-OpenJPEG is faster: up to 1.3 times on the whole picture, 2.7 to 4.6 times on a small view. One thread, Ryzen 9
-3950X under load, 2026-12-25, Nim 2.4.4, GCC 12.2, OpenJPEG 2.5.0; pictures differ ([method](tools/bench.nim)).
+The 9/7 file is compressed ten to one. Files with more data for each pixel cost more here: with others, OpenJPEG
+was up to 1.4 times faster. One thread, Ryzen 9 3950X under load, 2026-12-25, Nim 2.4.4, GCC 12.2, OpenJPEG
+2.5.0. [How it is measured](tools/bench.nim).
 
 ## Documentation
 
