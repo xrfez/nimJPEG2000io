@@ -1,5 +1,5 @@
 ## Walks the packets of a tile in the order they are coded in (T.800 B.12), one at a time.
-## The caller keeps the table of precinct counts and passes the same one on each call.
+## The caller says what there is to walk with a table of precinct counts, which the walk takes.
 ## It has a row for each resolution from 0 to the tile's largest level count, and in each row
 ## an entry for each component: `precincts[resolution * components + component]`.
 ## An entry is zero where a component has no such resolution or the resolution is empty.
@@ -23,6 +23,8 @@ type
     bounds: PacketBounds ## Within the whole tile.
     at: PacketKey
     populated: bool ## An entry with precincts was met within the bounds.
+    table: seq[int64]
+      ## The caller's counts; an empty entry holds minus the length of the run it starts.
 
 const
   OrderFeatures: array[ProgressionOrder, J2kFeature] =
@@ -67,7 +69,7 @@ func linkEmpty(precincts: var openArray[int64]) =
 
 proc initProgression*(
     order: ProgressionOrder,
-    precincts: var openArray[int64],
+    precincts: sink seq[int64],
     levels: int,
     layers: uint16,
     budget: var Budget,
@@ -76,12 +78,13 @@ proc initProgression*(
 ): J2kStatus {.raises: [].} =
   ## Starts a walk over the whole tile. `levels` is the largest level count of its components,
   ## and the table's length gives their number.
-  ## Overwrites the empty entries of `precincts` with negative numbers that let `next` skip them.
-  ## Entries below zero count as empty, so a table can be used for several walks.
+  ## The walk keeps `precincts`: it is moved, or copied when the caller uses it again.
+  ## Its memory, 8 bytes an entry, is not charged here: whoever makes the table charges it.
   ## Charges one work unit for each entry.
   ## Returns `j2UnsupportedFeature` and names the order in `feature` when it is one of
-  ## `OrderUnsupportedFeatures`, and `j2InvalidRequest` when `levels` is not in 0..32 or the
-  ## table is empty or not a whole number of rows. On failure the other arguments are unchanged.
+  ## `OrderUnsupportedFeatures`, and `j2InvalidRequest` when `levels` is not in 0..32, the table
+  ## is empty or not a whole number of rows, or a count is negative.
+  ## On failure `progression` is unchanged. A negative count is found after the work is charged.
   let name = OrderFeatures[order]
   if name in OrderUnsupportedFeatures:
     feature = name
@@ -92,11 +95,15 @@ proc initProgression*(
     result = j2InvalidRequest
   else:
     result = budget.charge(costWork, precincts.len)
+    if result == j2Ok and min(precincts) < 0:
+      result = j2InvalidRequest
     if result == j2Ok:
       linkEmpty(precincts)
-      let rows = levels + 1
+      let
+        rows = levels + 1
+        components = precincts.len div rows
       progression = Progression(
-        components: precincts.len div rows, rows: rows, layers: int64(layers)
+        components: components, rows: rows, layers: int64(layers), table: precincts
       )
       progression.startWithin(
         PacketBounds(
@@ -129,41 +136,32 @@ func moveTo(progression: var Progression, entry: int64) =
   progression.at = at
 
 proc next*(
-    progression: var Progression,
-    precincts: openArray[int64],
-    budget: var Budget,
-    key: var PacketKey,
-    done: var bool,
+    progression: var Progression, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Gives the next packet in `key`, or sets `done` and leaves `key` unchanged when there is none.
   ## A precinct without coefficients has packets like any other (T.800 B.6).
   ## Charges one work unit for each packet and for each run of empty entries passed, at most one
   ## run more than packets in a layer of the whole tile.
   ## Returns `j2LimitReached` when the budget lacks the work: the walk can go on from there.
-  ## Returns `j2InvalidRequest` when the table's length is not the one the walk started with.
-  if precincts.len != progression.rows * progression.components:
-    result = j2InvalidRequest
-  else:
-    var found = false
-    result = j2Ok
-    while result == j2Ok and not found and
-        progression.at.layer < progression.bounds.layers.past:
-      result = budget.charge(costWork, 1)
-      if result == j2Ok:
-        let
-          at = progression.at
-          entry = at.resolution * progression.components + at.component
-          count = precincts[entry]
-        if count > at.precinct:
-          key = at
-          found = true
-          progression.populated = true
-          if count - at.precinct > 1:
-            inc progression.at.precinct
-          else:
-            progression.moveTo(entry + 1)
-        else:
-          # Clamped so that a table changed since the start can neither stop nor derail the walk.
-          progression.moveTo(entry - clamp(count, entry - precincts.len, -1))
+  var found = false
+  result = j2Ok
+  while result == j2Ok and not found and
+      progression.at.layer < progression.bounds.layers.past:
+    result = budget.charge(costWork, 1)
     if result == j2Ok:
-      done = not found
+      let
+        at = progression.at
+        entry = at.resolution * progression.components + at.component
+        count = progression.table[entry]
+      if count > at.precinct:
+        key = at
+        found = true
+        progression.populated = true
+        if count - at.precinct > 1:
+          inc progression.at.precinct
+        else:
+          progression.moveTo(entry + 1)
+      else:
+        progression.moveTo(entry - count)
+  if result == j2Ok:
+    done = not found
