@@ -2,10 +2,9 @@
 
 import ./[budget, coding, mq, segments, tables, types]
 
-const PassesUnsupportedFeatures* = {
-  j2fBypass, j2fReset, j2fTermAll, j2fVerticallyCausal, j2fSegmentationSymbols,
-  j2fHighThroughput,
-} ## The features this module refuses.
+const PassesUnsupportedFeatures* =
+  {j2fBypass, j2fReset, j2fVerticallyCausal, j2fSegmentationSymbols, j2fHighThroughput}
+  ## The features this module refuses.
 
 # The passes visit stripes of four rows, and in them column by column (T.800 D.1). One word
 # holds what they need to know of such a column. Its lines are the four rows and the row on
@@ -277,8 +276,6 @@ func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
     feature = j2fBypass
   elif flagReset in coding.blockFlags:
     feature = j2fReset
-  elif flagTerminateAll in coding.blockFlags:
-    feature = j2fTermAll
   elif flagCausal in coding.blockFlags:
     feature = j2fVerticallyCausal
   elif flagSegmentation in coding.blockFlags:
@@ -286,19 +283,46 @@ func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
   else:
     result = false
 
+func covers(joined: BlockBytes, passes: int): bool =
+  ## Whether each pass has a segment inside `joined.span`, which itself lies in its bytes.
+  result = passes <= min(joined.segmentCount, joined.segments.len)
+  if result:
+    let stop = joined.span.offset + joined.span.len
+    for i in 0 ..< passes:
+      let segment = joined.segments[i]
+      if segment.offset < joined.span.offset or segment.len < 0 or
+          segment.len > stop - segment.offset:
+        return false
+
+proc start(
+    mq: var Mq, data: openArray[byte], joined: BlockBytes, segment: Span
+): J2kStatus =
+  ## Starts a segment in the storage or in the data, wherever the block's bytes are.
+  if joined.copied:
+    mq.start(joined.storage, segment)
+  else:
+    mq.start(data, segment)
+
 proc decodePasses(
     mq: var Mq,
+    data: openArray[byte],
+    joined: BlockBytes,
+    eachPass: bool,
     scratch: var BlockScratch,
     coeff: var Coeff,
     spec: BlockSpec,
     passes: int,
 ) =
+  ## Decodes from the segment `mq` has started, or with `eachPass` every pass from its own.
   let
     area = initArea(spec)
     top = spec.planes - spec.zeroPlanes - 1
   for pass in 0 ..< passes:
     # The first plane has a cleanup pass only, each other one all three (T.800 D.3).
     let plane = top - (pass + 2) div 3
+    if eachPass:
+      # `covers` found the segment inside the bytes, so this cannot fail. The contexts stay.
+      discard mq.start(data, joined, joined.segments[pass])
     case pass mod 3
     of 0:
       mq.cleanUp(scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane)
@@ -320,20 +344,23 @@ proc decodeBlock*(
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Decodes a block from `initBlock` into `coeff`. `data` and `joined` are what `join` was
-  ## given and what it returned.
+  ## Decodes a block from `initBlock` into `coeff`. `style` and `data` are what `join` was
+  ## given, `joined` is what it returned.
   ##
   ## Passes beyond those the block's planes have are ignored. Bytes that end before the passes
   ## do are no error: the arithmetic decoder goes on as if ones followed (T.800 D.4.1), also
-  ## for a block with passes and no bytes. Damage is not detected, and any bytes give some
-  ## coefficients.
+  ## for a block with passes and no bytes. When the style ends a segment after every pass, this
+  ## holds for each pass by itself: one with too few bytes takes none from the next. Damage is
+  ## not detected, and any bytes give some coefficients.
   ##
   ## Charges the block's area times its passes as work before it decodes, and the memory of
   ## `scratch` and `coeff` on first use. Later calls use both without a memory charge, whatever
   ## budget they are given: `release` both before you use another budget.
   ##
   ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
-  ## for a span that does not lie in its bytes. For a style that is not built, returns
+  ## for a span that does not lie in its bytes. Also returns `j2InvalidRequest` when the style
+  ## needs a segment for every pass and `joined` lacks one, as after a `join` for another style,
+  ## or has one outside its span. For a style that is not built, returns
   ## `j2UnsupportedFeature` with its name in `feature`. After a failure `coeff` still holds
   ## what it held before.
   if unbuilt(style.coding, feature):
@@ -342,18 +369,18 @@ proc decodeBlock*(
     let
       area = initArea(spec)
       passes = min(int(spec.passes), maxPasses(spec.planes - spec.zeroPlanes))
+      eachPass = flagTerminateAll in style.coding.blockFlags
     var mq: Mq
     mq.resetContexts()
     result = budget.charge(costWork, int64(area.width * area.height) * passes)
     if result == j2Ok:
-      result =
-        if joined.copied:
-          mq.start(joined.storage, joined.span)
-        else:
-          mq.start(data, joined.span)
+      result = mq.start(data, joined, joined.span)
+    if result == j2Ok:
+      if eachPass and not joined.covers(passes):
+        result = j2InvalidRequest
     if result == j2Ok:
       result = scratch.start(area, budget)
     if result == j2Ok:
       result = coeff.start(spec, budget)
     if result == j2Ok:
-      mq.decodePasses(scratch, coeff, spec, passes)
+      mq.decodePasses(data, joined, eachPass, scratch, coeff, spec, passes)
