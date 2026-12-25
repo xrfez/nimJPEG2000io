@@ -5,8 +5,9 @@
 ## with the reaches of the two wavelets swapped, with the memory of a tile charged by `plan`, with
 ## the precinct exponents of another resolution or axis, with the block's sides swapped, with a
 ## region's height clipped by the image's spare width, with the side limits checked before the
-## region or after the features, with the plan left unfilled on a side limit, and without the
-## refusal of a spacing in `tileComponent`.
+## region or after the features, with the side limits held against the region instead of the
+## image, with the plan left unfilled on a side limit, and without the refusal of a spacing in
+## `tileComponent`.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, layout, tables, types]
@@ -284,6 +285,10 @@ proc testLargestPicture() =
     doAssert planned(canvas, styles).output == canvas.image
   let point = planned(canvas, styled(coding(32, wave53)), J2kOptions(reduce: 32))
   doAssert point.output == rect(0, 0, 1, 1)
+  let tiny = styled(coding(0, wave53, precinct = 0))
+  var precincts: PrecinctGrid
+  doAssert planned(canvas, tiny).component(canvas, tiny).precinctGrid(0, precincts) ==
+    j2LimitReached, "More precincts than int64 holds"
   doAssert getTotalMem() - reserved < 1 shl 20, "Nothing large was allocated"
 
 proc testRegions() =
@@ -337,6 +342,12 @@ proc testSourceLimits() =
   doAssert status(canvas, styles, J2kOptions(maxHeight: 10)) == j2LimitReached
   doAssert status(canvas, styles, J2kOptions(maxWidth: -1)) == j2InvalidRequest
   doAssert status(canvas, styles, J2kOptions(maxHeight: -1)) == j2InvalidRequest
+  let point = J2kRect(x: 0, y: 0, width: 1, height: 1)
+  for options in [
+    J2kOptions(region: point, maxWidth: 12), J2kOptions(region: point, maxHeight: 10)
+  ]:
+    doAssert status(canvas, styles, options) == j2LimitReached,
+      "The limits are for the image, however small the region"
 
 proc testBadHeaders() =
   let styles = styled(coding(1, wave53))

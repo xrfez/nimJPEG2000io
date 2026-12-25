@@ -114,8 +114,8 @@ type
       ## Zero keeps the full resolution.
     region*: J2kRect
       ## Full-resolution rectangle relative to the image origin. All zero selects
-      ## the whole picture. With a reduction, a region narrower than 2^reduce can hold no
-      ## sample: the status is j2Ok and the output empty.
+      ## the whole picture. With a reduction, a region narrower or lower than 2^reduce can
+      ## hold no sample: the status is j2Ok and the output empty.
     stop*: proc(): bool {.gcsafe, raises: [].} ## Optional callback. Return true to stop.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.

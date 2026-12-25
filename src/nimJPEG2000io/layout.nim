@@ -40,7 +40,8 @@ func precinctGrid*(
     tc: TileComponent, r: int, precincts: var PrecinctGrid
 ): J2kStatus {.raises: [].} =
   ## Partitions any resolution of the component, decoded or not: the packets of the others lie
-  ## between those that are wanted. A resolution that does not exist returns `j2InvalidRequest`.
+  ## between those that are wanted. A resolution that does not exist returns `j2InvalidRequest`,
+  ## more precincts than int64 holds `j2LimitReached`.
   let coding = tc.style.coding
   var bounds: Rect
   result = resolutionRect(tc.bounds, int(coding.levels), r, bounds)
@@ -109,9 +110,9 @@ proc tileComponent*(
   ##
   ## An absent tile or component, or fewer levels than the plan skips, return
   ## `j2InvalidRequest`. A spacing other than 1 by 1 and a Part 2 wavelet return
-  ## `j2UnsupportedFeature` with the name in `feature`. A canvas that `validate` refuses and a
-  ## style that does not resolve return `j2BadHeader`, a budget without the work to resolve it
-  ## `j2LimitReached`. On failure `tc` is unchanged.
+  ## `j2UnsupportedFeature` with the name in `feature`. A bad tile lattice, a bad spacing or
+  ## depth of this component and a style that does not resolve return `j2BadHeader`, a budget
+  ## without the work to resolve it `j2LimitReached`. On failure `tc` is unchanged.
   var part: TileComponent
   var wanted: Rect
   var reach = 0'i64
@@ -232,8 +233,8 @@ proc plan*(
   ##   `j2LimitReached` for more work than the budget has left. Components are checked in turn,
   ##   and the first failure ends the plan.
   ##
-  ## With a reduction, a region narrower than 2^reduce can hold no sample: the status is j2Ok and
-  ## the output empty.
+  ## With a reduction, a region narrower or lower than 2^reduce can hold no sample: the status is
+  ## j2Ok and the output empty.
   ##
   ## `plan` is filled as well on `j2LimitReached` and `j2UnsupportedFeature`, so that the output of
   ## a refused picture can be told. Other failures leave it unchanged.
