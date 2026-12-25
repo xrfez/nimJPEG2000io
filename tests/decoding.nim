@@ -205,6 +205,35 @@ func ofTile*(got: Decoded, tile: int, reduce = 0): seq[byte] =
       let at = (y * output.width + x) * info.pixelStride
       result.add got.pixels[int(at) ..< int(at + info.pixelStride)]
 
+func tileShown(
+    info: J2kInfo, channel: J2kOutputChannel, x, y: int64, reduce: int
+): int64 =
+  ## The number of the tile that holds the sample which `channel` shows in the pixel at column `x`
+  ## and row `y` of the output. A sample lies in the tile of its own point (T.800 B-7 and B-12).
+  func along(pixel, repeats, image, first, size: int64): int64 =
+    let scale = info.pixelSpacing shl reduce
+    var own = pixel - pixel mod repeats
+    if own * scale < image:
+      own += repeats # Before the first sample of the picture, which is shown there.
+    (own * scale - first) div size
+
+  let (image, first) = (info.image, info.firstTile)
+  along(info.output.y + y, channel.yRepeat, image.y, first.y, first.height) *
+    info.tilesAcross +
+    along(info.output.x + x, channel.xRepeat, image.x, first.x, first.width)
+
+func withoutTiles*(got: Decoded, lost: Slice[int], reduce = 0): seq[byte] =
+  ## The pixels with zero in each channel where it shows a sample of the tiles `lost`.
+  let info = got.r.info
+  result = got.pixels
+  for y in 0 ..< info.output.height:
+    for x in 0 ..< info.output.width:
+      for channel in info.outputChannels:
+        if info.tileShown(channel, x, y, reduce) in lost.a.int64 .. lost.b.int64:
+          let at = (y * info.output.width + x) * info.pixelStride + channel.offset
+          for part in at ..< at + channel.bytes:
+            result[int(part)] = 0
+
 func isBlack*(pixels: openArray[byte]): bool =
   pixels.allIt(it == 0)
 
@@ -262,14 +291,19 @@ func storedSamples*(got: Decoded, bits: int): seq[byte] =
             result.add got.sampleBytes(x, y, channel, bits)
 
 func repeatsItsSamples*(got: Decoded): bool =
-  ## Whether every pixel of a picture whose output starts at 0 shows the sample at the pixel
-  ## where that sample stands itself: the last one at or before it in both directions.
+  ## Whether every pixel of a whole picture shows the sample at the pixel where that sample stands
+  ## itself: the last one at or before it in both directions, or the first of the picture.
+  func own(at, start, repeats: int64): int64 =
+    result = at + start - (at + start) mod repeats - start
+    if result < 0:
+      result += repeats
+
   let output = got.r.info.output
-  result = output.x == 0 and output.y == 0
+  result = true
   for channel in got.r.info.outputChannels:
     for y in 0 ..< output.height:
       for x in 0 ..< output.width:
-        let own = (x - x mod channel.xRepeat, y - y mod channel.yRepeat)
+        let own = (own(x, output.x, channel.xRepeat), own(y, output.y, channel.yRepeat))
         if got.sampleBytes(x, y, channel, 8) !=
             got.sampleBytes(own[0], own[1], channel, 8):
           return false

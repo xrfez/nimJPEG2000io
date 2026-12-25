@@ -9,13 +9,17 @@
 ## `spacedThroughBoxes`, `leftOutComponents` and `manyChannels` fail. While tiles in several parts
 ## were refused, it counted 2 fewer. `severalParts` was seen to fail with the parts behind a
 ## damaged one read too, and with a cut packet passed over.
+## While several tiles were refused beside spaced channels, `referencePictures` counted 12 fewer.
+## With the channels of a tile taken to cover the same pixels, it fails for rgb53sub2x2tiles, and so
+## do `everySeam` and `spacedRegions`; with the output taken for the whole picture where the first
+## samples are looked for, `regions` does.
 ## While pictures of several tiles were refused, `referencePictures` counted 13 fewer. With the first
 ## tile decoded alone, `everySeam`, `smallTiles`, `ownTiles` and `orderOfTheTiles` fail too.
 ## `orderOfTheTiles` was seen to fail with a missing tile that ends the decode, and without the
 ## clearing of the output; `smallTiles` with each tile clearing it, and like `ownTiles` with the
 ## settings of the first tile taken for all.
 
-import std/[assertions, random, sequtils, strutils]
+import std/[algorithm, assertions, random, sequtils, strutils]
 import nimJPEG2000io
 import channelmodel, decoding, refpics
 
@@ -171,9 +175,9 @@ proc referencePictures() =
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 131, $decoded
+  doAssert decoded == 149, $decoded
   doAssert refused == 38, $refused
-  doAssert spaced == 21, $spaced
+  doAssert spaced == 39, $spaced
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -237,24 +241,38 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 3400 + 9 * 2 * 20, $compared
+  doAssert compared == 3400 + 9 * 2 * 20 + 6 * 2 * 20, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc everySeam() =
   ## Regions that start up to `Reach` pixels before a seam and end as far behind it, of tiles that
-  ## start at odd places. The wavelet of neither tile reaches over the seam.
+  ## start at odd places. The wavelet of neither tile reaches over the seam. The seams of the
+  ## pictures with spaced channels lie between two samples.
   const Reach = 6
   var decoder: J2kDecoder
-  for name in ["grey53offset.jp2", "grey97offset.jp2"]:
+  for (name, seams) in {
+    "grey53offset.jp2": 1,
+    "grey97offset.jp2": 1,
+    "rgb53sub2x2tiles.j2k": 2,
+    "rgb53sub2x1tiles.j2k": 2,
+    "rgb53all2x2tiles.j2k": 2,
+    "rgb97sub2x2tiles.j2k": 2,
+    "rgb97sub2x1tiles.j2k": 2,
+    "rgb97all2x2tiles.j2k": 2,
+  }:
     let
       data = fixture(name)
       info = peekJ2k(data).info
-      # The first tile of each row and column is cut by the edge of the picture.
-      column = info.firstTile.x + info.firstTile.width - info.image.x
-      row = info.firstTile.y + info.firstTile.height - info.image.y
-    doAssert column in 1 ..< info.image.width and row in 1 ..< info.image.height
-    for reduce in 0 .. 2:
-      let whole = decoder.decode(data, J2kOptions(reduce: reduce))
+    doAssert info.tilesAcross == seams + 1 and info.tilesDown == seams + 1, name
+    for (seam, reduce) in product([toSeq(1 .. seams), toSeq(0 .. 2)]).mapIt(
+      (it[0], it[1])
+    ):
+      let
+        # The first tile of each row and column is cut by the edge of the picture.
+        column = info.firstTile.x + seam * info.firstTile.width - info.image.x
+        row = info.firstTile.y + seam * info.firstTile.height - info.image.y
+        whole = decoder.decode(data, J2kOptions(reduce: reduce))
+      doAssert column in 1 ..< info.image.width and row in 1 ..< info.image.height
       doAssert whole.r.ok, whole.r.describe
       for before in 0 .. Reach:
         for behind in 0 .. Reach:
@@ -405,7 +423,7 @@ proc spacedRegions() =
               inc compared
               if part.pixels.len == 0:
                 inc empty
-  doAssert compared == 7 * 3 * 3 * Reach * Reach, $compared
+  doAssert compared == 13 * 3 * 3 * Reach * Reach, $compared
   doAssert empty > 0, "No region between two pixels"
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =

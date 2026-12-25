@@ -17,7 +17,7 @@ import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, ty
 import packetstreams, refpics
 
 const
-  PicturesRead = 98
+  PicturesRead = 104
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
@@ -31,6 +31,12 @@ const
     "rgb53lrcp.jp2": 4,
     "rgb97lrcp.jp2": 4,
     "rgb53tpl.j2k": 4,
+    "rgb53sub2x2tiles.j2k": 9,
+    "rgb53sub2x1tiles.j2k": 9,
+    "rgb53all2x2tiles.j2k": 9,
+    "rgb97sub2x2tiles.j2k": 9,
+    "rgb97sub2x1tiles.j2k": 9,
+    "rgb97all2x2tiles.j2k": 9,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
     j2fRlcp: @["rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k"],

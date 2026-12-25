@@ -233,7 +233,7 @@ proc emitAccepted[T: Sample](
     components: openArray[Component],
     channels: Channels,
     transform: ComponentTransform,
-    output: Rect,
+    image, output: Rect,
     pixelSpacing: int64,
     format: PixelFormat,
     data: openArray[byte],
@@ -254,7 +254,7 @@ proc emitAccepted[T: Sample](
     result =
       if spaced:
         checkSpacedPlanes(
-          planes, components, channels.sources, transform, output, pixelSpacing
+          planes, components, channels.sources, transform, image, output, pixelSpacing
         )
       else:
         checkPlanes(planes, channels.sources, transform, output)
@@ -262,11 +262,16 @@ proc emitAccepted[T: Sample](
     result = j2BufferTooSmall
   if result == j2Ok:
     # Inside `output`, whose bytes `dst` holds: every size and index below fits an int.
-    let pixels =
-      if spaced:
-        output
-      else:
-        planes[channels.sources[0].component].rebuilt.window
+    var area = SpacedArea()
+    if spaced:
+      area =
+        spacedArea(planes, components, channels.sources, image, output, pixelSpacing)
+      if area.pixels.empty and not emitted and
+          components.hasNoSample(channels.sources, image, pixelSpacing):
+        area.pixels = output # Zeros, which no tile would write.
+    else:
+      area.pixels = planes[channels.sources[0].component].rebuilt.window
+    let pixels = area.pixels
     let filled = not pixels.empty
     let (width, height) =
       if filled:
@@ -296,7 +301,7 @@ proc emitAccepted[T: Sample](
       template write(rows: untyped) =
         if spaced:
           writeSpaced(
-            planes, components, channels, output, pixelSpacing, tile.transformed,
+            planes, components, channels, area, image, output, pixelSpacing, tile,
             format, data, rows, scratch.bytes, dst,
           )
         else:
@@ -315,7 +320,7 @@ proc emit*[T: Sample](
     components: openArray[Component],
     channels: Channels,
     transform: ComponentTransform,
-    output: Rect,
+    image, output: Rect,
     pixelSpacing: int64,
     format: PixelFormat,
     data: openArray[byte],
@@ -331,9 +336,12 @@ proc emit*[T: Sample](
   ## can be emitted again with the same result.
   ##
   ## When each channel's component has a sample for every pixel, all planes hold one window of
-  ## `output`, and that is written. When one has fewer, the tile is the whole picture: each
-  ## plane holds the samples of its component that `output` shows, and each sample is written to
-  ## all pixels whose `sampleOf` it is. A component without any sample gives zeros.
+  ## `output`, and that is written. When one has fewer, each plane holds the samples of its
+  ## component that lie in the tile and that `output` shows, and each sample is written to all
+  ## pixels whose `sampleOf` it is: the `footprint` of the plane. The footprints of two channels can
+  ## differ, as a sample beside the seam of two tiles covers pixels behind it. No byte of a channel
+  ## outside its footprint is touched, so the tiles can come in any order. A component without any
+  ## sample in the picture leaves its channels zero.
   ##
   ## Each sample is clipped to the depth and sign of its own component, and level shifted when
   ## that is unsigned. A float64 sample is rounded to the nearest whole number, a half to the
@@ -356,15 +364,16 @@ proc emit*[T: Sample](
   ## All planes share one sample type, so one wavelet. Components of different wavelets come
   ## with COC, which will change this signature.
   ##
-  ## `transform` is that of the first component's `Style`. `output` is the picture's rectangle
-  ## in pixels, `pixelSpacing` that of the canvas, and `format` what `pixelFormat` made of
-  ## `output` and of the sources.
+  ## `transform` is that of the first component's `Style`. `image` is the whole picture in pixels
+  ## and `output` the part of it that is wanted, `pixelSpacing` that of the canvas, and `format`
+  ## what `pixelFormat` made of `output` and of the sources.
   ##
   ## Charges one work unit a source of `channels`, before they are looked at and also for an
-  ## empty window, one a value written, and the memory of `scratchBytes` for the pixels written,
-  ## after giving back the charge of the call before: call `release` when the next one uses
-  ## another budget. Storage of another size is dropped, also for an empty window. The list in
-  ## `format` was charged by `pixelFormat`, and no second one is made.
+  ## empty window, one for each source and pixel of the smallest rectangle that holds the pixels
+  ## written, and the memory of `scratchBytes` for that rectangle, after giving back the charge of
+  ## the call before: call `release` when the next one uses another budget. Storage of another size
+  ## is dropped, also for an empty window. The list in `format` was charged by `pixelFormat`, and
+  ## no second one is made.
   ##
   ## Returns what `refusal` does, `j2BufferTooSmall` for a `dst` shorter than the picture,
   ## `j2LimitReached` past the budget, and `j2InvalidRequest` for arguments that do not belong
@@ -377,6 +386,6 @@ proc emit*[T: Sample](
     result = refusal(components, channels.sources, transform, feature)
   if result == j2Ok:
     result = scratch.emitAccepted(
-      planes, components, channels, transform, output, pixelSpacing, format, data,
-      budget, dst, emitted,
+      planes, components, channels, transform, image, output, pixelSpacing, format,
+      data, budget, dst, emitted,
     )

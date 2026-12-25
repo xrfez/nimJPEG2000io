@@ -218,9 +218,8 @@ proc prepare(
   ##
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
   ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
-  ## of the main header, the pixels, then what else is not built of the tiles, their memory, and
-  ## that there are several of them where a channel has fewer samples than there are pixels. Only
-  ## a cut or a fault among the tile-parts waits until the end: what stands before it can be
+  ## of the main header, the pixels, then what else is not built of the tiles, and their memory.
+  ## Only a cut or a fault among the tile-parts waits until the end: what stands before it can be
   ## decoded, unless one of the others is in the way.
   r.note limitsInForce(options, made.limits)
   if r.ok:

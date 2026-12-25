@@ -91,45 +91,56 @@ def save(out, name, data):
         f.write(data)
 
 
-def take(out, folder, name, samples, width, height, layout, kind):
+def samples_between(start, length, spacing):
+    """How many multiples of `spacing` lie in `length` points from `start` on (T.800 B-12)."""
+    return -(-(start + length) // spacing) + (-start // spacing)
+
+
+def take(out, folder, name, samples, width, height, layout, kind, origin=(0, 0)):
     """Copies a picture and its reference samples to `out` and returns its manifest line. A
-    channel of `layout` is its depth, its sign and its spacing across and down."""
+    channel of `layout` is its depth, its sign and its spacing across and down. `origin` is where
+    the picture begins on the reference grid."""
     deepest = max(depth for depth, _, _, _ in layout)
     with open(os.path.join(folder, name + ".j2k"), "rb") as f:
         save(out, name + ".j2k", f.read())
     save(out, name + ".r0.raw", stored(samples, deepest))
-    return manifest_line(name, 0, width, height, layout, kind)
+    return manifest_line(name, 0, width, height, layout, kind, origin)
 
 
-def manifest_line(name, reduction, width, height, layout, kind):
+def manifest_line(name, reduction, width, height, layout, kind, origin):
     """The manifest line of the samples of `name` with `reduction` resolution levels left out,
-    for a picture of `width` by `height` at that reduction."""
+    for a picture of `width` by `height` from `origin` on at that reduction. An origin of 0 is
+    not written."""
     deepest = max(depth for depth, _, _, _ in layout)
     bits = 8 if deepest <= 8 else 16
     channels = ":".join(
         f"{'s' if signed else 'u'}{depth}@{dx}x{dy}" for depth, signed, dx, dy in layout)
+    place = "" if origin == (0, 0) else f" {origin[0]},{origin[1]}"
     return (f"{name}.j2k {name}.r{reduction}.raw {width} {height} {len(layout)} {bits} "
-            f"{reduction} {kind} {channels}")
+            f"{reduction} {kind} {channels}{place}")
 
 
-def reduced(out, folder, name, width, height, layout, kind):
+def reduced(out, folder, name, width, height, layout, kind, origin=(0, 0)):
     """Writes the samples that opj_decompress gives of each component of `name` with 1 and 2
     resolution levels left out, one component after the other, and returns their manifest
-    lines. `width` and `height` are those of the whole picture, at the origin."""
+    lines. `width` and `height` are those of the whole picture, which begins at `origin`."""
     deepest = max(depth for depth, _, _, _ in layout)
     lines = []
     for reduction in (1, 2):
-        # T.800 B-12 and B-14 with the origin at 0: ceil(ceil(a / dx) / 2^r) = ceil(a / (dx 2^r))
-        across, down = -(-width >> reduction), -(-height >> reduction)
+        # T.800 B-12 and B-14: ceil(ceil(a / dx) / 2^r) = ceil(ceil(a / 2^r) / dx)
+        left, top = (-(-start >> reduction) for start in origin)
+        across, down = (samples_between(start, length, 1 << reduction)
+                        for start, length in zip(origin, (width, height)))
         samples = []
         for c, (depth, signed, dx, dy) in enumerate(layout):
             run(folder, "opj_decompress", "-i", name + ".j2k", "-r", str(reduction), "-c", str(c),
                 "-o", "only.pgx")
             got = pgx(folder, "only_0.pgx")
-            assert got[:4] == (depth, signed, -(-across // dx), -(-down // dy)), (name, got[:4])
+            size = samples_between(left, across, dx), samples_between(top, down, dy)
+            assert got[:4] == (depth, signed, *size), (name, got[:4])
             samples += got[4]
         save(out, f"{name}.r{reduction}.raw", stored(samples, deepest))
-        lines.append(manifest_line(name, reduction, across, down, layout, kind))
+        lines.append(manifest_line(name, reduction, across, down, layout, kind, (left, top)))
     return lines
 
 

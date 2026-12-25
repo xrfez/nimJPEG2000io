@@ -8,8 +8,8 @@ type
     ## The rows `emit` works in, used again for every row and tile: for two to four channels
     ## of one width a row of bytes each, or for a palette one row of indices, and for a
     ## component transform three rows of samples. When a component is spaced wider than the
-    ## pixels: a row of pixels for each channel, one of samples and one of indices. Keep one
-    ## owner.
+    ## pixels: a row of the tile's pixels for each channel, one of samples and one of indices.
+    ## Keep one owner.
     bytes*: seq[byte]
       ## Channels to be packed, or palette indices, or as `spacedRows` says.
     whole*: seq[int64] ## Transformed rows of the reversible transform.
@@ -52,6 +52,50 @@ func isSpaced*(
   for source in sources:
     if components[source.component].repeats(pixelSpacing) != (1'i64, 1'i64):
       return true
+
+func channelPixels*(
+    component: Component, window, image, output: Rect, pixelSpacing: int64
+): Rect {.inline.} =
+  ## The pixels of `output` that show the samples `window` of a component, those of one tile.
+  ## `image` is the whole picture in pixels. `Rect()` without a sample, and for a spacing that is
+  ## no multiple of `pixelSpacing`.
+  let repeats = component.repeats(pixelSpacing)
+  if repeats.x == 0 or repeats.y == 0:
+    result = Rect()
+  else:
+    result = footprint(
+      window, image.samplesOn(repeats.x, repeats.y), output, repeats.x, repeats.y
+    )
+
+func add*(pixels: var Rect, more: Rect) =
+  ## Widens `pixels` to the smallest rectangle that holds `more` as well. An empty one adds
+  ## nothing.
+  if more.x0 < more.x1 and more.y0 < more.y1:
+    if pixels.x0 < pixels.x1 and pixels.y0 < pixels.y1:
+      pixels = Rect(
+        x0: min(pixels.x0, more.x0),
+        y0: min(pixels.y0, more.y0),
+        x1: max(pixels.x1, more.x1),
+        y1: max(pixels.y1, more.y1),
+      )
+    else:
+      pixels = more
+
+func hasNoSample*(
+    components: openArray[Component],
+    sources: openArray[ChannelSource],
+    image: Rect,
+    pixelSpacing: int64,
+): bool =
+  ## Tells whether no channel has a sample in the whole picture, `image` in pixels. All of its
+  ## pixels are then zero, and no tile has any of its own.
+  result = true
+  for source in sources:
+    let repeats = components[source.component].repeats(pixelSpacing)
+    if repeats.x > 0 and repeats.y > 0:
+      let all = image.samplesOn(repeats.x, repeats.y)
+      if all.x0 < all.x1 and all.y0 < all.y1:
+        return false
 
 func denseRows(
     width: int64,
@@ -158,9 +202,9 @@ func scratchBytes*(
     transform: ComponentTransform,
     bytes: var int64,
 ): J2kStatus {.raises: [].} =
-  ## Counts the memory `emit` needs to write `pixels`, the whole output or the part of it that a
-  ## tile has, with `channels` as `pixelFormat` lists them for `sources`. The components of these
-  ## are there. `pixelSpacing` is that of the canvas.
+  ## Counts the memory `emit` needs to write `pixels`, the smallest rectangle that holds all that a
+  ## tile has of the output, with `channels` as `pixelFormat` lists them for `sources`. The
+  ## components of these are there. `pixelSpacing` is that of the canvas.
   ##
   ## When every channel has a sample for each pixel, that is a row of two bytes a pixel when a
   ## source is a column of the palette, or else a row of bytes for each of two to four channels

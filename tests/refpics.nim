@@ -47,6 +47,7 @@ type
   Reference* = object ## One line of the manifest.
     file*: string ## the JPEG 2000 file, in the fixtures folder
     samples*: string ## the file with its decoded samples
+    x*, y*: int ## where the picture begins on the reference grid, at this reduction
     width*, height*, channels*: int
     bits*: int ## stored a sample: 8 or 16
     layout*: seq[ChannelInfo] ## one a channel
@@ -99,14 +100,22 @@ iterator references*(): Reference =
             f[8].split(':').mapIt(channel(it))
           else:
             newSeqWith(channels, ChannelInfo(depth: bits, dx: 1, dy: 1))
+        hasPlace = f.len > 9 and f[9][0] in Digits
+        place =
+          if hasPlace:
+            f[9].split(',').mapIt(parseInt(it))
+          else:
+            @[0, 0]
         meanings =
-          if f.len > 9:
+          if f.len > 9 and not hasPlace:
             f[9].split(':').mapIt(meaning(it))
           else:
             @[]
       yield Reference(
         file: f[0],
         samples: f[1],
+        x: place[0],
+        y: place[1],
         width: parseInt(f[2]),
         height: parseInt(f[3]),
         channels: channels,
@@ -142,7 +151,10 @@ proc sampleBytes*(r: Reference): seq[byte] =
 
 proc channelSize*(r: Reference, c: int): tuple[width, height: int] =
   ## How many samples channel `c` has across and down.
-  (ceilDiv(r.width, r.layout[c].dx), ceilDiv(r.height, r.layout[c].dy))
+  func between(start, length, spacing: int): int =
+    ceilDiv(start + length, spacing) - ceilDiv(start, spacing)
+
+  (between(r.x, r.width, r.layout[c].dx), between(r.y, r.height, r.layout[c].dy))
 
 proc byteLen*(r: Reference): int =
   ## The length of the picture's samples in bytes.

@@ -29,8 +29,9 @@
 ## not restored, and with the status not told.
 ## Those of several tiles were seen to fail with the first tile judged alone, with the rows of the
 ## whole output counted for each tile, with a tile without a usable part or styles judged, with the
-## one tile of a picture passed over, and with several tiles refused first, not at all, or where no
-## channel is spaced.
+## one tile of a picture passed over, and with several tiles refused beside a spaced channel.
+## `tilesWithoutSamples` was seen to fail without the output counted for a picture that has no sample,
+## and with it counted for a tile that has none in a picture with some.
 ## `whatStandsInTheWay` was seen to fail with a fault of the request told before the components are
 ## asked, and with it not told.
 ## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane, and
@@ -122,8 +123,7 @@ proc check(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
   picture.check(budget)
 
 func isAccepted(got: tuple[status: J2kStatus, feature: J2kFeature]): bool =
-  ## Whether nothing is in the way but the number of tiles beside a spaced channel.
-  got.status == j2Ok or got == (j2UnsupportedFeature, j2fMultipleTiles)
+  got.status == j2Ok
 
 proc counted(picture: Picture): int64 =
   ## The least memory that is enough, of a picture whose tiles are accepted.
@@ -187,6 +187,7 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     picture.canvas.components,
     picture.channels,
     components[0].style.transform,
+    picture.plan.image,
     picture.plan.output,
     picture.plan.pixelSpacing,
     picture.format,
@@ -379,8 +380,8 @@ proc rowsOfSpacedPictures() =
       let before = budget.freeMemory
       doAssert rows.emitAccepted(
         planes, picture.canvas.components, picture.channels, transform,
-        picture.plan.output, picture.plan.pixelSpacing, picture.format, picture.data,
-        budget, dst, emitted,
+        picture.plan.image, picture.plan.output, picture.plan.pixelSpacing,
+        picture.format, picture.data, budget, dst, emitted,
       ) == j2Ok, file & " " & $picture.plan.output
       doAssert before - budget.freeMemory == counted, file
       doAssert rows.bytes.len + 8 * rows.whole.len == counted, file
@@ -454,8 +455,8 @@ proc withOwn(picture: Picture, tile: int, own: CodingHeader): Picture =
   result.styles.tiles = @[TileCoding(id: uint16(tile), header: own)]
 
 proc rowsOfTheTile() =
-  ## The rows are as wide as the pixels that `emit` writes at once: those of the tile, or all of
-  ## them when a channel has fewer samples.
+  ## The rows are as wide as the pixels that `emit` writes at once: those of the tile, also when a
+  ## channel has fewer samples.
   proc rows(picture: Picture): int64 =
     picture.through(@[picture.channels.sources[0], picture.channels.sources[0]]).counted -
       picture.counted
@@ -467,9 +468,9 @@ proc rowsOfTheTile() =
   let second = direct(spaced.canvas.components, 1)
   # A row of the pixels of both channels, and one of stored values.
   doAssert spaced.counted - spaced.through([direct(spaced.canvas.components, 0)]).counted ==
-    2 * 320 + 160
+    2 * 128 + 64
   doAssert spaced.through([second]).counted -
-    spaced.through([direct(spaced.canvas.components, 0)]).counted == 320 + 160
+    spaced.through([direct(spaced.canvas.components, 0)]).counted == 128 + 64
 
 proc everyTileIsAsked() =
   ## The settings of its own that one tile among four has, wherever it lies.
@@ -529,9 +530,9 @@ proc tilesWithoutParts() =
     only.styles.main.cod.packets.progression = progRlcp
     doAssert only.check == (j2UnsupportedFeature, j2fRlcp), "way " & $kind
 
-proc severalTilesComeLast() =
-  ## They are refused beside a channel of fewer samples than pixels alone: after all else, also the
-  ## memory, and wherever the request lies.
+proc spacedTiles() =
+  ## Several tiles are accepted beside a channel of fewer samples than pixels too, and the rows of
+  ## the largest are counted, not those of the output.
   var row = handMade(320, 128)
   doAssert row.check == (j2Ok, j2fUnspecified)
   # No channel needs the spaced component.
@@ -539,13 +540,53 @@ proc severalTilesComeLast() =
   row.planned(J2kOptions())
   doAssert row.through([direct(row.canvas.components, 0)]).check ==
     (j2Ok, j2fUnspecified)
-  doAssert row.check == (j2UnsupportedFeature, j2fMultipleTiles)
+  doAssert row.check == (j2Ok, j2fUnspecified)
+  proc rowsOf(tile: int64): int64 =
+    var picture = row
+    let own = picture.components(tile)
+    doAssert addRows(
+      picture.canvas, picture.plan, own, picture.format, picture.channels.sources,
+      ctNone, result,
+    ) == j2Ok
+
+  # A row of pixels for each channel, and one of the samples before they are repeated.
+  doAssert [rowsOf(0), rowsOf(1), rowsOf(2)] ==
+    [2'i64 * 128 + 64, 2 * 128 + 64, 2 * 64 + 32]
   var short = budgetOf(memory = row.counted - 1)
   doAssert row.check(short).status == j2LimitReached
-  row.planned(J2kOptions(region: J2kRect(x: 5, width: 9, height: 9)))
-  doAssert row.check == (j2UnsupportedFeature, j2fMultipleTiles)
+  # Pixels 127 and 128 lie on two tiles.
+  row.planned(J2kOptions(region: J2kRect(x: 127, width: 2, height: 9)))
+  doAssert row.check == (j2Ok, j2fUnspecified)
+  doAssert [rowsOf(0), rowsOf(1)] == [2'i64 + 1, 2 + 1]
   row.styles.main.cod.packets.progression = progRlcp
   doAssert row.check == (j2UnsupportedFeature, j2fRlcp)
+
+proc tilesWithoutSamples() =
+  ## Column 1 has no multiple of 2 or of 3. In a picture of that column alone all of the output is
+  ## counted for each of the four tiles, as the first one writes its zeros. With column 2, whose
+  ## samples lie in tiles of their own, those of column 1 write nothing.
+  var picture = handMade(3, 1, levels = 0)
+  picture.canvas.tileHeight = 16
+  picture.canvas.components =
+    @[Component(dx: 2, dy: 2, precision: 8), Component(dx: 3, dy: 3, precision: 8)]
+  proc rowsOf(tile: int64): int64 =
+    let own = picture.components(tile)
+    doAssert addRows(
+      picture.canvas, picture.plan, own, picture.format, picture.channels.sources,
+      ctNone, result,
+    ) == j2Ok
+
+  picture.canvas.image = Rect(x0: 1, x1: 2, y1: 64)
+  picture.canvas.tileX = 1
+  picture.planned(J2kOptions())
+  for tile in 0'i64 .. 3:
+    doAssert rowsOf(tile) == 2 + 1, $tile
+  picture.canvas.image.x1 = 3
+  picture.planned(J2kOptions())
+  for row in 0'i64 .. 3:
+    doAssert rowsOf(2 * row) == 0, $row
+    # Pixels 1 and 2, for two channels, and the samples before they are repeated.
+    doAssert rowsOf(2 * row + 1) == 2 * 2 + 2, $row
 
 proc workIsLimited() =
   let picture = opened("rgb53.jp2")
@@ -868,7 +909,7 @@ proc ownSettings() =
       coding.wavelet = wave97,
   )
   doAssert unlike.check == (j2UnsupportedFeature, j2fCoc)
-  doAssert TileUnsupportedFeatures == {j2fCoc, j2fMultipleTiles}
+  doAssert TileUnsupportedFeatures == {j2fCoc}
 
 proc decoded(
     picture: Picture,
@@ -1094,7 +1135,8 @@ proc main*() =
   rowsOfTheTile()
   everyTileIsAsked()
   tilesWithoutParts()
-  severalTilesComeLast()
+  spacedTiles()
+  tilesWithoutSamples()
   workIsLimited()
   workOfATile()
   whatStandsInTheWay()

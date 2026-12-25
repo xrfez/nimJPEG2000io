@@ -8,12 +8,10 @@ import
   ]
 
 const
-  TileUnsupportedFeatures* = {j2fCoc, j2fMultipleTiles}
+  TileUnsupportedFeatures* = {j2fCoc}
     ## What `checkTiles` refuses of its own. `j2fCoc` is for components that differ in their
     ## wavelet, as `emit` takes one sample type: any other setting of a single component is
-    ## decoded. `j2fMultipleTiles` is for a picture of more than one tile where a channel has
-    ## fewer samples than there are pixels, as `emit` then writes the whole output at once. That
-    ## holds also when the request touches only one of the tiles.
+    ## decoded.
   SampleBytes = sizeof(int64)
 
   # The work that is charged for judging a tile, beside that of `tileComponent`. Measured, so that
@@ -47,6 +45,24 @@ func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
   if result == j2Ok:
     result = checkedAdd(total, bytes, total)
 
+func spacedPixels(
+    canvas: Canvas,
+    plan: Plan,
+    components: openArray[TileComponent],
+    sources: openArray[ChannelSource],
+): Rect =
+  ## The smallest rectangle that holds the pixels `emit` writes of a tile, when a channel has fewer
+  ## samples than there are pixels.
+  result = Rect()
+  for source in sources:
+    let c = source.component
+    result.add canvas.components[c].channelPixels(
+      components[c].window, plan.image, plan.output, plan.pixelSpacing
+    )
+  if result == Rect() and
+      canvas.components.hasNoSample(sources, plan.image, plan.pixelSpacing):
+    result = plan.output # The first tile writes it all.
+
 func addRows(
     canvas: Canvas,
     plan: Plan,
@@ -58,11 +74,11 @@ func addRows(
 ): J2kStatus =
   ## Adds the bytes of the rows that the samples pass through on their way out. `refusal` of the
   ## output has found the components of all `sources`, of which there is one.
-  # `emit` writes the pixels of the tile, which are the samples of any of these components when
-  # each pixel has a sample of its own. Else it writes the whole output.
+  # The pixels of the tile are the samples of any of these components when each pixel has a sample
+  # of its own.
   let pixels =
     if canvas.components.isSpaced(sources, plan.pixelSpacing):
-      plan.output
+      canvas.spacedPixels(plan, components, sources)
     else:
       components[sources[0].component].window
   var bytes = 0'i64
@@ -317,8 +333,7 @@ proc checkTiles*(
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are
   ##   written from all of them;
-  ## - the rows that `emit` works in: those of the tile's pixels, or of the whole output when a
-  ##   channel has fewer samples than there are pixels.
+  ## - the rows that `emit` works in, as long as those of the tile's pixels.
   ##
   ## The list in `format` is not in the sum: `pixelFormat` charged it, and it stays charged.
   ## Not in the sum is what grows with the packets, of which the headers say nothing: the list of
@@ -341,9 +356,7 @@ proc checkTiles*(
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
-  ## sources and for a source whose component is not there. A picture of several tiles where a
-  ## channel has fewer samples than there are pixels returns `j2UnsupportedFeature` when nothing
-  ## else is in the way.
+  ## sources and for a source whose component is not there.
   let held = recordBytes(canvas)
   var count = 0'i64
   if held == 0 or (standing == j2Ok and channels.sources.len == 0):
@@ -366,10 +379,6 @@ proc checkTiles*(
         if result == j2Ok:
           discard budget.releaseMemory(largest) # Charged just above.
       discard budget.releaseMemory(held)
-      if result == j2Ok and not isOnly:
-        if canvas.components.isSpaced(channels.sources, plan.pixelSpacing):
-          feature = j2fMultipleTiles
-          result = j2UnsupportedFeature
     else:
       result =
         checkComponents(canvas, styles, index, plan, isOnly, stop, budget, feature)

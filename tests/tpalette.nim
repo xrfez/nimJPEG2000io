@@ -161,7 +161,7 @@ proc emitted[T](
     output, picture.components, picture.channels.sources, 1, budget, format
   ) == j2Ok
   result = scratch.emit(
-    planes, picture.components, picture.channels, transform, output, 1, format,
+    planes, picture.components, picture.channels, transform, output, output, 1, format,
     picture.data, budget, dst, written, feature,
   )
 
@@ -396,6 +396,7 @@ proc checkTile(picture: Picture, output, window: Rect, scratch: var RowScratch) 
     picture.components,
     picture.channels,
     ctNone,
+    output,
     output,
     1,
     format,
@@ -665,7 +666,7 @@ proc testScratch() =
     ]:
       doAssert initBudget(memory, units, 0, budget) == j2Ok
       doAssert scratch.emit(
-        planes, picture.components, picture.channels, ctNone, window, 1, format,
+        planes, picture.components, picture.channels, ctNone, window, window, 1, format,
         picture.data, budget, dst, written, feature,
       ) == expected
       doAssert scratch.release(budget) == j2Ok
@@ -707,7 +708,7 @@ proc testSourceCharges() =
 
   proc run(budget: var Budget): J2kStatus =
     scratch.emit(
-      planes, picture.components, picture.channels, ctNone, window, 1, format,
+      planes, picture.components, picture.channels, ctNone, window, window, 1, format,
       picture.data, budget, dst, written, feature,
     )
 
@@ -749,7 +750,7 @@ proc testFormatMismatch() =
   when declared(getMaxMem): # Only Nim's own allocator keeps the peak.
     let peak = getMaxMem()
   doAssert scratch.emit(
-    planes, picture.components, picture.channels, ctNone, window, 1, format,
+    planes, picture.components, picture.channels, ctNone, window, window, 1, format,
     picture.data, budget, dst, written, feature,
   ) == j2InvalidRequest
   doAssert getOccupiedMem() == occupied, "The comparison kept memory"

@@ -31,6 +31,9 @@ type
       ## spaced wider than the pixels several of them show one sample: `sampling.sampleOf` tells
       ## which, and `TileComponent.window` holds them all. `pixels.refusal` refuses to write such
       ## a picture.
+    image*: Rect
+      ## The whole picture in output pixels, of which `output` is a part. What lies before the
+      ## first sample of a component depends on it.
     pixelSpacing*: int64
       ## That of the canvas. The spacing of a component divided by it is the number of pixels
       ## that show one sample, along each axis and at every reduction.
@@ -268,6 +271,8 @@ func locate(canvas: Canvas, options: J2kOptions, plan: var Plan): J2kStatus =
   if result == j2Ok:
     # This refuses reductions outside 0..32.
     result = outputRect(canvas, plan.region, options.reduce, plan.output)
+  if result == j2Ok:
+    result = outputRect(canvas, canvas.image, options.reduce, plan.image)
   if result == j2Ok:
     plan.pixelSpacing = canvas.pixelSpacing
     var needed = plan.region
