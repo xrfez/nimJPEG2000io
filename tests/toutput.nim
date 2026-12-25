@@ -823,7 +823,7 @@ proc testBudget() =
     let other = picture(narrow.output, components)
     var tile: seq[WaveScratch[int64]] = @[]
     for _ in components:
-      tile.add slim
+      tile.add plane(other.output, newSeq[int64](8))
     var room = newSeq[byte](int(other.format.totalBytes))
     doAssert initBudget(rows, 8 * int64(components.len), 0, budget) == j2Ok
     doAssert scratch.emit(
