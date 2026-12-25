@@ -6,7 +6,9 @@
 ## XML and of a UUID box, the least length of a UUID box, the place of its data, and the end of
 ## the walk after a fault but not after a limit. For the association boxes: the type of 'asoc'
 ## and of 'lbl ', that a label counts only inside, the start on the content, and the cursor
-## that is over after a refused start.
+## that is over after a refused start. A numerator of 0 let through, a short uuid box that ends
+## the walk, a last one cut inside its id that is passed over, and an XML box that keeps the id
+## it was given: each seen to fail.
 
 import std/[assertions, math, options, strutils]
 import nimJPEG2000io/[budget, jp2, metadata, types]
@@ -166,12 +168,12 @@ block zeros:
     ((1, 1, 0), (1, 0, 0)),
     ((1, 0, 0), (1, 0, 0)),
     ((0, 0, 0), (0, 0, 0)),
+    # And a numerator of 0, on either axis.
+    ((0, 1, 127), (1, 1, 0)),
+    ((1, 1, 0), (0, 9, -128)),
   ]:
     let got = read(box("resc", fields(down, across)) & box("resd", Plain))
     doAssert got.capture.isNone and got.display.isSome, $down & $across
-  # A numerator of 0 is not legal either, but it is a number.
-  let zero = only(fields((0, 1, 127), (0, 9, -128)))
-  doAssert zero.down.perMetre == 0 and zero.across.perMetre == 0
 
 block everyPrefixOfResolutions:
   for len in 0 ..< Plain.len:
@@ -220,7 +222,11 @@ func uuid(id, text: string): Item =
 proc drain(data: string, cursor: var MetadataCursor, work = int64(Ample)): Walked =
   ## Walks to the end, and once past it.
   result = Walked(items: @[], status: j2Ok)
-  const Untouched = MetadataBox(kind: mkUuid, data: Span(offset: -1, len: -1))
+  # No box has this id, so that one that keeps what it was given is seen.
+  var other: array[16, byte]
+  for value in other.mitems:
+    value = 0xAA
+  let Untouched = MetadataBox(kind: mkUuid, id: other, data: Span(offset: -1, len: -1))
   var
     budget = workBudget(work)
     done = false
@@ -301,15 +307,6 @@ block neverStarted:
     item: MetadataBox
     done = false
   doAssert cursor.next([1'u8, 2, 3], budget, item, done) == j2Ok and done
-
-block shortIds:
-  let before = Start & box("xml ", "<a/>")
-  for len in 0 .. 15:
-    # The box is whole, so its length is wrong, and the walk ends with it.
-    let data = before & box("uuid", Id[0 ..< len]) & box("xml ", "<b/>")
-    doAssert walk(data) == Walked(items: @[xml("<a/>")], status: j2BadBox), $len
-  doAssert sound(before & box("uuid", Id) & box("xml ", "<b/>")) ==
-    @[xml("<a/>"), uuid(Id, ""), xml("<b/>")]
 
 block badLengths:
   let before = Start & box("xml ", "<a/>") & box("uuid", Id)
@@ -415,6 +412,30 @@ const
   Instance = box("asoc", box("lbl ", "a.gml") & box("xml ", "<gml/>"))
   Association = box("asoc", box("lbl ", "gml.data") & Instance)
   Seen = "asoc[lbl:gml.data asoc[lbl:a.gml xml:<gml/> ] ] "
+
+block shortIds:
+  # Passed over, like a box of another type, with a unit of work all the same.
+  let before = Start & box("xml ", "<a/>")
+  for len in 0 .. 15:
+    let short = Id[0 ..< len]
+    for file in [
+      before & box("uuid", short) & box("xml ", "<b/>"),
+      before & extendedBox("uuid", short) & box("xml ", "<b/>"),
+    ]:
+      doAssert sound(file) == @[xml("<a/>"), xml("<b/>")], $len
+      doAssert fileTree(box("asoc", box("uuid", short) & box("xml ", "c"))) ==
+        "asoc[xml:c ] "
+    # A written length that the file does not reach is cut, whatever the id.
+    let cutShort = walk(before & be(24, 4) & "uuid" & short)
+    doAssert cutShort == Walked(items: @[xml("<a/>")], status: j2CutData), $len
+    # A box that runs to the end of the file has no length to say that it is whole.
+    let last = walk(before & lastBox("uuid", short))
+    doAssert last == Walked(items: @[xml("<a/>")], status: j2CutData), $len
+  doAssert sound(before & box("uuid", Id) & box("xml ", "<b/>")) ==
+    @[xml("<a/>"), uuid(Id, ""), xml("<b/>")]
+  doAssert sound(before & lastBox("uuid", Id)) == @[xml("<a/>"), uuid(Id, "")]
+  # Where the data itself starts as such a box does, the box inside still has a length.
+  doAssert fileTree(lastBox("asoc", box("uuid", ""))) == "asoc[] "
 
 block associations:
   let file = Start & Association & Header & box("jp2c", Stream) & Association

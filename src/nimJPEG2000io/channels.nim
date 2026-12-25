@@ -28,6 +28,9 @@ const
   HolderBits = 18 # Of a claim: a channel's number and its kind.
   SpaceAt = 16'i64 # Where an ICC profile's header names its colour space.
 
+static:
+  doAssert ord(high(J2kChannelKind)) < 4 # A claim gives the kind two bits.
+
 type
   ChannelSource* = object ## Where the samples of one channel come from.
     component*: int ## Index of the codestream's component.

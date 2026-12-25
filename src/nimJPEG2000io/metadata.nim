@@ -22,11 +22,11 @@ type
   Density* = object
     ## Points of the reference grid in a metre, along one axis. A component that is
     ## subsampled has fewer samples than that.
-    numerator*: uint16 ## The standard wants at least 1; a 0 is passed on.
+    numerator*: uint16 ## Never 0.
     denominator*: uint16 ## Never 0.
     exponent*: int8 ## Of a power of ten.
     perMetre*: float64
-      ## numerator / denominator * 10^exponent, always finite. 0 only with a numerator of 0.
+      ## numerator / denominator * 10^exponent, always finite and more than 0.
 
   Resolution* = object ## How densely the reference grid lies on what it shows.
     across*, down*: Density
@@ -55,9 +55,10 @@ type
     ## never started is over.
     boxes: BoxCursor
     inside: bool # On the content of an association box, where a label counts too.
+    at: int64 # Where the header of the next box starts.
 
 func density(numerator, denominator: uint16, exponent: uint8): Density =
-  ## Takes a denominator other than 0, and the exponent's byte. The division comes last, so
+  ## Takes a numerator and a denominator other than 0, and the exponent's byte. The division comes last, so
   ## that a small exponent rounds only once. No step comes near the ends of float64.
   let
     signed = cast[int8](exponent) # Two's complement.
@@ -86,7 +87,9 @@ proc parseResolution(
     discard reader.readU16(data, acrossDenominator)
     discard reader.readU8(data, downExponent)
     discard reader.readU8(data, acrossExponent)
-    if downDenominator != 0 and acrossDenominator != 0:
+    # T.800 Tables I.20 and I.21 allow no 0 in any of them.
+    if downNumerator != 0 and downDenominator != 0 and acrossNumerator != 0 and
+        acrossDenominator != 0:
       result = some(
         Resolution(
           across: density(acrossNumerator, acrossDenominator, acrossExponent),
@@ -106,7 +109,7 @@ proc readResolution*(
   ## Costs one unit of work a box inside it, up to the one that completes both resolutions.
   ## The only failure is `j2LimitReached`, which keeps what was read before it. Whatever is
   ## wrong with the box is no fault of the picture: a resolution whose box is too short or
-  ## has a denominator of 0 is not there, and a bad length ends the reading. Of several boxes
+  ## has a numerator or a denominator of 0 is not there, and a bad length ends the reading. Of several boxes
   ## of one sort the first that can be used counts, and bytes after the fields are ignored.
   resolutions = Resolutions()
   var
@@ -145,22 +148,22 @@ proc initMetadataCursor*(
   ##
   ## A span that passes the end of `data` is `j2CutData`, a negative one `j2InvalidRequest`,
   ## and the walk is then over.
-  cursor = MetadataCursor(inside: true)
+  cursor = MetadataCursor(inside: true, at: content.offset)
   result = initBoxCursor(data, Box(content: content), cursor.boxes)
 
-proc readUuid(
-    data: openArray[byte], content: Span, item: var MetadataBox
-): J2kStatus {.raises: [].} =
-  ## Reads the content of a whole uuid box (T.800 I.7.2). `item` changes only on `j2Ok`.
-  if content.len < IdLen:
-    result = j2BadBox
-  else:
-    item = MetadataBox(
-      kind: mkUuid, data: Span(offset: content.offset + IdLen, len: content.len - IdLen)
-    )
-    for i, value in item.id.mpairs:
-      value = data[int(content.offset) + i]
-    result = j2Ok
+func uuidBox(data: openArray[byte], content: Span): MetadataBox =
+  ## Reads the content of a whole uuid box that holds its id (T.800 I.7.2).
+  result = MetadataBox(
+    kind: mkUuid, data: Span(offset: content.offset + IdLen, len: content.len - IdLen)
+  )
+  for i, value in result.id.mpairs:
+    value = data[int(content.offset) + i]
+
+func runsToTheEnd(data: openArray[byte], start: int64): bool =
+  ## Whether the whole box header at `start` gives no length: LBox is 0 (T.800 I.4).
+  result = true
+  for i in 0 ..< 4:
+    result = result and data[int(start) + i] == 0
 
 proc next*(
     cursor: var MetadataCursor,
@@ -176,16 +179,23 @@ proc next*(
   ## and association boxes directly inside it. Boxes of other types, and boxes inside other
   ## boxes, are passed over, and nothing tells that they were there.
   ##
+  ## A UUID box too short for its id is passed over like a box of another type (T.800 I.7.2
+  ## lets a reader ignore any).
+  ##
   ## Costs one unit of work for each box on the way, the ones passed over too, and no memory.
   ##
   ## - `j2Ok`: `item` is a whole box, or `done` is true and the walk is over.
-  ## - `j2CutData`: the data ends inside a box, of whatever type.
-  ## - `j2BadBox`: a box length is not legal, or a UUID box is too short for its id.
+  ## - `j2CutData`: the data ends inside a box, of whatever type. So does a UUID box that runs
+  ##   to the end of the file and is too short for its id.
+  ## - `j2BadBox`: a box length is not legal.
   ## - `j2LimitReached`: `budget` refuses a box. The walk stands before that box and can go on
   ##   with another budget.
   ##
   ## The faults end the walk: `done` is true, and a further call gives `j2Ok` and no box.
   ## `item` changes only when a box is given.
+  ##
+  ## A fault after the codestream does not concern the picture: do not make it the picture's
+  ## status.
   var
     box: Box
     found = false
@@ -194,6 +204,8 @@ proc next*(
   while result == j2Ok and not found and not done:
     result = cursor.boxes.next(data, budget, box, done)
     if result == j2Ok and not done:
+      let start = cursor.at
+      cursor.at = box.content.offset + box.content.len
       case box.kind
       of XmlBox:
         item = MetadataBox(kind: mkXml, data: box.content)
@@ -206,8 +218,11 @@ proc next*(
           item = MetadataBox(kind: mkLabel, data: box.content)
           found = true
       of UuidBox:
-        result = readUuid(data, box.content, item)
-        found = result == j2Ok
+        if box.content.len >= IdLen:
+          item = uuidBox(data, box.content)
+          found = true
+        elif runsToTheEnd(data, start):
+          result = j2CutData # Nothing says that the file holds all of it.
       else:
         discard # T.800 I.8, and I.7.3 for uinf, which only tells where to read more.
   if result notin {j2Ok, j2LimitReached}:
