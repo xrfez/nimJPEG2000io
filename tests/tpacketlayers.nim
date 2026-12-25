@@ -11,10 +11,11 @@
 ## part in the check for another budget; what a root said before it had a tree not kept, not
 ## given to the tree or asked for one layer alone; the one bit of a block that is in; the passes
 ## before not added up or not held to the planes, those of a packet not forgotten after it; an
-## entry in the list for each layer; what is known of a precinct lost with the next layer; the
-## last layer read whole, not at all, or the others cut at the wanted resolution; and one state
-## for all precincts of a resolution. That `split` is given the passes before has no test: it
-## matters only to the styles of several lengths, which are refused.
+## entry in the list for each layer, or one made before its bytes had room; what is known of a
+## precinct lost with the next layer; the last layer read whole, not at all, or the others cut
+## at the wanted resolution; and one state for all precincts of a resolution. That `split` is
+## given the passes before has no test: it matters only to the styles of several lengths, which
+## are refused.
 
 import std/[assertions, math, sequtils, strutils]
 import nimJPEG2000io/[budget, coding, grid, layout, packets, segments, types]
@@ -565,7 +566,8 @@ proc testReleaseAllOrNothing() =
   doAssert reader.budget.freeMemory == budgetOf().freeMemory
 
 proc testMemoryThatEnds() =
-  # Whatever step the memory ends at, the storage can be released afterwards.
+  # Whatever step the memory ends at, the storage can be released afterwards, and no block is
+  # listed whose bytes had no room.
   let
     tile = Small.tile(Small.filled(1, 2).write(2).data, 1, 2)
     enough = 2 * tile.countedMemory
@@ -575,6 +577,7 @@ proc testMemoryThatEnds() =
     let status = reader.read(tile).status
     doAssert status in {j2Ok, j2LimitReached}
     refused += int(status == j2LimitReached)
+    doAssert reader.blocks.pieces.allIt(it.passes > 0), "A block without a pass"
     doAssert reader.scratch.release(reader.budget) == j2Ok
     doAssert reader.blocks.release(reader.budget) == j2Ok
     doAssert reader.budget.freeMemory == memory

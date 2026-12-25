@@ -321,9 +321,11 @@ proc list(
     part: BandShape,
     leaf: int64,
     state: BlockState,
+    bytes: Span,
+    budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Lists a block that a packet includes for the first time.
+  ## Lists a block that a packet includes for the first time, with what the packet brings.
   var kept = TileBlock(component: int(key.component), resolution: int(key.resolution))
   result = codeBlockRect(part.blocks, leaf, kept.bounds)
   if result == j2Ok:
@@ -333,6 +335,8 @@ proc list(
     result = initBlock(width, height, part.band, part.planes, kept.spec, feature)
   if result == j2Ok:
     result = kept.spec.setZeroPlanes(int(state.zeroPlanes))
+  if result == j2Ok:
+    result = blocks.spans.add(kept.spec, int(state.passes), bytes, budget)
   if result == j2Ok:
     blocks.list.add kept
 
@@ -347,12 +351,11 @@ proc keep(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Adds what a packet brings of a block that is wanted to its entry in the list.
-  result = j2Ok
   if state.entry == 0:
-    result = blocks.list(key, part, leaf, state, feature)
+    result = blocks.list(key, part, leaf, state, bytes, budget, feature)
     if result == j2Ok:
       state.entry = uint32(blocks.list.len) # `countPackets` bounds the list.
-  if result == j2Ok:
+  else:
     result = blocks.spans.add(
       blocks.list[int(state.entry) - 1].spec, int(state.passes), bytes, budget
     )
