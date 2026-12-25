@@ -1,8 +1,9 @@
-## libFuzzer target for the resolution, XML and UUID boxes. Six bytes of options come first:
+## libFuzzer target for the resolutions and the XML, UUID, label and association boxes. Six bytes of options come first:
 ## the work limit, how the input is wrapped (its two low bits are the form of the file, the
 ## third puts a sound signature and file type box before it), where the file is cut for a
 ## second look, and the offset (two bytes) and the length of the content that is read as a
-## 'res ' box. The remaining bytes hold the file.
+## 'res ' box and walked as an association box. The remaining bytes hold the file. Every
+## association box that a walk gives is walked too.
 ##
 ## Build (clang) and run from the project's root. An empty corpus will do:
 ##   nim c --cc:clang --panics:on --noMain:on -d:useMalloc -d:noSignalHandler
@@ -41,10 +42,8 @@ proc workBudget(work: int64): Budget =
 proc check(resolution: Option[Resolution]) =
   if resolution.isSome:
     for density in [resolution.get.across, resolution.get.down]:
-      doAssert density.denominator != 0
-      doAssert density.perMetre.classify in {fcNormal, fcZero}
-      doAssert (density.perMetre == 0) == (density.numerator == 0)
-      doAssert density.perMetre >= 0
+      doAssert density.numerator != 0 and density.denominator != 0
+      doAssert density.perMetre.classify == fcNormal and density.perMetre > 0
 
 proc checkResolutions(data: openArray[byte], content: Span, work: int64) =
   var
@@ -62,23 +61,28 @@ proc checkResolutions(data: openArray[byte], content: Span, work: int64) =
     doAssert some.capture.isNone or some.capture == all.capture
     doAssert some.display.isNone or some.display == all.display
 
-proc walk(data: openArray[byte], form: J2kWrapper, work: int64): Walked =
-  ## Walks to the end and holds each box against what the doc comments say.
+proc drain(
+    data: openArray[byte],
+    cursor: var MetadataCursor,
+    inside: Span,
+    top: bool,
+    budget: var Budget,
+): Walked =
+  ## Walks to the end and holds each box against what the doc comments say. `inside` is what
+  ## the boxes must lie in.
   result = Walked()
   var
-    budget = workBudget(work)
-    cursor: MetadataCursor
     item: MetadataBox
     done = false
-    position = 0'i64
-  doAssert initMetadataCursor(data, form, cursor) == j2Ok
+    position = inside.offset
   while result.status == j2Ok and not done:
     result.status = cursor.next(data, budget, item, done)
     if result.status == j2Ok and not done:
       # Each box starts where the one before it ended or later, and its header takes 8.
       doAssert item.data.offset >= position + 8 and item.data.len >= 0
       position = item.data.offset + item.data.len
-      doAssert position <= data.len
+      doAssert position <= inside.offset + inside.len
+      doAssert not (top and item.kind == mkLabel)
       if item.kind == mkUuid:
         for i, value in item.id:
           doAssert value == data[int(item.data.offset) - item.id.len + i]
@@ -87,9 +91,39 @@ proc walk(data: openArray[byte], form: J2kWrapper, work: int64): Walked =
       result.items.add item
   doAssert result.status in {j2Ok, j2CutData, j2BadBox, j2LimitReached}
   doAssert done == (result.status != j2LimitReached)
+
+proc walk(data: openArray[byte], form: J2kWrapper, work: int64): Walked =
+  ## Walks the top level.
+  var
+    budget = workBudget(work)
+    cursor: MetadataCursor
+  doAssert initMetadataCursor(data, form, cursor) == j2Ok
+  result = drain(data, cursor, Span(offset: 0, len: data.len), true, budget)
   doAssert result.items.len <= work
   if form == j2wCodestream:
     doAssert result == Walked()
+
+proc walkInside(data: openArray[byte], first: seq[Span], work: int64) =
+  ## Walks the associations of `first` and all that they hold, on one budget.
+  var
+    budget = workBudget(work)
+    waiting = first
+    boxes = 0'i64
+  while waiting.len > 0:
+    let content = waiting.pop
+    var cursor: MetadataCursor
+    let started = initMetadataCursor(data, content, cursor)
+    let got = drain(data, cursor, content, false, budget)
+    if started != j2Ok:
+      doAssert got == Walked(), "a refused start leaves a walk that is over"
+    else:
+      # A header takes 8 bytes, so no box holds itself.
+      for item in got.items:
+        if item.kind == mkAssociation:
+          doAssert item.data.len <= content.len - 8
+          waiting.add item.data
+    boxes += got.items.len
+  doAssert boxes <= work
 
 proc testOneInput(
     data: ptr UncheckedArray[byte], size: csize_t
@@ -109,6 +143,14 @@ proc testOneInput(
 
     let whole = walk(file, form, Ample)
     doAssert whole.status != j2LimitReached
+    var associations: seq[Span] = @[]
+    for item in whole.items:
+      if item.kind == mkAssociation:
+        associations.add item.data
+    walkInside(file, associations, Ample)
+    walkInside(file, associations, work)
+    walkInside(file, @[content], work)
+
     let limited = walk(file, form, work)
     doAssert limited.status in {whole.status, j2LimitReached}
     doAssert limited.items == whole.items[0 ..< limited.items.len]
