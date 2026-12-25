@@ -33,7 +33,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `passes.nim` decodes the coding passes of one code-block, from one segment or from one a pass, into signs, magnitudes and known planes (T.800 Annex D).
 - `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
-  precincts and blocks it needs. It refuses a component with a region of interest, by the resolved style, which every reading of packets starts from.
+  precincts and blocks it needs. It refuses a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.

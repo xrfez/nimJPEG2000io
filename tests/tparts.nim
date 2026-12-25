@@ -853,6 +853,47 @@ block reusedRecords:
   doAssert index == PartIndex(), "an old index stayed"
   doAssert styles.tiles.len == 0 and styles.main.hasQuant
 
+block releasedHeader:
+  # A released header is empty, not a header without a region: the picture whose shift it held is
+  # not planned from what is left. Seen to fail with `release` emptying the lists alone, and with
+  # `resolve` passing over a tile's released header.
+  let oneTile = segment(
+    0xFF51,
+    u16(0) & u32(2) & u32(1) & u32(0) & u32(0) & u32(2) & u32(1) & u32(0) & u32(0) &
+      u16(3) & @[7'u8, 1, 1, 7, 1, 1, 7, 1, 1],
+  )
+  for inTile in [false, true]:
+    var inMain, own: seq[byte]
+    if inTile:
+      own = rgn(1, 7)
+    else:
+      inMain = rgn(1, 7)
+    let
+      data =
+        u16(0xFF4F) & oneTile & inMain & Qcd & Cod & part(0, 0, 1, header = own) & Eoc
+      span = Span(len: data.len)
+      message = if inTile: "a tile's header" else: "the main header"
+    var budget: Budget
+    doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+    var
+      canvas: Canvas
+      styles: CodingSet
+      header: MainHeader
+      index: PartIndex
+      wanted: Plan
+      feature: J2kFeature
+    doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok, message
+    doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok,
+      message
+    doAssert plan(canvas, styles, J2kOptions(), budget, wanted, feature) ==
+      j2UnsupportedFeature and feature == j2fRgn, message
+    if inTile:
+      doAssert release(styles.tiles[0].header, budget) == j2Ok
+    else:
+      doAssert release(styles.main, budget) == j2Ok
+    let planned = plan(canvas, styles, J2kOptions(), budget, wanted, feature)
+    doAssert planned == j2BadHeader, message & ": " & $planned
+
 block regionPictures:
   # The shifts of the four pictures with a region of interest, by tile and component, and their
   # refusal on the way to a decode.

@@ -250,9 +250,8 @@ proc plan*(
   ## - `j2UnsupportedFeature` for one of `LayoutUnsupportedFeatures`, named in `feature`.
   ## - `j2BadHeader` for a component whose style does not resolve, `j2InvalidRequest` for one with
   ##   fewer levels than the reduction, `j2UnsupportedFeature` for a Part 2 wavelet or a region
-  ##   of interest,
-  ##   `j2LimitReached` for more work than the budget has left. Components are checked in turn,
-  ##   and the first failure ends the plan.
+  ##   of interest with a shift or of a Part 2 style, `j2LimitReached` for more work than the
+  ##   budget has left. Components are checked in turn, and the first failure ends the plan.
   ## - `j2BadHeader` for a component transform over two wavelets: the first three components,
   ##   which it takes, need the same one. It is told in the turn of the component that differs.
   ##

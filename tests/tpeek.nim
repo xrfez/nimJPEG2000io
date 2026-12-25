@@ -14,6 +14,7 @@
 ## list charged twice by the entry module, and with no memory for the layout in `outputSize`.
 ## The regions of interest: seen to fail with the refusal of a shift taken out of
 ## `layout.tileComponent`, and with a shift of 0 refused there too.
+## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 
 import std/[assertions, strutils, tables]
 import nimJPEG2000io
@@ -653,6 +654,9 @@ proc orderOfFaults() =
   # The settings of a single component are read, and stand in nobody's way.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
   (siz(1, 9, @[Grey8]) & coc & Quantisation & Coding & Tile).expect(j2Ok)
+  # A main header refused at its end, for a second COC, still tells the levels of its COD.
+  let twice = siz(1, 9, @[Grey8]) & coc & coc & Quantisation & Coding & Tile
+  doAssert twice.expect(j2BadHeader).info.mainLevels == 1
   # Layout, channels, pixels, output, tiles.
   let two = siz(2, 9, @[Deep], tileWidth = 1).stream
   file(opacity, two).expect(j2UnsupportedFeature, j2fMultipleTiles)

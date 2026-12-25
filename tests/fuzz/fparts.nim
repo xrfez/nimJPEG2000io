@@ -104,7 +104,7 @@ proc checkTiles(r: Outcome) {.raises: [].} =
   doAssert chained == r.index.parts.len
   for i, own in r.styles.tiles:
     doAssert r.index.find(own.id) >= 0, "styles of a tile without a part"
-    doAssert own.header.hasSettings
+    doAssert own.header.hasCodingQuantOrRegion
     doAssert own.header.overrideBytes == 0, "a charge with two owners"
     for region in own.header.regions:
       doAssert region.id == 0, "a region of a component that is not there"

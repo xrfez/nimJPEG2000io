@@ -2,7 +2,8 @@
 ## Seen to fail with each check of the component settings in coding.nim taken out alone, with a
 ## number of one width only, without the sorting, and without each of its charges.
 ## `regionLevels` was seen to fail with the regions of one of the two headers not applied, and
-## with those of the main header applied last.
+## with those of the main header applied last. What `release` leaves: seen to fail with the lists
+## emptied and COD and QCD kept.
 
 import std/[algorithm, assertions, sequtils]
 import nimJPEG2000io/[budget, coding, types]
@@ -101,16 +102,19 @@ block componentNumbers:
         j2Ok
       doAssert header.codings.len == 1 and int(header.codings[0].id) == id
       doAssert header.codings[0].coding.blockWidth == 6, "read from the wrong place"
-      doAssert header.quants.len == 0 and not header.hasCod and header.hasSettings
+      doAssert header.quants.len == 0 and not header.hasCod and
+        header.hasCodingQuantOrRegion
       doAssert one(aQcc, qccBytes(id, PlainQuant, components), header, components) ==
         j2Ok
       doAssert header.quants.len == 1 and int(header.quants[0].id) == id
       doAssert header.quants[0].quant.steps[0] == Step(exponent: 9)
-      doAssert header.codings.len == 0 and not header.hasQuant and header.hasSettings
+      doAssert header.codings.len == 0 and not header.hasQuant and
+        header.hasCodingQuantOrRegion
       doAssert one(aRgn, plain(aRgn, id, components), header, components) == j2Ok
       doAssert header.regions ==
         @[ComponentRegion(id: uint16(id), region: Region(shift: 37))]
-      doAssert header.hasSettings and not header.hasStyles, "CAP depends on no region"
+      doAssert header.hasCodingQuantOrRegion and not header.hasCodingOrQuant,
+        "CAP depends on no region"
     if components != 256:
       for id in [last + 1, 255, 65535]:
         if id > last and (components > 256 or id < 256):
@@ -384,8 +388,9 @@ block anyOrder:
     doAssert header.overrideBytes ==
       2 * (sizeof(ComponentCoding) + sizeof(ComponentQuant)) + sizeof(ComponentRegion)
     doAssert header.release(budget) == j2Ok and header.overrideBytes == 0
-    doAssert header.codings.len == 0 and header.quants.len == 0 and header.hasCod
+    doAssert header.codings.len == 0 and header.quants.len == 0
     doAssert header.regions.len == 0
+    doAssert not (header.hasCod or header.hasQuant), "COD or QCD stayed"
     doAssert budget.charge(costMemory, Ample) == j2Ok, "memory stays charged"
     inc orders
     if not order.nextPermutation():

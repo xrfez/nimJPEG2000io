@@ -258,7 +258,7 @@ proc readCap(
     data: openArray[byte], content: Span, styles: CodingHeader, header: var MainHeader
 ): J2kStatus =
   # T.800 A.5.2: CAP stands before the segments whose reading depends on it.
-  if header.pcap != 0 or styles.hasStyles:
+  if header.pcap != 0 or styles.hasCodingOrQuant:
     result = j2BadHeader
   else:
     var cursor: Cursor

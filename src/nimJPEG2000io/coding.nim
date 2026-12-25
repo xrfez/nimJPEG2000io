@@ -140,6 +140,8 @@ type
     quants*: seq[ComponentQuant] ## Ordered as `codings`.
     regions*: seq[ComponentRegion] ## Ordered as `codings`.
     charged: int64 ## Bytes charged for the three lists.
+    released: bool
+      ## Cleared by `release`: not the same as a header that never held anything.
 
   TileCoding* = object ## Overrides from the first tile-part header of the tile.
     id*: uint16
@@ -524,14 +526,14 @@ proc readRgn*(
         if result == j2Ok:
           header.regions.add fresh
 
-func hasStyles*(header: CodingHeader): bool {.raises: [].} =
+func hasCodingOrQuant*(header: CodingHeader): bool {.raises: [].} =
   ## Whether a COD, COC, QCD or QCC was read into the header: those that CAP changes the reading
-  ## of.
+  ## of. An RGN does not count.
   header.hasCod or header.hasQuant or header.codings.len > 0 or header.quants.len > 0
 
-func hasSettings*(header: CodingHeader): bool {.raises: [].} =
+func hasCodingQuantOrRegion*(header: CodingHeader): bool {.raises: [].} =
   ## Whether a COD, COC, QCD, QCC or RGN was read into the header.
-  header.hasStyles or header.regions.len > 0
+  header.hasCodingOrQuant or header.regions.len > 0
 
 func overrideBytes*(header: CodingHeader): int64 {.raises: [].} =
   ## The memory that `release` gives back for the settings of single components. Zero once
@@ -540,19 +542,24 @@ func overrideBytes*(header: CodingHeader): int64 {.raises: [].} =
 
 func handOver*(header: var CodingHeader): int64 {.raises: [].} =
   ## Returns `overrideBytes`, which the caller has to give back to the budget from now on.
-  ## `release` of the header then only empties its lists.
+  ## `release` of the header then gives nothing back.
   result = header.charged
   header.charged = 0
 
-proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
-  ## Empties the lists of component settings and returns their charge to the budget they were
-  ## read with. COD and QCD stay.
+proc emptyLists(header: var CodingHeader, budget: var Budget): J2kStatus =
   result = budget.releaseMemory(header.charged)
   if result == j2Ok:
     header.codings = @[]
     header.quants = @[]
     header.regions = @[]
     header.charged = 0
+
+proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Clears the header whole and returns the charge of its lists to the budget they were read
+  ## with. `resolve` refuses it from then on, so that no picture is read with what is left of it.
+  result = header.emptyLists(budget)
+  if result == j2Ok:
+    header = CodingHeader(released: true)
 
 proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
   ## Sorts a list, and finds a component that has two entries.
@@ -575,7 +582,8 @@ proc finish*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: 
   if result == j2Ok:
     result = header.regions.putInOrder(budget)
   if result != j2Ok:
-    discard header.release(budget)
+    # COD and QCD stay: a header that is refused still tells the levels and layers.
+    discard header.emptyLists(budget)
 
 proc findOverride[T](
     records: openArray[T], id: uint16, budget: var Budget, index: var int
@@ -618,8 +626,9 @@ proc apply(
     if index >= 0:
       style.quant = header.quants[index].quant
     result = findOverride(header.regions, component, budget, index)
-  if result == j2Ok and index >= 0:
-    style.region = header.regions[index].region
+  if result == j2Ok:
+    if index >= 0:
+      style.region = header.regions[index].region
 
 func componentTransform(
     style: Style, component: uint16
@@ -695,7 +704,8 @@ proc resolve*(
   ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
   ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than
-  ## sub-bands, or when a Part 1 wavelet has a quantiser meant for the other one, and
+  ## sub-bands, when the tile's header was released, or when a Part 1
+  ## wavelet has a quantiser meant for the other one, and
   ## `j2LimitReached` when the budget lacks the work.
   ## Leaves `style` unchanged on failure.
   if not (styles.main.hasCod and styles.main.hasQuant):
@@ -709,7 +719,11 @@ proc resolve*(
       result = findOverride(styles.tiles, tile, budget, index)
       if result == j2Ok:
         if index >= 0:
-          result = apply(styles.tiles[index].header, component, budget, resolved)
+          # Without the tile's own settings the main header's would pass for them.
+          if styles.tiles[index].header.released:
+            result = j2BadHeader
+          else:
+            result = apply(styles.tiles[index].header, component, budget, resolved)
     if result == j2Ok:
       if matches(resolved.coding.wavelet, resolved.quant.kind):
         let signalled = resolved.quant

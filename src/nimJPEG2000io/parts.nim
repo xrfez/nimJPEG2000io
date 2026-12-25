@@ -144,7 +144,7 @@ proc add(
   ## Adds a part with its place in the chain of its tile, and the tile's own coding styles, which
   ## leaves `own` empty. The parts that follow an unusable one are unusable too.
   let tile = index.find(part.tile)
-  let overrides = own.hasSettings
+  let overrides = own.hasCodingQuantOrRegion
   result = index.parts.reserve(budget, index.charged)
   if result == j2Ok and tile < 0:
     result = index.tiles.reserve(budget, index.charged)
@@ -370,7 +370,6 @@ proc readPart(
     if startsNext(data, stop, available):
       index.passDamaged(part, Span(offset: start, len: stop - start))
       discard own.release(budget)
-      own = CodingHeader()
       result = j2Ok
   if result == j2Ok:
     result = index.add(part, sot.count, own, budget, styles)
