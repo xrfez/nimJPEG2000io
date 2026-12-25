@@ -3,9 +3,10 @@
 ## palette without cmap, the length of cmap, the component, the column and the way of an entry,
 ## the rows of cdef, their number against the box and their channel, one channel a colour, one
 ## opacity of either sort, what those two rules leave out, channels and colours past the last
-## number, a bare codestream, each charge, each refused feature, and the reset of the list.
+## number, the number of colours of each colour space and the least length of a profile, a
+## bare codestream, each charge, each refused feature, and the reset of the list.
 
-import std/[assertions, os, strutils]
+import std/[assertions, os, sequtils, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, types]
 
 const
@@ -53,6 +54,13 @@ func canvas(depths: varargs[int]): Canvas =
     result.components.add Component(
       dx: 1, dy: 1, precision: abs(depth), signed: depth < 0
     )
+
+func profile(space: string, len = 128): string =
+  ## An ICC profile of `len` bytes, with its colour space at bytes 16 to 19.
+  result = ("\0".repeat(16) & space & "\0".repeat(128))[0 ..< len]
+
+func enumerated(number: uint32): Colour =
+  Colour(kind: ckEnumerated, number: number)
 
 func placed(boxes: Boxes, form: J2kWrapper, wrapper: var Wrapper): string =
   ## The bytes of a file that holds the boxes, and what unwrap records of them.
@@ -127,6 +135,59 @@ block withoutBoxes:
   let rgb = sound(Boxes(), canvas(8, -12, 38))
   doAssert rgb.sources == @[direct(0, 8), direct(1, 12, signed = true), direct(2, 38)]
   doAssert rgb.definitions == @[colour(0, 1), colour(1, 2), colour(2, 3)]
+
+proc coloured(colour: Colour, profile: string, components: int): seq[J2kChannel] =
+  ## The rows of a picture without cdef, of one colour box.
+  var
+    budget: Budget
+    channels: Channels
+    feature: J2kFeature
+    wrapper = Wrapper(form: j2wJp2, colour: colour)
+  if colour.kind == ckProfile:
+    wrapper.colour.profile = Span(offset: 1, len: profile.len)
+  # A field read past the profile's end would find a colour space here.
+  let data = "." & profile & "\0".repeat(16 - min(16, profile.len)) & "GRAY"
+  doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+  doAssert readChannels(
+    data.toOpenArrayByte(0, data.high),
+    wrapper,
+    canvas(newSeqWith(components, 8)),
+    budget,
+    channels,
+    feature,
+  ) == j2Ok
+  result = channels.definitions
+
+func colours(count, channels: int): seq[J2kChannel] =
+  ## `count` colours in their order, then channels that hold none.
+  result = @[]
+  for i in 0 ..< channels:
+    result.add(
+      if i < count:
+        colour(i, i + 1)
+      else:
+        unspecified(i)
+    )
+
+block coloursOfTheSpace:
+  let byProfile = Colour(kind: ckProfile)
+  for (number, space, count) in [(17'u32, "GRAY", 1), (16'u32, "RGB ", 3)]:
+    for channels in [count, count + 1, count + 3]:
+      doAssert coloured(enumerated(number), "", channels) == colours(count, channels),
+        $number & " with " & $channels
+      doAssert coloured(byProfile, profile(space), channels) == colours(count, channels),
+        space & " with " & $channels
+  doAssert coloured(enumerated(18), "", 4) == colours(3, 4), "sYCC"
+  doAssert coloured(byProfile, profile("CMYK"), 5) == colours(4, 5)
+  doAssert coloured(byProfile, profile("GRAY", 20), 2) == colours(1, 2)
+  # Without a number of colours every channel is told as one.
+  for len in [0, 16, 19]:
+    doAssert coloured(byProfile, profile("GRAY", len), 4) == colours(4, 4),
+      "cut to " & $len
+  doAssert coloured(byProfile, profile("Lab "), 4) == colours(4, 4)
+  for number in [0'u32, 12, 19]:
+    doAssert coloured(enumerated(number), "", 4) == colours(4, 4), $number
+  doAssert coloured(Colour(), "", 4) == colours(4, 4)
 
 block bareCodestream:
   let got = sound(Boxes(), canvas(8, 8, -16), j2wCodestream)
@@ -424,6 +485,20 @@ block foreignSpans:
       let status =
         readChannels([1'u8, 2, 3], wrapper, canvas(8), budget, channels, feature)
       doAssert status == j2BadBox, $status
+
+block foreignProfile:
+  # A profile that the bytes at hand do not hold tells no number of colours.
+  var
+    budget: Budget
+    channels: Channels
+    feature: J2kFeature
+  let wrapper = Wrapper(
+    form: j2wJp2, colour: Colour(kind: ckProfile, profile: Span(offset: 40, len: 128))
+  )
+  doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+  doAssert readChannels([1'u8, 2, 3], wrapper, canvas(8, 8), budget, channels, feature) ==
+    j2Ok
+  doAssert channels.definitions == colours(2, 2)
 
 block reused:
   var

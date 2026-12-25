@@ -18,6 +18,7 @@ const
   DefinitionLen = 6 # Cn, Typ and Asoc.
   WholePicture = 0'u16 # T.800 Table I.17.
   NoAssociation = high(uint16)
+  SpaceAt = 16'i64 # Where an ICC profile's header names its colour space.
 
 type
   ChannelSource* = object ## Where the samples of one channel come from.
@@ -265,16 +266,57 @@ proc readDefinitions(
     definitions = list
   result = result.tooShort
 
+proc profileColours(data: openArray[byte], profile: Span): int {.raises: [].} =
+  ## The number of colours of an ICC profile's colour space, or 0 if its header does not
+  ## tell one that we know.
+  result = 0
+  var
+    reader: Cursor
+    space = 0'u32
+  # The cursor ends with the profile, so one too short for the field is not read past.
+  if initCursor(data, profile.offset, profile.len, reader) == j2Ok and
+      reader.skip(SpaceAt) == j2Ok and reader.readU32(data, space) == j2Ok:
+    case space
+    of 0x4752_4159'u32: # 'GRAY'
+      result = 1
+    of 0x5247_4220'u32: # 'RGB '
+      result = 3
+    of 0x434D_594B'u32: # 'CMYK'
+      result = 4
+    else:
+      discard
+
+proc colourCount(data: openArray[byte], colour: Colour): int {.raises: [].} =
+  ## The number of colours of the colour space (T.800 Table I.18), or 0 if not known.
+  result = 0
+  case colour.kind
+  of ckEnumerated:
+    case colour.number
+    of 16, 18: # sRGB and sYCC
+      result = 3
+    of 17: # Grey
+      result = 1
+    else:
+      discard
+  of ckProfile:
+    result = profileColours(data, colour.profile)
+  of ckNone:
+    discard
+
 proc listDefinitions(
-    channels: int, bare: bool, budget: var Budget, definitions: var seq[J2kChannel]
+    channels, colours: int,
+    bare: bool,
+    budget: var Budget,
+    definitions: var seq[J2kChannel],
 ): J2kStatus {.raises: [].} =
-  ## Without cdef the channels are the colours in their order (T.800 I.5.3.6). A bare
-  ## codestream says nothing about them, and past the last number there is no colour.
+  ## Without cdef the channels are the colours in their order (T.800 I.5.3.6), as many as
+  ## `colours`, where 0 sets no bound. A bare codestream says nothing about them, and past
+  ## the last number there is no colour.
   result = budget.chargeList(channels, sizeof(J2kChannel))
   if result == j2Ok:
     var list = newSeqOfCap[J2kChannel](channels)
     for i in 0 ..< channels:
-      if bare or i + 1 >= int(NoAssociation):
+      if bare or (colours > 0 and i >= colours) or i + 1 >= int(NoAssociation):
         list.add unspecified(i)
       else:
         list.add J2kChannel(index: i, kind: j2chColour, association: uint16(i + 1))
@@ -323,8 +365,14 @@ proc readChannels*(
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Fills `channels` anew from the boxes that `unwrap` recorded for the same `data`, and from
-  ## a valid `canvas`. Without boxes, component i is channel i and holds colour i + 1. In a
-  ## bare codestream all channels are unspecified.
+  ## a valid `canvas`. Without boxes, component i is channel i. In a bare codestream all
+  ## channels are unspecified.
+  ##
+  ## Without a cdef box channel i holds colour i + 1, up to the number of colours of
+  ## `wrapper.colour`: 1 for grey, 3 for sRGB and sYCC, and for an ICC profile what its
+  ## header's colour space says (grey 1, RGB 3, CMYK 4). The channels past that number are
+  ## unspecified, without an association. With another colour space, or none, the number
+  ## has no bound.
   ##
   ## Component depths and signs are the codestream's, so the bpcc box is never looked at. A
   ## channel that the cdef box leaves out is unspecified, and so is one of a reserved type.
@@ -365,7 +413,11 @@ proc readChannels*(
       )
     else:
       result = listDefinitions(
-        count, wrapper.form == j2wCodestream, budget, channels.definitions
+        count,
+        colourCount(data, wrapper.colour),
+        wrapper.form == j2wCodestream,
+        budget,
+        channels.definitions,
       )
   if result == j2Ok:
     result = checkBuilt(channels, canvas.components.len, feature)
