@@ -2,7 +2,7 @@
 ## Seen to fail without markers.nim, and with each check of markers.nim taken out alone, but for
 ## one: that a refused name is in the exported set shows only once a name is taken out of it.
 ## Also seen to fail with the refusal of the markers of Part 2 taken out, and with it made to
-## depend on Rsiz.
+## depend on Rsiz, and with a limit reached after a refusal allowed to take its place.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, markers, source, types]
@@ -338,6 +338,12 @@ block notBuiltYet:
     doAssert r.header.sot == SotAt + extra.len
     discard refused(Soc & Siz & extra, feature, code, "refusal, then cut")
     discard refused(Soc & Siz & extra & Sot, feature, code, "refusal, then no COD")
+  var long = Soc & Siz & segment(0xFF53, @[0'u8, 0, 0])
+  for i in 1 .. 1000:
+    long.add Com
+  let limited = read(long, work = 60)
+  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fCoc,
+    "a limit took the place of a refusal: " & $limited.status
   let first = Soc & Siz & segment(0xFF5E, @[0'u8, 0, 0]) & segment(0xFF5F, @[0'u8])
   discard refused(first & Cod & Qcd & Sot, j2fRgn, 0xFF5E, "the first refusal counts")
 

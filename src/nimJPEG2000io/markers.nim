@@ -7,23 +7,28 @@ import ./[budget, coding, grid, source, types]
 
 const
   # The markers of T.800 Table A.2.
-  MarkerSoc* = 0xFF4F'u16
-  MarkerCap* = 0xFF50'u16
-  MarkerSiz* = 0xFF51'u16
-  MarkerCod* = 0xFF52'u16
-  MarkerCoc* = 0xFF53'u16
-  MarkerPlt* = 0xFF58'u16
-  MarkerQcd* = 0xFF5C'u16
-  MarkerQcc* = 0xFF5D'u16
-  MarkerRgn* = 0xFF5E'u16
-  MarkerPoc* = 0xFF5F'u16
-  MarkerPpm* = 0xFF60'u16
-  MarkerPpt* = 0xFF61'u16
-  MarkerSot* = 0xFF90'u16
-  MarkerSop* = 0xFF91'u16
-  MarkerEph* = 0xFF92'u16
-  MarkerSod* = 0xFF93'u16
-  MarkerEoc* = 0xFFD9'u16
+  MarkerSoc* = 0xFF4F'u16 ## SOC, start of codestream.
+  MarkerCap* = 0xFF50'u16 ## CAP, extended capabilities.
+  MarkerSiz* = 0xFF51'u16 ## SIZ, image and tile size.
+  MarkerCod* = 0xFF52'u16 ## COD, default coding style.
+  MarkerCoc* = 0xFF53'u16 ## COC, coding style of one component.
+  MarkerTlm* = 0xFF55'u16 ## TLM, tile-part lengths.
+  MarkerPrf* = 0xFF56'u16 ## PRF, profile.
+  MarkerPlm* = 0xFF57'u16 ## PLM, packet lengths, in a main header.
+  MarkerPlt* = 0xFF58'u16 ## PLT, packet lengths, in a tile-part header.
+  MarkerQcd* = 0xFF5C'u16 ## QCD, default quantisation.
+  MarkerQcc* = 0xFF5D'u16 ## QCC, quantisation of one component.
+  MarkerRgn* = 0xFF5E'u16 ## RGN, region of interest.
+  MarkerPoc* = 0xFF5F'u16 ## POC, progression order change.
+  MarkerPpm* = 0xFF60'u16 ## PPM, packed packet headers, in a main header.
+  MarkerPpt* = 0xFF61'u16 ## PPT, packed packet headers, in a tile-part header.
+  MarkerCrg* = 0xFF63'u16 ## CRG, component registration.
+  MarkerCom* = 0xFF64'u16 ## COM, comment.
+  MarkerSot* = 0xFF90'u16 ## SOT, start of tile-part.
+  MarkerSop* = 0xFF91'u16 ## SOP, start of packet.
+  MarkerEph* = 0xFF92'u16 ## EPH, end of packet header.
+  MarkerSod* = 0xFF93'u16 ## SOD, start of data.
+  MarkerEoc* = 0xFFD9'u16 ## EOC, end of codestream.
 
   # The marker segments of Part 2 and what each one is for. T.801 was not at hand: the codes,
   # names and annexes are from memory.
@@ -64,7 +69,7 @@ const
 
 type
   Segment* = object ## One marker and, if it has one, its segment.
-    marker*: uint16
+    marker*: uint16 ## The marker's two bytes, zero when none was read.
     content*: Span
       ## From the length field to the end of the segment, as `readCod` and `readQcd` take it.
       ## Empty for a marker without a segment.
@@ -146,6 +151,7 @@ proc refuse(header: var MainHeader, feature: J2kFeature, marker: uint16) =
   # The first refusal names the stream, but a marker with an annex of its own says more than
   # the general name of Part 2.
   let sharper = header.feature == j2fPart2AnnexA and feature in Part2MarkerFeatures
+  # Building a feature takes its name out of the set, which ends its refusal here.
   if feature in MarkersUnsupportedFeatures and (not header.refused or sharper):
     header.refused = true
     header.feature = feature
@@ -233,6 +239,7 @@ proc readStart(
   for expected in [MarkerSoc, MarkerSiz]:
     if result == j2Ok:
       result = cursor.advance(data, budget, header, segment)
+      # Zero: no marker was read, and the status of the reading says why.
       if segment.marker notin [0'u16, expected]:
         result = j2BadHeader
   if result == j2Ok:
@@ -349,7 +356,11 @@ proc readMainHeader*(
   ## Reads the main header of the codestream in `span` into `canvas`, `styles.main` and `header`,
   ## and gives the place of the first tile-part in `header.sot`.
   ## All three records start empty and keep what was read when something stops the reading. The
-  ## canvas is empty or valid.
+  ## canvas is empty or valid. The memory of its components stays charged to the budget whenever
+  ## the canvas is filled, on success and on failure alike.
+  ## The places of CAP and PRF right after SIZ (T.800 A.5.2 and A.5.3) are not enforced, but for
+  ## CAP before COD and QCD: what CAP signals changes how those two are read, while no other
+  ## reading here depends on either place.
   ## Returns
   ## - `j2UnsupportedFeature` for a legal header that needs a feature of
   ##   `MarkersUnsupportedFeatures`, named in `header.feature`. The canvas is filled. This status
@@ -357,6 +368,7 @@ proc readMainHeader*(
   ## - `j2CutData` when the span ends before the first SOT marker, also for an empty span;
   ## - `j2BadHeader` for an illegal value or length, a marker out of place, and a missing or
   ##   second SIZ, COD or QCD;
+  ## - `j2InvalidRequest` for a span with a negative offset or length;
   ## - `j2LimitReached` when the budget lacks the memory for the components or the work.
   canvas = Canvas()
   styles = CodingSet()
