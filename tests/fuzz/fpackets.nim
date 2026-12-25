@@ -184,7 +184,7 @@ proc check(
       past = part.offset + part.len
       total += part.len
       doAssert past <= span.offset + span.len
-  doAssert total <= span.len
+  doAssert total <= max(span.len, 0) # The input can choose a negative length.
 
 proc fuzz(data: openArray[byte]) {.raises: [].} =
   if data.len >= Prefix:
