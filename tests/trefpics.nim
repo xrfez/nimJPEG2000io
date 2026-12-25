@@ -7,8 +7,9 @@
 ## field ignored; the lossy limits scaled by the depth; each of the four lossy limits one step
 ## wider or narrower; the limits of 8 bits used at 7, those of 7 bits at 8, and those of the first
 ## channel for all; `>=` for `>` where the channel with the largest difference is chosen.
-## Seen failing with another file in the place of one with tile-parts, precincts or changes of
-## order, and with another sign in the manifest for a channel of mixed53.j2k.
+## Seen failing with another file in the place of one with tile-parts, precincts, changes of
+## order or mixed depths, also one that differs in the order of its packets or in its components
+## alone, and with another sign in the manifest for a channel of mixed53.j2k.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -16,7 +17,10 @@ import refpics
 const
   Jp2Start = [0x00'u8, 0, 0, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A]
   J2kStart = [0xFF'u8, 0x4F, 0xFF, 0x51]
+  AfterSoc = 2
+    # SOC is a marker alone: the first marker segment, SIZ, follows its two bytes
   # markers of T.800 Table A.2
+  Siz = 0xFF51
   Cod = 0xFF52
   Poc = 0xFF5F
   Sot = 0xFF90
@@ -91,13 +95,13 @@ proc bodies(header: seq[Segment], marker: int): seq[seq[byte]] =
       result.add s.body
 
 proc mainHeader(r: Reference): seq[Segment] =
-  r.fileBytes.segments(J2kStart.len - 2, Sot)
+  r.fileBytes.segments(AfterSoc, Sot)
 
 proc tileParts(r: Reference): seq[TilePart] =
   ## The tile-parts of a codestream, in the order of the file.
   result = @[]
   let data = r.fileBytes
-  var at = J2kStart.len - 2
+  var at = AfterSoc
   for s in r.mainHeader:
     at += s.body.len + 4
   while data.number(at, 2) == Sot:
@@ -166,6 +170,22 @@ block depth_sign_and_spacing_of_each_channel:
     doAssert (spaced.layout[c].dx, spaced.layout[c].dy) == (2, 2)
     doAssert spaced.channelSize(c) == (16, 12)
 
+block codestream_headers_say_what_the_manifest_says:
+  # T.800 Table A.9: Xsiz, Ysiz, XOsiz and YOsiz from byte 2, Csiz in byte 34, then for each
+  # component Ssiz (the depth less 1, the sign in the high bit), XRsiz and YRsiz
+  for r in references():
+    if r.file.endsWith(".j2k"):
+      let siz = r.mainHeader.bodies(Siz)[0]
+      doAssert siz.number(2, 4) - siz.number(10, 4) == r.width, r.file
+      doAssert siz.number(6, 4) - siz.number(14, 4) == r.height, r.file
+      doAssert siz.number(34, 2) == r.channels, r.file
+      doAssert siz.len == 36 + 3 * r.channels, r.file
+      for c, channel in r.layout:
+        let at = 36 + 3 * c
+        doAssert (siz[at] and 0x7F).int + 1 == channel.depth, r.file
+        doAssert (siz[at] >= 0x80) == channel.signed, r.file
+        doAssert (siz[at + 1].int, siz[at + 2].int) == (channel.dx, channel.dy), r.file
+
 block mixed_depths_and_signs:
   for (name, spacings) in [
     ("mixed53", [(1, 1), (1, 1), (1, 1)]), ("mixed53sub", [(1, 1), (2, 1), (2, 2)])
@@ -181,13 +201,22 @@ block mixed_depths_and_signs:
       doAssert min(got[c]) == lowest and max(got[c]) == lowest + (1 shl depth) - 1, name
 
 block tile_parts:
-  # a tile's parts follow one another; in the last file the tiles take turns
-  for (name, parts) in [("rgb53tpr", 3), ("rgb53tpl", 2), ("rgb53tpc", 3)]:
-    let found = reference(name & ".j2k", 0).tileParts
+  # a tile's parts follow one another; in the last file the tiles take turns. The order (T.800
+  # Table A.16) is the one whose first index the parts are cut at: RLCP, LRCP, CPRL
+  for (name, parts, order) in [
+    ("rgb53tpr", 3, 1), ("rgb53tpl", 2, 0), ("rgb53tpc", 3, 4)
+  ]:
+    let
+      r = reference(name & ".j2k", 0)
+      found = r.tileParts
+    doAssert r.mainHeader.bodies(Cod)[0][1].int == order, name
     doAssert found.len == 4 * parts, name
     for i, p in found:
       doAssert (p.tile, p.part, p.parts) == (i div parts, i mod parts, parts), name
-  let turns = reference("rgb53tpturns.j2k", 0).tileParts
+  let
+    last = reference("rgb53tpturns.j2k", 0)
+    turns = last.tileParts
+  doAssert last.mainHeader.bodies(Cod)[0][1] == 1
   doAssert turns.len == 12
   for i, p in turns:
     doAssert (p.tile, p.part, p.parts) == (i mod 4, i div 4, 3)
@@ -207,9 +236,12 @@ block changes_of_order:
   let
     two = reference("rgb53poc2.j2k", 0)
     three = reference("rgb53poc3.j2k", 0)
+    inMain = reference("rgb53pocmain.j2k", 0)
+  for r in [two, three, inMain]:
+    # COD's own order is LRCP, with two layers (T.800 Table A.14)
+    doAssert r.mainHeader.bodies(Cod)[0][1 .. 3] == [0'u8, 0, 2], r.file
   for r in [two, three]:
     doAssert r.mainHeader.bodies(Poc).len == 0, r.file
-    doAssert r.mainHeader.bodies(Cod)[0][1 .. 3] == [0'u8, 0, 2], r.file
   # only the first tile of four changes its order
   for p in two.tileParts:
     let volumes = p.header.bodies(Poc)
@@ -218,8 +250,12 @@ block changes_of_order:
     else:
       doAssert volumes.len == 0
   doAssert two.tileParts[^1].tile == 3
-  doAssert three.tileParts[0].header.bodies(Poc) ==
-    @[@[0'u8, 0, 0, 2, 2, 3, 1, 2, 0, 0, 2, 3, 1, 0, 2, 1, 0, 2, 3, 3, 4]]
+  let volumes = @[@[0'u8, 0, 0, 2, 2, 3, 1, 2, 0, 0, 2, 3, 1, 0, 2, 1, 0, 2, 3, 3, 4]]
+  doAssert three.tileParts[0].header.bodies(Poc) == volumes
+  # the same volumes, told in the main header alone
+  doAssert inMain.mainHeader.bodies(Poc) == volumes
+  for p in inMain.tileParts:
+    doAssert p.header.bodies(Poc).len == 0
 
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:

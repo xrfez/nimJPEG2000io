@@ -13,14 +13,15 @@ const
   # (midpoint, float64, a half to the even number, as OpenJPEG). From 8 bits up it does not grow
   # with the depth, as that decoder's rounding does not in these files: it is never more than 2
   # off, with a mean squared error of at most 0.233. A wider limit would hide a decoder that
-  # drops the lowest bit-planes. This library's decoder equals OpenJPEG's in a picture of step 1
-  # without a wavelet level; any other rounding of a half is refused by at least one of the four.
+  # drops the lowest bit-planes. In the four pictures of step 1 without a wavelet level
+  # (grey97level0, grey97size1x1, grey97size1x9 and grey97size17x1) it equals OpenJPEG's; any
+  # other rounding of a half is refused by at least one of them, as measured with the stand-in.
   LossyLargest = 2
   LossyMse = 0.30
   # Below 8 bits that decoder rounds some samples to the unit beside OpenJPEG's, with a mean
   # squared error below 0.07; without the lowest bit-plane it is 0.26 or more.
-  # The figures here were measured with a stand-in decoder; they are to be measured again with
-  # this library's own when it decodes these files.
+  # All of this was measured with a stand-in for this library's decoder; it is to be measured
+  # again with the decoder itself when it reads these files.
   LowDepthLargest = 1
   LowDepthMse = 0.10
 

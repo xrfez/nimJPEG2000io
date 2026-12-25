@@ -113,3 +113,4 @@ grey53prec.j2k grey53prec.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53prectiny.j2k grey53prectiny.r0.raw 61 43 1 8 0 exact u8@1x1
 rgb53poc2.j2k rgb53poc2.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 rgb53poc3.j2k rgb53poc3.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
+rgb53pocmain.j2k rgb53pocmain.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1

@@ -32,6 +32,8 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   overlaps an earlier one it writes no packet, only an empty tile-part, and opj_decompress
   gives other samples. So the volumes here are apart in resolutions and components, and each
   holds both layers.
+- opj_compress writes a change of order into a tile-part header only. For rgb53pocmain it is
+  moved from there to the main header here.
 """
 
 import os
@@ -50,7 +52,7 @@ MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
 
 # the markers of T.800 Table A.2 that are looked for or written here
 SOC, SOT, SOD, EOC = 0xFF4F, 0xFF90, 0xFF93, 0xFFD9
-SIZ, COD, QCD, QCC, PLT = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58
+SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
 
 
 def run(folder, *command):
@@ -319,6 +321,33 @@ def mixed(out, folder, name, spacings):
     return take(out, folder, name, samples, width, height, layout, "exact")
 
 
+def write_codestream(folder, file, header, parts):
+    """A codestream of the marker segments of its main header, as (marker, body), and of whole
+    tile-parts."""
+    save(folder, file, marker(SOC) + b"".join(segment(*s) for s in header) + b"".join(parts)
+         + marker(EOC))
+
+
+def tile_part(part, header, data):
+    """The tile-part `part` with another header and other data. The first of the segments in
+    `header` is SOT, whose length of the tile-part (Psot, T.800 A.4.2) is set anew."""
+    (code, start), *others = header
+    assert code == SOT, part[:12]
+    rest = b"".join(segment(*s) for s in others) + marker(SOD) + data
+    return segment(SOT, start[:2] + struct.pack(">I", 12 + len(rest)) + start[6:]) + rest
+
+
+def order_in_main_header(folder, file):
+    """Moves the change of progression order (POC) of the first tile-part to the end of the main
+    header, where it holds for every tile without one of its own (T.800 A.6.6)."""
+    header, (first, *others) = codestream(folder, file)
+    own, at = segments(first, 0, SOD)
+    moved = [s for s in own if s[0] == POC]
+    assert len(moved) == 1, file
+    kept = [s for s in own if s[0] != POC]
+    write_codestream(folder, file, header + moved, [tile_part(first, kept, first[at + 2:]), *others])
+
+
 def take_turns(folder, file):
     """Puts part 0 of every tile first, then part 1 of every tile, and so on. Each tile-part is
     moved whole, so its SOT stays right."""
@@ -332,15 +361,16 @@ def take_turns(folder, file):
     save(folder, file, header + b"".join(turns) + marker(EOC))
 
 
-def arranged(out, folder, name, channels, *options, turns=False):
-    """A picture of 61x43 with 8-bit components, its packets arranged as the options say."""
+def arranged(out, folder, name, channels, *options, change=None):
+    """A picture of 61x43 with 8-bit components, its packets arranged as the options say, and
+    then the file changed by `change`."""
     width, height = 61, 43
     source = [picture(width, height, 8, False, channel) for channel in range(channels)]
     save(folder, "source.rawl", b"".join(map(bytes, source)))
     run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
         "-F", f"{width},{height},{channels},8,u@1x1", "-mct", "0", *options)
-    if turns:
-        take_turns(folder, name + ".j2k")
+    if change:
+        change(folder, name + ".j2k")
     layout = [(8, False, 1, 1)] * channels
     check_header(folder, name + ".j2k", layout)
     for part in codestream(folder, name + ".j2k")[1]:
@@ -356,21 +386,23 @@ def arrangements(out, folder):
     """Tile-parts, precincts and changes of progression order."""
     by_resolution = [*TILES, "-p", "RLCP", "-TP", "R"]
     layers = ["-r", "3,1"]
+    # first resolution, first component, layers, end of resolutions and of components, order
+    three_volumes = ["-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,1,LRCP/T1=2,1,2,3,3,CPRL"]
     return [
         arranged(out, folder, "rgb53tpr", 3, *by_resolution),
         arranged(out, folder, "rgb53tpl", 3, *TILES, *layers, "-p", "LRCP", "-TP", "L"),
         arranged(out, folder, "rgb53tpc", 3, *TILES, "-p", "CPRL", "-TP", "C"),
-        arranged(out, folder, "rgb53tpturns", 3, *by_resolution, turns=True),
+        arranged(out, folder, "rgb53tpturns", 3, *by_resolution, change=take_turns),
         # the highest resolution first
         arranged(out, folder, "grey53prec", 1, "-d", "5,3", "-b", "16,16",
                  "-c", "[64,32],[8,16],[4,8]"),
         arranged(out, folder, "grey53prectiny", 1, "-d", "5,3", "-b", "16,16",
                  "-c", "[16,16],[8,8],[2,2]"),
-        # first resolution, first component, layers, end of resolutions and of components, order
         arranged(out, folder, "rgb53poc2", 3, *TILES, *layers,
                  "-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,3,CPRL"),
-        arranged(out, folder, "rgb53poc3", 3, *layers,
-                 "-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,1,LRCP/T1=2,1,2,3,3,CPRL"),
+        arranged(out, folder, "rgb53poc3", 3, *layers, *three_volumes),
+        arranged(out, folder, "rgb53pocmain", 3, *layers, *three_volumes,
+                 change=order_in_main_header),
     ]
 
 
