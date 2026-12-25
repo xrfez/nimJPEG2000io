@@ -621,8 +621,9 @@ proc jpxFiles() =
   let plain = file(brand = "jpx ")
   let info = plain.expect(j2Ok).info
   doAssert info.wrapper == j2wJpx and info.image == J2kRect(width: 1, height: 9)
-  # A layer with a colour of its own is not what the header box shows.
-  let layered = plain & box("jplh", box("cgrp", GreyColour))
+  # A layer's colour has its place in a colour group.
+  (plain & box("jplh", box("cgrp", GreyColour))).expect(j2Ok)
+  let layered = plain & box("jplh", GreyColour)
   let refused = layered.expect(j2UnsupportedFeature, j2fJpx).info
   doAssert refused.wrapper == j2wJpx and refused.components.len == 0
   doAssert refused.image == J2kRect(width: 1, height: 9), "the wrapper tells the size"
