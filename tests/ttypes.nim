@@ -40,7 +40,8 @@ proc limitsHoweverMade() =
   let constructed = J2kOptions()
   let byDefault = default(J2kOptions)
   var many: array[1, J2kOptions]
-  let expected = [4294967295'i64, 4294967295'i64, 67108864'i64, 536870912'i64, 4294967296'i64]
+  let expected =
+    [4294967295'i64, 4294967295'i64, 67108864'i64, 536870912'i64, 4294967296'i64]
   for opts in [bare, constructed, byDefault, many[0]]:
     doAssert opts.maxWidth == bare.maxWidth and opts.maxHeight == bare.maxHeight and
       opts.maxSamples == bare.maxSamples and opts.maxBytes == bare.maxBytes and

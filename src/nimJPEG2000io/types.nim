@@ -8,7 +8,9 @@ type
     j2BadBox ## A box in the file's wrapper is present but not legal.
     j2BadHeader ## A header field is present but not legal.
     j2BadPacket ## A packet is present, but its header or body is not legal.
-    j2CutData ## The file ends before bytes a length or marker requires.
+    j2CutData
+      ## The file ends before bytes a length or marker requires, or a tile ends
+      ## before its packets are complete.
     j2DamagedData
       ## Image data is long enough to read, but inconsistent, and not one bad packet.
     j2UnsupportedFeature ## The headers name a feature this version does not decode.
@@ -96,7 +98,7 @@ const
     ## Limit used when maxWidth is zero: 2^32 - 1 points on the reference grid.
   DefaultMaxHeight* = 4_294_967_295'i64
     ## Limit used when maxHeight is zero: 2^32 - 1 points on the reference grid.
-  DefaultMaxSamples* = 0'i64
+  DefaultMaxSamples* = 67_108_864'i64
     ## Limit used when maxSamples is zero: 2^26 output samples.
   DefaultMaxBytes* = 536_870_912'i64
     ## Limit used when maxBytes is zero: 512 MiB of live workspace.
@@ -144,8 +146,6 @@ type
     j2cGrey
     j2cSycc
     j2cIcc
-    j2cCmyk
-    j2cCieJab
 
   J2kColourSpace* = object ## One declared colour specification (T.800 I.5.3.3).
     kind*: J2kColourKind
