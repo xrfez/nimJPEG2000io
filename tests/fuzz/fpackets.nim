@@ -1,7 +1,7 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
-## the tile, its components, levels, block and precinct sizes, the bit-planes, the number of
-## layers, the packet style, the request, the limits, the question that `stop` answers with true
-## and where the packets end. The rest are the packets.
+## the tile, its components, levels, block and precinct sizes, the wavelet, the block style, the
+## bit-planes, the number of layers, the packet style, the request, the limits, the question that
+## `stop` answers with true and where the packets end. The rest are the packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold
@@ -98,10 +98,10 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     wavelet: if (flags and 1) != 0: wave53 else: wave97,
   )
   let quant = quantOf(options[7], levels, (flags and 1) != 0)
-  # Only bypass and TERMALL are refused, so only they stay rare, behind 0xF8. The other four
-  # styles are read, so most inputs reach them.
+  # The styles come only with bit 3 (value 8) set, so the rest of the inputs have none. Only bypass
+  # and TERMALL are refused, so only they stay rare, behind 0xF8. The other four styles are read.
   let flag = BlockFlag((flags and 7) mod 6)
-  if flag notin {flagBypass, flagTerminateAll} or flags >= 0xF8:
+  if (flags and 8) != 0 and (flag notin {flagBypass, flagTerminateAll} or flags >= 0xF8):
     coding.blockFlags = {flag}
   for r in 0 .. levels:
     coding.precincts[r] = precinctOf(options[6], r, levels - r)

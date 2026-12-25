@@ -7,10 +7,17 @@
 ## Held for each checksum of Nim (Linux x64, Linux arm64, Windows x64): both files name it, with the
 ## same 64 hexadecimal digits, also where only one of them uses it (arm64 the Dockerfile, Windows
 ## ci.yml). That it is the checksum of the file at either place, only the download itself proves.
-## Seen to fail with: another Nim version in the Dockerfile, a system package in ci.yml that the
-## Dockerfile lacks, the folder's name gone from README.md, one digit changed in either file in
-## NIM_VERSION, NIM_NIGHTLY, any of the three checksums of Nim, nph's version or nph's checksum, one
-## character changed in any address of Nim, and one digit added to a checksum in both files.
+## Held for each download of Nim: its step checks it with the sum of its own platform, the line
+## that does so in each place, the Dockerfile's arch case with both sums included. The result of the
+## check decides whether the file is taken, and a line that is commented out does not count.
+## Held for the time of a download: no `--max-time`, which would end a slow line that works.
+## Seen to fail with: the check line taken out of either job or the Dockerfile, or commented out
+## there, `; return 0` for its `&& return 0`, an arch line of the Dockerfile commented out,
+## `--max-time 300` back in either file, the Windows step given the Linux sum, another Nim version
+## in the Dockerfile, a system package in ci.yml that the Dockerfile lacks, the folder's name gone
+## from README.md, one digit changed in either file in NIM_VERSION, NIM_NIGHTLY, any of the three
+## checksums of Nim, nph's version or nph's checksum, one character changed in any address of Nim,
+## and one digit added to a checksum in both files.
 
 import std/[os, strutils]
 
@@ -44,6 +51,13 @@ proc setting(text, start: string): string =
       result = line[start.len .. ^1].strip(chars = {' ', '\'', '"'})
       break
 
+proc linesWith(text, start: string): int =
+  ## How many lines of `text` begin with `start` after their spaces: none that is commented out.
+  result = 0
+  for line in text.splitLines:
+    if line.strip.startsWith(start):
+      inc result
+
 proc addresses(text: string): seq[string] =
   ## The quoted addresses `text` gets an archive of Nim from, in their order.
   result = @[]
@@ -68,6 +82,8 @@ proc main() =
 
   for text in [dockerfile, ci]:
     doAssert text.wrongSize.len == 0, "not a SHA-256: " & text.wrongSize.join(", ")
+    doAssert "--max-time" notin text,
+      "a slow download that works is ended by --max-time"
   for name in [
     "NIM_VERSION", "NIM_NIGHTLY", "NIM_SHA256_LINUX_X64", "NIM_SHA256_LINUX_ARM64",
     "NIM_SHA256_WINDOWS_X64",
@@ -77,6 +93,34 @@ proc main() =
       used = ci.setting("  " & name & ": ")
     doAssert here.len > 0, "the Dockerfile has no ARG " & name
     doAssert used == here, name & ": ci.yml has " & used & ", the Dockerfile " & here
+  # Each download is checked with the sum of its own platform, where it is downloaded.
+  let checks = [
+    (
+      ci,
+      "echo \"$NIM_SHA256_LINUX_X64  $f\" | sha256sum --check --strict - && return 0",
+      "CI's Linux job",
+    ),
+    (
+      ci,
+      "echo \"$NIM_SHA256_WINDOWS_X64 *$f\" | sha256sum --check --strict - && return 0",
+      "CI's Windows job",
+    ),
+    (
+      dockerfile, "echo \"$sum  $f\" | sha256sum --check --strict - && return 0",
+      "the Dockerfile",
+    ),
+    (
+      dockerfile, "amd64) a=linux_x64 sum=$NIM_SHA256_LINUX_X64 ;;",
+      "the Dockerfile's amd64",
+    ),
+    (
+      dockerfile, "arm64) a=linux_arm64 sum=$NIM_SHA256_LINUX_ARM64 ;;",
+      "the Dockerfile's arm64",
+    ),
+  ]
+  for (text, check, place) in checks:
+    doAssert text.linesWith(check) == 1,
+      place & " does not check its download with its own sum: " & check
   # Windows takes its archive from the same two places, under a name of its own at each.
   let linux = dockerfile.addresses
   doAssert linux.len == 2, "the Dockerfile does not name two places for Nim"
