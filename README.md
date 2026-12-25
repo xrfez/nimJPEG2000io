@@ -71,9 +71,9 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-Several tiles when the components have different spacings; the other packet orders and changes of the order;
-regions of interest; packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL;
-samples of more than 16 bits; High-throughput (Part 15); the extensions of Part 2.
+The other packet orders and changes of the order; regions of interest; packed packet headers; SOP and EPH
+markers; the code-block styles BYPASS and TERMALL; samples of more than 16 bits; High-throughput (Part 15);
+the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 
