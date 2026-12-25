@@ -10,11 +10,15 @@
 ## asked of the wrong layer, every packet read with the first component's geometry or checked
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
+##
+## The pictures: a feature that refuses pictures read today (put into checkStyle by hand)
+## misses the count; a refusal by a name outside the sets fails as such.
 
 import std/[assertions, strutils]
 import
   nimJPEG2000io/[
-    budget, coding, grid, jp2, layout, markers, packets, segments, source, tables, types
+    budget, coding, grid, jp2, layout, markers, order, packets, parts, segments, source,
+    tables, types,
   ]
 import refpics
 
@@ -38,6 +42,10 @@ type
     data: seq[byte]
     span: Span
 
+  Opening = object ## The tiles of a file, or the feature that refuses it by name.
+    tiles: seq[Tile]
+    refused: set[J2kFeature]
+
   Outcome = object
     status: J2kStatus
     feature: J2kFeature
@@ -60,53 +68,86 @@ func span(offset, len: int64): Span =
   Span(offset: offset, len: len)
 
 proc planned(
-    canvas: Canvas, styles: CodingSet, options = J2kOptions(), tile = 0'i64
+    canvas: Canvas,
+    styles: CodingSet,
+    refused: var set[J2kFeature],
+    options = J2kOptions(),
+    tile = 0'i64,
 ): seq[TileComponent] =
+  ## The components of a tile, or none and the feature in `refused`.
   var
     budget = budgetOf()
     plan: Plan
     feature: J2kFeature
+  var status = plan(canvas, styles, options, budget, plan, feature)
   # Several tiles are refused, but the plan is made, and answers for each of them.
-  doAssert plan(canvas, styles, options, budget, plan, feature) == j2Ok or
-    feature == j2fMultipleTiles
+  if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
+    status = j2Ok
   for c in 0 ..< canvas.components.len:
-    var tc: TileComponent
-    doAssert plan.tileComponent(canvas, styles, tile, c, budget, tc, feature) == j2Ok
-    result.add tc
+    if status == j2Ok:
+      var tc: TileComponent
+      status = plan.tileComponent(canvas, styles, tile, c, budget, tc, feature)
+      if status == j2Ok:
+        result.add tc
+  if status == j2UnsupportedFeature:
+    doAssert feature in LayoutUnsupportedFeatures, $feature
+    refused.incl feature
+    result = @[]
+  else:
+    doAssert status == j2Ok, $status
 
-proc tilesOf(file: openArray[byte], options = J2kOptions()): seq[Tile] =
-  ## Reads the headers of a file with one tile-part for each tile.
+proc tileStream(
+    file: openArray[byte], index: PartIndex, tile: TileParts
+): tuple[data: seq[byte], span: Span] =
+  ## Where the packets of a tile lie. Those of a tile with several parts run on from one to
+  ## the next, so their data is joined.
+  var part = index.parts[tile.first]
+  if tile.count == 1:
+    result = (@file, part.data)
+  else:
+    for i in 0 ..< int(tile.count):
+      if i > 0:
+        part = index.parts[part.next]
+      let first = int(part.data.offset)
+      result.data.add file.toOpenArray(first, first + int(part.data.len) - 1)
+    result.span = span(0, result.data.len)
+
+proc tilesOf(file: openArray[byte], options = J2kOptions()): Opening =
+  ## Reads the headers and the tile-parts of a file.
   var
     budget = budgetOf()
     wrapper: Wrapper
     canvas: Canvas
     styles: CodingSet
     header: MainHeader
+    index: PartIndex
   doAssert unwrap(file, budget, wrapper) == j2Ok
-  doAssert readMainHeader(file, wrapper.codestream, budget, canvas, styles, header) ==
-    j2Ok
-  var start = header.sot
-  while file[start + 1] == uint8(MarkerSot and 0xFF):
-    var
-      cursor: Cursor
-      segment: Segment
-      index: uint16
-      length: uint32
-    # Isot and Psot, the length of the tile-part from its SOT marker on, follow Lsot.
-    doAssert initCursor(file, start + 4, 6, cursor) == j2Ok
-    doAssert cursor.readU16(file, index) == j2Ok and cursor.readU32(file, length) == j2Ok
-    doAssert initCursor(file, start, int64(length), cursor) == j2Ok
-    while segment.marker != MarkerSod:
-      doAssert cursor.readSegment(file, budget, segment) == j2Ok
-    result.add Tile(
-      components: planned(canvas, styles, options, int64(index)),
-      data: @file,
-      span: span(cursor.position, cursor.remaining),
-    )
-    start += int64(length)
+  let main = readMainHeader(file, wrapper.codestream, budget, canvas, styles, header)
+  if main == j2UnsupportedFeature:
+    doAssert header.feature in MarkersUnsupportedFeatures, $header.feature
+    result.refused.incl header.feature
+  else:
+    doAssert main == j2Ok, $main
+    let walked =
+      readParts(file, wrapper.codestream, canvas, header, budget, styles, index)
+    if walked == j2UnsupportedFeature:
+      doAssert index.feature in PartsUnsupportedFeatures, $index.feature
+      result.refused.incl index.feature
+    else:
+      doAssert walked == (if wrapper.cut: j2CutData else: j2Ok), $walked
+      for tile in index.tiles:
+        let
+          components =
+            planned(canvas, styles, result.refused, options, int64(tile.tile))
+          (data, packetSpan) = tileStream(file, index, tile)
+        result.tiles.add Tile(components: components, data: data, span: packetSpan)
+      if result.refused != {}:
+        result.tiles = @[]
 
 proc opened(file: openArray[byte], options = J2kOptions()): Tile =
-  tilesOf(file, options)[0]
+  let got = tilesOf(file, options)
+  doAssert got.refused == {}, $got.refused
+  got.tiles[0]
 
 proc read(tile: Tile, budget: var Budget): Outcome =
   var scratch: PacketScratch
@@ -214,9 +255,13 @@ proc tile(
       quant: quant,
     )
   )
-  Tile(
-    components: planned(canvas, styles, options), data: data, span: span(0, data.len)
+  var refused: set[J2kFeature]
+  result = Tile(
+    components: planned(canvas, styles, refused, options),
+    data: data,
+    span: span(0, data.len),
   )
+  doAssert refused == {}, $refused
 
 proc testWorkedExample() =
   # T.800 Tables J.20 and J.21. Of the bands at resolution 1 only LH has a block.
@@ -568,27 +613,57 @@ proc testInvalidRequests() =
   doAssert got.status == j2CutData and got.past == -1, "A span past the data"
 
 proc testPictures() =
-  # Each tile ends with its last packet, so one wrong length anywhere misses the end.
+  # Each tile ends with its last packet, so one wrong length anywhere misses the end. A
+  # picture that needs a feature not built yet is refused by the name of that feature.
+  const Refusable =
+    PacketsUnsupportedFeatures + OrderUnsupportedFeatures + SegmentsUnsupportedFeatures
   var
     seen: seq[string]
     whole, refused = 0
   for r in references():
     if r.file notin seen:
       seen.add r.file
-      for i, stream in tilesOf(r.fileBytes):
+      let file = tilesOf(r.fileBytes)
+      var
+        features = file.refused
+        read = 0
+      for i, stream in file.tiles:
         let
           got = stream.read()
           name = r.file & ", tile " & $i
-        if stream.components[0].style.packets.layers > 1:
-          doAssert got.status == j2UnsupportedFeature, name
-          doAssert got.feature == j2fMultipleLayers, name
-          inc refused
+        if got.status == j2UnsupportedFeature:
+          doAssert got.feature in Refusable, name & ": " & $got.feature
+          features.incl got.feature
         else:
           doAssert got.status == j2Ok, name & ": " & $got.status
           doAssert got.past == stream.span.offset + stream.span.len,
             name & " to its end"
-          inc whole
-  doAssert whole >= 50 and refused > 0, $whole & " tiles read, " & $refused & " refused"
+          inc read
+      whole += read
+      if features != {}:
+        inc refused
+  doAssert whole >= 88, $whole & " tiles read, " & $refused & " pictures refused"
+
+proc testTileInTwoParts() =
+  # No picture with several parts to a tile is read yet, so the worked example is cut in two.
+  let
+    whole = opened(Example)
+    first = int(whole.span.offset)
+    packets = whole.data[first ..< first + int(whole.span.len)]
+  proc part(number: uint8, data: seq[byte]): seq[byte] =
+    # T.800 A.4.2: SOT with the length of the part and two parts in all, then SOD.
+    @[0xFF'u8, 0x90, 0, 10, 0, 0, 0, 0, 0, byte(14 + data.len), number, 2, 0xFF, 0x93] &
+      data
+
+  let
+    file =
+      Example[0 ..< first - 14] & part(0, packets[0 ..< 5]) & part(1, packets[5 .. ^1]) &
+      @[0xFF'u8, 0xD9]
+    stream = opened(file)
+    got = stream.read()
+  doAssert stream.data == packets, "The data of both parts"
+  doAssert got.status == j2Ok and got.past == packets.len
+  doAssert got.blocks.pieces.len == whole.read().blocks.pieces.len
 
 proc testPartsOfPictures() =
   # A smaller request keeps the blocks of the whole one that lie in its windows, no others.
@@ -657,5 +732,6 @@ testDamageKeepsWhatCame()
 testRefusals()
 testInvalidRequests()
 testPictures()
+testTileInTwoParts()
 testPartsOfPictures()
 testPrefixesOfAPicture()
