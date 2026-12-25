@@ -18,8 +18,14 @@
 - `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
 - Pictures whose tile is split into several tile-parts decode. When a part is missing, damaged or out of
   order, the picture is made from the parts before it.
-- A picture of several tiles is still refused, but `j2fMultipleTiles` is now told last: a peek first names what
-  else is in the way in any tile that the request touches, such as the packet order.
+- Pictures of several tiles decode, each tile with levels, a wavelet and steps of its own if it has them. The
+  memory is that of the largest tile, and a region costs only the tiles it touches. A tile that is missing is
+  zero in every channel, with the status `j2CutData`.
+- `written` can be the size of the output after `j2Stopped` and `j2LimitReached` too: when at least one of
+  several tiles was written before. The tiles that were not reached are zero.
+- `j2fMultipleTiles` is left for several tiles with components at different spacings, such as 4:2:0. It is told
+  last: a peek first names what else is in the way in any tile that the request touches, such as the packet
+  order.
 - `peekJ2k` asks `stop` too, between two tiles, and can end with `j2Stopped`. `info` then holds what the headers
   told.
 - `maxWork` counts more for each component of each tile, so that many tiny tiles cannot keep a peek busy for
