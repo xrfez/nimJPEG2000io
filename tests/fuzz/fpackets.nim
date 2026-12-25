@@ -1,12 +1,16 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
 ## the tile, its components, levels, block and precinct sizes, the bit-planes, the packet style,
 ## the request, the limits and where the packets end. The rest are the packets.
+## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
+## several precincts, without and with settings of single components; and the last of these with
+## each block style that is read. From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
-##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
+##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fpackets.nim
-##   bin/fpackets -max_len=512 -max_total_time=60 <corpus folder>
+##   mkdir -p bin/corpus-fpackets
+##   bin/fpackets -max_len=512 -max_total_time=60 bin/corpus-fpackets tests/fuzz/seeds/fpackets
 
 import std/assertions
 import ../../src/nimJPEG2000io/[budget, coding, grid, layout, packets, segments, types]
@@ -54,27 +58,32 @@ func precinctOf(code: uint8, r, below: int): Precinct {.raises: [].} =
   else:
     Precinct(x: uint8(x), y: uint8(y))
 
+func quantOf(code: uint8, levels: int, reversible: bool): Quantisation {.raises: [].} =
+  ## The guard bits from the low three bits of `code`, the first exponent from the rest.
+  result = Quantisation(
+    kind: if reversible: quantNone else: quantExpounded,
+    guardBits: code and 7,
+    count: 1 + 3 * levels,
+  )
+  for i in 0 ..< int(result.count):
+    result.steps[i].exponent = int16((int(code shr 3) + i) and 31)
+
 func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].} =
   let flags = options[8]
-  var
-    coding = CodingParams(
-      levels: levels,
-      blockWidth: 2 + (options[5] and 3),
-      blockHeight: 2 + ((options[5] shr 2) and 3),
-      wavelet: if (flags and 1) != 0: wave53 else: wave97,
-    )
-    quant = Quantisation(
-      kind: if (flags and 1) != 0: quantNone else: quantExpounded,
-      guardBits: options[7] and 7,
-      count: 1 + 3 * levels,
-    )
-  # Styles that are refused stay rare, so that most inputs reach the packets.
-  if flags >= 0xF8:
-    coding.blockFlags = {BlockFlag((flags and 7) mod 6)}
+  var coding = CodingParams(
+    levels: levels,
+    blockWidth: 2 + (options[5] and 3),
+    blockHeight: 2 + ((options[5] shr 2) and 3),
+    wavelet: if (flags and 1) != 0: wave53 else: wave97,
+  )
+  let quant = quantOf(options[7], levels, (flags and 1) != 0)
+  # Only bypass and TERMALL are refused, so only they stay rare, behind 0xF8. The other four
+  # styles are read, so most inputs reach them.
+  let flag = BlockFlag((flags and 7) mod 6)
+  if flag notin {flagBypass, flagTerminateAll} or flags >= 0xF8:
+    coding.blockFlags = {flag}
   for r in 0 .. levels:
     coding.precincts[r] = precinctOf(options[6], r, levels - r)
-  for i in 0 ..< int(quant.count):
-    quant.steps[i].exponent = int16((int(options[7] shr 3) + i) and 31)
   CodingHeader(
     hasCod: true,
     cod: Cod(
@@ -103,13 +112,18 @@ proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
     budget: Budget
     plan: Plan
     feature: J2kFeature
+  let last = uint16(canvas.components.len - 1)
   if (options[4] and 0x20) != 0 and levels > 0:
-    # The last component has other levels than the rest.
-    styles.main.components = @[
-      ComponentCoding(
-        id: uint16(canvas.components.len - 1),
-        hasCoding: true,
-        coding: styleOf(options, levels - 1).cod.coding,
+    # A COC: the last component has other levels than the rest.
+    styles.main.codings =
+      @[ComponentCoding(id: last, coding: styleOf(options, levels - 1).cod.coding)]
+  if (options[4] and 0x10) != 0:
+    # A QCC: the last component has other guard bits and exponents. Its steps, one for each
+    # sub-band of the main levels, are enough with and without the COC.
+    let reversible = (options[8] and 1) != 0
+    styles.main.quants = @[
+      ComponentQuant(
+        id: last, quant: quantOf(options[7] xor options[3], levels, reversible)
       )
     ]
   if options[10] != 0:
