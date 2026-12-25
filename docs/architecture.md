@@ -19,6 +19,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `lift53.nim` reconstructs one line in place with the reversible 5/3 wavelet.
 - `lift97.nim` reconstructs one line in place with the irreversible 9/7 wavelet.
+- `metadata.nim` reads the resolutions of a JP2 file and walks its XML and UUID boxes without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD and QCD and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
@@ -30,12 +31,11 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `packets.nim` reads the packet headers of a tile and keeps where the bytes of each needed code-block lie.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
-- `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs, and the memory of a tile.
 - `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs.
 - `passes.nim` decodes the coding passes of one code-block, from one segment or from one a pass, into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
-- `output.nim` turns a tile's samples into bytes, transformed, level shifted, rounded and clipped, at their place in the caller's buffer.
+- `output.nim` turns a tile's samples of 1 to 16 bits into bytes, transformed, level shifted, rounded and clipped to the depth and sign of their channel, at their place in the caller's buffer.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is

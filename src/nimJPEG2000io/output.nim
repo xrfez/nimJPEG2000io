@@ -1,6 +1,7 @@
 ## Writes the samples of a tile to their place in the caller's buffer: component transform, level
 ## shift, rounding, clipping and packing (T.800 Annex G).
 
+import std/endians
 import ./[budget, coding, colour, grid, pixels, synthesis, types]
 
 const
@@ -14,34 +15,47 @@ const
   # that to a whole one, and the low bits of the sum are its two's complement.
   RoundingBias = 6755399441055744.0
 
-type RowScratch* = object
-  ## The rows `emit` works in, used again for every row and tile: a row of bytes for each
-  ## channel, and for a component transform three rows of samples. Keep one owner.
-  bytes: seq[byte]
-  whole: seq[int64] ## Transformed rows of the reversible transform.
-  real: seq[float64] ## Transformed rows of the irreversible one.
-  charged: int64 ## Bytes charged to the budget of the last `emit`.
+type
+  RowScratch* = object
+    ## The rows `emit` works in, used again for every row and tile: for three channels of one
+    ## width a row of bytes each, and for a component transform three rows of samples. Keep one
+    ## owner.
+    bytes: seq[byte]
+    whole: seq[int64] ## Transformed rows of the reversible transform.
+    real: seq[float64] ## Transformed rows of the irreversible one.
+    charged: int64 ## Bytes charged to the budget of the last `emit`.
+
+  Clip[T] = object ## How the samples of a channel become the values that are stored.
+    least, most: T ## Ends of the channel's range, before the level shift.
+    bias: T
+      ## Added to a clipped sample: the level shift, and `RoundingBias` for float64.
+
+func packsThree(channels: openArray[J2kOutputChannel]): bool =
+  ## Tells whether `emit` clips a picture's channels into rows of their own and then packs
+  ## those, which is fastest for three channels of one width. All others are written in place.
+  channels.len == 3 and channels[1].bytes == channels[0].bytes and
+    channels[2].bytes == channels[0].bytes
 
 func scratchBytes*(
-    width, channels: int64, transform: ComponentTransform, bytes: var int64
+    width: int64,
+    channels: openArray[J2kOutputChannel],
+    transform: ComponentTransform,
+    bytes: var int64,
 ): J2kStatus {.raises: [].} =
-  ## Counts the memory `emit` needs for tiles of up to `width` samples a row: a byte a sample
-  ## for the row of each channel, none for one channel, and with a `transform` other than
-  ## `ctNone` three rows of eight-byte samples, which hold the transformed values. Negative
-  ## counts return `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave
-  ## `bytes` unchanged.
-  var total = 0'i64
-  result = checkedMul(width, channels, total)
+  ## Counts the memory `emit` needs for tiles of up to `width` samples a row, with `channels`
+  ## as `pixelFormat` lists them: a row of bytes for each of three channels that take the same
+  ## number of bytes, none for any other picture, and with a `transform` other than `ctNone`
+  ## three rows of eight-byte samples, which hold the transformed values. Negative counts
+  ## return `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave `bytes`
+  ## unchanged.
+  var column = 0'i64 # Bytes for one sample of each row.
+  result = j2Ok
+  if packsThree(channels):
+    result = checkedMul(3, channels[0].bytes, column)
+  if result == j2Ok and transform != ctNone:
+    result = checkedAdd(column, 3 * sizeof(int64), column)
   if result == j2Ok:
-    if channels == 1:
-      total = 0
-    if transform != ctNone:
-      var rows = 0'i64
-      result = checkedMul(width, 3 * sizeof(int64), rows)
-      if result == j2Ok:
-        result = checkedAdd(total, rows, total)
-  if result == j2Ok:
-    bytes = total
+    result = checkedMul(width, column, bytes)
 
 proc release*(scratch: var RowScratch, budget: var Budget): J2kStatus {.raises: [].} =
   ## Returns the memory charge to the budget that `emit` charged. The storage stays for an
@@ -52,7 +66,8 @@ proc release*(scratch: var RowScratch, budget: var Budget): J2kStatus {.raises: 
 
 proc reserve[T: Sample](
     scratch: var RowScratch,
-    width, channels: int64,
+    width: int64,
+    channels: openArray[J2kOutputChannel],
     transform: ComponentTransform,
     budget: var Budget,
 ): J2kStatus =
@@ -101,15 +116,18 @@ func checkTransform(
     feature = j2fPart2AnnexJ
     result = j2UnsupportedFeature
   of ctReversible, ctIrreversible:
-    # T.800 G.2 and G.3: three components with one separation and one bit depth.
+    # T.800 G.2 and G.3: three components with one separation and one bit depth. We take the
+    # sign as part of the depth, whose field it shares (Table A.11).
     if components.len < 3:
       result = j2BadHeader
     else:
       let first = components[0]
       for c in 1 .. 2:
         let other = components[c]
-        if other.dx != first.dx or other.dy != first.dy or
-            other.precision != first.precision:
+        let sameSpacing = other.dx == first.dx and other.dy == first.dy
+        let sameDepth =
+          other.precision == first.precision and other.signed == first.signed
+        if not (sameSpacing and sameDepth):
           result = j2BadHeader
 
 func refusal*(
@@ -120,9 +138,9 @@ func refusal*(
   ## Tells from the headers whether `emit` can write a picture. `transform` is that of the first
   ## component's `Style`.
   ##
-  ## Returns `j2BadHeader` for a Part 1 transform without three components of the same spacing
-  ## and depth to work on, and `j2UnsupportedFeature` for one of `OutputUnsupportedFeatures`,
-  ## named in `feature`. Otherwise `feature` is unchanged.
+  ## Returns `j2BadHeader` for a Part 1 transform when there are no three components or the
+  ## first three differ in spacing, depth or sign, and `j2UnsupportedFeature` for one of
+  ## `OutputUnsupportedFeatures`, named in `feature`. Otherwise `feature` is unchanged.
   result = checkTransform(components, transform, feature)
   if result == j2Ok:
     result = refusal(components, feature)
@@ -173,44 +191,71 @@ func checkPlanes[T: Sample](
       if not plane.fits(window):
         result = j2InvalidRequest
 
-proc clipRow*[T: Sample](
-    samples: openArray[T],
-    depth: range[1 .. 8],
-    signed: bool,
-    bytes: var openArray[byte],
-) {.raises: [].} =
-  ## Turns samples of a component into bytes, up to the end of the shorter row. A sample is
-  ## rounded to the nearest whole number, a half to the even one, and clipped to `depth` bits.
-  ## An unsigned component is shifted by half its range (T.800 G-2). A signed one is not, and is
-  ## stored in two's complement. NaN gives the lowest value, which is byte 0 when unsigned.
-  let half = 1 shl (depth - 1)
-  let least = T(-half)
-  let most = T(half - 1)
-  let shift = T(if signed: 0 else: half)
-  let count = min(samples.len, bytes.len)
-  {.push boundChecks: off, overflowChecks: off.}
-  for i in 0 ..< count:
-    # Clipped before anything is added or converted, so that no value is too large for it. No
-    # comparison holds for NaN: the first one has to be the one that keeps the sample.
-    let raised =
-      if samples[i] > least:
-        samples[i]
-      else:
-        least
-    let clipped = if raised < most: raised else: most
+func clipOf[T: Sample](channel: J2kOutputChannel): Clip[T] =
+  ## An unsigned channel is shifted by half its range (T.800 G-2), a signed one is not.
+  let half = 1'i64 shl (channel.depth - 1)
+  let shift = T(if channel.signed: 0'i64 else: half)
+  let bias =
     when T is SomeFloat:
-      bytes[i] = cast[byte](cast[int64](clipped + (RoundingBias + shift)))
+      RoundingBias + shift
     else:
-      bytes[i] = cast[byte](clipped + shift)
+      shift
+  result = Clip[T](least: T(-half), most: T(half - 1), bias: bias)
+
+func storedValue[T: Sample](clip: Clip[T], sample: T): int64 {.inline.} =
+  ## Returns a number whose low 16 bits are the stored value of a sample.
+  # Clipped before anything is added or converted, so that no value is too large for it. No
+  # comparison holds for NaN: the first one has to be the one that keeps the sample.
+  let raised = if sample > clip.least: sample else: clip.least
+  let clipped = if raised < clip.most: raised else: clip.most
+  when T is SomeFloat:
+    result = cast[int64](clipped + clip.bias)
+  else:
+    result = clipped +% clip.bias
+
+proc clipRow[T: Sample](
+    samples: openArray[T],
+    channel: J2kOutputChannel,
+    bytes: var openArray[byte],
+    step: int,
+) =
+  ## Writes the samples of a channel as `emit` stores them, one every `step` bytes from the
+  ## start of `bytes`, which has room for all.
+  let clip = clipOf[T](channel)
+
+  template writeEach(Stored: typedesc, step: int) =
+    for i in 0 ..< samples.len:
+      let value = cast[Stored](clip.storedValue(samples[i]))
+      when Stored is byte:
+        bytes[i * step] = value
+      else:
+        littleEndian16(addr bytes[i * step], addr value) # Also right at an odd address.
+
+  # The kind is chosen here, outside the loops. A distance that the compiler knows lets it write
+  # whole vectors.
+  {.push boundChecks: off, overflowChecks: off.}
+  if channel.bytes == sizeof(byte):
+    if step == sizeof(byte):
+      writeEach(byte, sizeof(byte))
+    else:
+      writeEach(byte, step)
+  else:
+    if step == sizeof(uint16):
+      writeEach(uint16, sizeof(uint16))
+    else:
+      writeEach(uint16, step)
   {.pop.}
 
-proc interleave(c0, c1, c2: openArray[byte], pixels: var openArray[byte]) =
-  ## Packs three rows of the same length into as many pixels of three bytes.
+proc interleave(
+    Stored: typedesc, c0, c1, c2: openArray[byte], pixels: var openArray[byte]
+) =
+  ## Packs three rows of the same length, of values as large as `Stored`, into pixels.
+  const size = sizeof(Stored)
   {.push boundChecks: off, overflowChecks: off.}
-  for i in 0 ..< c0.len:
-    pixels[3 * i] = c0[i]
-    pixels[3 * i + 1] = c1[i]
-    pixels[3 * i + 2] = c2[i]
+  for i in 0 ..< c0.len div size:
+    copyMem(addr pixels[3 * i * size], addr c0[i * size], size)
+    copyMem(addr pixels[(3 * i + 1) * size], addr c1[i * size], size)
+    copyMem(addr pixels[(3 * i + 2) * size], addr c2[i * size], size)
   {.pop.}
 
 func rowStart[T: Sample](plane: WaveScratch[T], row: int): int =
@@ -221,46 +266,54 @@ func rowStart[T: Sample](plane: WaveScratch[T], row: int): int =
 proc writeRow[T: Sample](
     scratch: var RowScratch,
     planes: openArray[WaveScratch[T]],
-    components: openArray[Component],
+    format: PixelFormat,
     transform: ComponentTransform,
     row, width: int,
     pixels: var openArray[byte],
 ) =
   ## Writes one row of pixels from the samples of that row in each plane.
-  template clip(c: int, samples, bytes: untyped) =
-    clipRow(samples, int(components[c].precision), components[c].signed, bytes)
-
   template stored(c: int): untyped =
     planes[c].samples.toOpenArray(
       planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
     )
 
-  template channel(c: int): untyped =
-    scratch.bytes.toOpenArray(c * width, (c + 1) * width - 1)
-
-  template clipTransformed(rows, undo: untyped) =
-    # Read from the planes and written here in one pass, so that the planes stay as they are.
-    template transformed(c: int): untyped =
-      rows.toOpenArray(c * width, (c + 1) * width - 1)
-
-    undo(
-      stored(0), stored(1), stored(2), transformed(0), transformed(1), transformed(2)
-    )
-    for c in 0 .. 2:
-      clip(c, transformed(c), channel(c))
-
-  if planes.len == 1:
-    clip(0, stored(0), pixels)
-  else:
-    if transform == ctNone:
-      for c in 0 .. 2:
-        clip(c, stored(c), channel(c))
+  template transformed(c: int): untyped =
+    when T is SomeSignedInt:
+      scratch.whole.toOpenArray(c * width, (c + 1) * width - 1)
     else:
-      when T is SomeSignedInt:
-        clipTransformed(scratch.whole, undoRct)
-      else:
-        clipTransformed(scratch.real, undoIct)
-    interleave(channel(0), channel(1), channel(2), pixels)
+      scratch.real.toOpenArray(c * width, (c + 1) * width - 1)
+
+  template clip(c: int, bytes: untyped, step: int) =
+    if transform != ctNone and c < 3:
+      clipRow(transformed(c), format.channels[c], bytes, step)
+    else:
+      clipRow(stored(c), format.channels[c], bytes, step)
+
+  if transform != ctNone:
+    # Read from the planes and written here in one pass, so that the planes stay as they are.
+    when T is SomeSignedInt:
+      undoRct(
+        stored(0), stored(1), stored(2), transformed(0), transformed(1), transformed(2)
+      )
+    else:
+      undoIct(
+        stored(0), stored(1), stored(2), transformed(0), transformed(1), transformed(2)
+      )
+  if packsThree(format.channels):
+    let size = int(format.channels[0].bytes)
+    template packed(c: int): untyped =
+      scratch.bytes.toOpenArray(c * width * size, (c + 1) * width * size - 1)
+
+    for c in 0 .. 2:
+      clip(c, packed(c), size)
+    if size == sizeof(byte):
+      interleave(byte, packed(0), packed(1), packed(2), pixels)
+    else:
+      interleave(uint16, packed(0), packed(1), packed(2), pixels)
+  else:
+    for c in 0 ..< format.channels.len:
+      let first = int(format.channels[c].offset)
+      clip(c, pixels.toOpenArray(first, pixels.high), int(format.pixelStride))
 
 proc emit*[T: Sample](
     scratch: var RowScratch,
@@ -276,6 +329,13 @@ proc emit*[T: Sample](
   ## Writes the rebuilt window of a tile into `dst`, which holds the whole picture. Bytes outside
   ## the window are not touched. `planes` has one entry a component, after `reconstruct`. They
   ## are not changed, so a tile can be emitted again with the same result.
+  ##
+  ## Each sample is clipped to the depth and sign of its own component, and level shifted when
+  ## that is unsigned. It is stored in one byte up to 8 bits and in two up to 16, the low one
+  ## first, extended by its sign or by zeros. A float64 sample is rounded to the nearest whole
+  ## number, a half to the one stored as an even value, and NaN gives the lowest value.
+  ##
+  ## A transform works on the first three components, and the others are written as they are.
   ##
   ## All planes share one sample type, so one wavelet. Components of different wavelets come
   ## with COC, which will change this signature.
@@ -317,7 +377,7 @@ proc emit*[T: Sample](
         0'i64
     result = budget.charge(costWork, width * height * int64(planes.len))
     if result == j2Ok:
-      result = reserve[T](scratch, width, int64(planes.len), transform, budget)
+      result = reserve[T](scratch, width, format.channels, transform, budget)
     if result == j2Ok and filled:
       let left = (window.x0 - output.x0) * format.pixelStride
       let top = (window.y0 - output.y0) * format.rowStride
@@ -325,10 +385,5 @@ proc emit*[T: Sample](
         let start = int(top + left) + row * int(format.rowStride)
         let stop = start + int(width * format.pixelStride)
         scratch.writeRow(
-          planes,
-          components,
-          transform,
-          row,
-          int(width),
-          dst.toOpenArray(start, stop - 1),
+          planes, format, transform, row, int(width), dst.toOpenArray(start, stop - 1)
         )
