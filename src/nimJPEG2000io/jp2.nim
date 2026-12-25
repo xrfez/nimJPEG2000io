@@ -83,8 +83,9 @@ type
     cut*: bool
       ## The data ends before the jp2c box does, or behind it inside the header of the first
       ## layer or codestream of a JPX file, or while one of them is unmet inside another box
-      ## or inside the header of any box. Its colours, depths or resolution may then have
-      ## been others than are recorded here. Always false for a bare codestream. Nothing tells that
+      ## or inside the header of any box. Its colours, depths, channels or resolution may
+      ## then have been others than are recorded here, and that layer may have been made of
+      ## another codestream. Always false for a bare codestream. Nothing tells that
       ## a jp2c box is cut which runs to the end of the file (only the codestream's reader
       ## can), nor that such a header would have followed when not even its type is there.
     colourBox*: Box
@@ -276,7 +277,7 @@ proc recordChild(
     wrapper: var Wrapper,
     plain: var bool,
 ): J2kStatus {.raises: [].} =
-  ## Takes over one box that follows ihdr. A cut one is left out. In a JPX file, samples that
+  ## Takes over one box of a header box. A cut one is left out. In a JPX file, samples that
   ## are not integers set `plain` to false.
   result = j2Ok
   if box.missing > 0:
@@ -400,8 +401,9 @@ proc readOwnBox(
     if own.boxes.header == ImageHeader():
       result = readImageHeader(data, box, own.boxes.header)
       if result == j2Ok:
+        # T.801 M.11.7 puts no ihdr in a jplh. One there with another compression is in
+        # error, and is counted against the picture all the same.
         plain = plain and own.boxes.header.isJpeg2000
-          # In a jplh too, where it only errs.
     if result == j2CutData and header == StreamHeaderBox:
       own.needed = true # Its compression type is lost.
   elif not box.kind.replaces(header):
@@ -630,6 +632,7 @@ proc unwrap*(
   ##   box before it, or neither does jp2h start with an ihdr nor has jpch one. Or its layer
   ##   has other codestreams or a chroma key, its samples are not integers, or one of its
   ##   header boxes says in the wrong place, or only by a reference, how it looks (`judge`).
+  ##   An integer pxfm box in jplh or jpch does not undo one of jp2h that says otherwise.
   ##   The header boxes are read all the same, as far as they can be.
   ##
   ## On failure `wrapper` keeps what was read before it, without a codestream.

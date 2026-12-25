@@ -28,6 +28,7 @@ type
     cmap = "-"
     cdef = "-"
     opct = "-"
+    colour: Colour ## Of the colr box, not a content.
 
   Outcome = object
     status: J2kStatus
@@ -70,7 +71,7 @@ func enumerated(number: uint32): Colour =
 func placed(boxes: Boxes, form: J2kWrapper, wrapper: var Wrapper): string =
   ## The bytes of a file that holds the boxes, and what unwrap records of them.
   result = "before"
-  wrapper = Wrapper(form: form)
+  wrapper = Wrapper(form: form, colour: boxes.colour)
   for (content, span) in [
     (boxes.bpcc, addr wrapper.bitDepths),
     (boxes.pclr, addr wrapper.palette),
@@ -337,6 +338,9 @@ block opacityBox:
   let mapped = Boxes(opct: "\0", cmap: cmap([(0, 0, 0), (1, 0, 0)]))
   doAssert refused(mapped, depths, j2fComponentMapping).definitions ==
     @[colour(0, 1), last(1, j2chOpacity)]
+  # Past the colours of the space a channel before the opacity is unspecified.
+  doAssert refused(Boxes(opct: "\0", colour: enumerated(17)), depths, j2fOpacity).definitions ==
+    @[colour(0, 1), unspecified(1), last(2, j2chOpacity)]
   # A chroma key makes no channel.
   doAssert sound(Boxes(opct: "\2\1\0"), depths).definitions ==
     @[colour(0, 1), colour(1, 2), colour(2, 3)]

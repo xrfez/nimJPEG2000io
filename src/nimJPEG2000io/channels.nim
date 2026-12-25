@@ -451,8 +451,9 @@ proc readChannels*(
   ## `wrapper.colour`. That is 1 for grey, 4 for CMYK and 3 for sRGB, sYCC and the like, for
   ## each number of T.800 Table I.10 and T.801 Table M.25, also in a JP2 file. For an ICC
   ## profile it is what the colour space in its header says: 1 for grey, 4 for CMYK, and 3 for
-  ## RGB, XYZ, Lab, Luv, YCbCr, Yxy, HSV, HLS and CMY. The channels past that number are unspecified, without an
-  ## association. With another colour space, or none, the number has no bound.
+  ## RGB, XYZ, Lab, Luv, YCbCr, Yxy, HSV, HLS and CMY. The channels past that number are
+  ## unspecified, without an association. With another colour space, or none, the number has
+  ## no bound.
   ##
   ## With an opct box of a JPX file the last channel is opacity for the whole picture, and the
   ## others are colours as without a cdef box, which does not count then. A chroma key makes
