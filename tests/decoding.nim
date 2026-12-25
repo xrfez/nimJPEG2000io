@@ -1,5 +1,6 @@
 ## What the tests of `decodeJ2k` share: the worked example of T.800 J.10, small streams made from
 ## its packets, and a decode that checks what every call promises about the caller's buffer.
+## The tests of `peekJ2k` use the example and the byte helpers too, through peeking.nim.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io

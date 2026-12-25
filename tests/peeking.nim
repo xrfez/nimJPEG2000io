@@ -22,7 +22,7 @@ func siz*(
 const
   Deep* = "\x10\x01\x01" ## 17 bits, which are refused.
   Header* = box("ihdr", be(9, 4) & be(1, 4) & "\x00\x01\x07\x07\x00\x00")
-    ## The image header of `Example`.
+    ## The ihdr box of a JP2 file around `Example`.
   GreyColour* = box("colr", "\x01\x00\x00" & be(17, 4))
     ## The colour box of a grey picture.
   Tile* = Example[SotAt .. ^1] ## The one tile-part of J.10, and EOC.
@@ -35,10 +35,13 @@ func stream*(start: string): string =
 func file*(
     boxes = GreyColour, codestream = Example, brand = "jp2 ", header = Header
 ): string =
+  ## A JP2 file. Unlike `file` of decoding.nim, whose boxes come beside a colour box, `boxes` are
+  ## all that follow the image header.
   Signature & box("ftyp", brand & be(0, 4) & brand) & box("jp2h", header & boxes) &
     box("jp2c", codestream)
 
 proc peek*(data: string, options = J2kOptions()): J2kResult =
+  ## The result of a peek, held to what every peek promises.
   result = peekJ2k(data.toOpenArrayByte(0, data.high), options)
   doAssert result.written == 0, "a peek writes nothing"
   doAssert (result.status == j2UnsupportedFeature) or result.feature == j2fUnspecified
@@ -46,6 +49,7 @@ proc peek*(data: string, options = J2kOptions()): J2kResult =
 proc expect*(
     data: string, status: J2kStatus, feature = j2fUnspecified, options = J2kOptions()
 ): J2kResult {.discardable.} =
+  ## The same for a peek that has to end with `status` and `feature`.
   result = data.peek(options)
   doAssert result.status == status and result.feature == feature,
     $result.status & " (" & $result.feature & ") instead of " & $status

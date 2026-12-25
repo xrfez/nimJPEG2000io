@@ -6,11 +6,12 @@
 ## across and down swapped, and with one of the block styles that are read refused by the passes,
 ## or one of the others let through by the packets.
 ## The pictures with palettes, channel definitions and opacity: seen to fail, with the name of the
-## file, with one of these refused again in channels.nim; and, in a copy of the manifest, with two meanings of rgb53bgr.jp2 swapped, with the opacity of rgb53alpha.jp2 called
-## premultiplied, and with the depth or the sign of a channel of pal53depths.jp2 changed. Also
-## with a component's depth in `J2kInfo` taken from the channel of its number.
-## `spacedPictures` was seen to fail with `pixelSpacing` not filled, with `outputSize` planning on
-## the reference grid, and with the plan's output left there.
+## file, with one of these refused again in channels.nim; and, in a copy of the manifest, with two
+## meanings of rgb53bgr.jp2 swapped, with the opacity of rgb53alpha.jp2 called premultiplied, and
+## with the depth or the sign of a channel of pal53depths.jp2 changed. Also with a component's
+## depth in `J2kInfo` taken from the channel of its number. `spacedPictures` was seen to fail with
+## `pixelSpacing` not filled, with `outputSize` planning on the reference grid, and with the
+## plan's output left there.
 
 import std/[assertions, sequtils, strutils, tables]
 import nimJPEG2000io

@@ -15,7 +15,8 @@ import decoding except file, stream
 import peeking, refpics
 
 proc listsAndTile(data: string, memory: int64): J2kStatus =
-  ## Whether `memory` holds what a decode has when its tile starts: the lists of the headers, those of `J2kInfo` and the layout's, and then the memory of the tile.
+  ## Whether `memory` holds what a decode has when its tile starts: the lists of the headers,
+  ## those of `J2kInfo` and the layout's, and then the memory of the tile.
   var
     budget: Budget
     wrapper: Wrapper
