@@ -35,7 +35,7 @@ type
     count*: uint8 ## How many were found, at least one.
     announced*: uint8
       ## How many there should be (TNsot), zero when no part says so. More than `count` when
-      ## the codestream lacks some at its end.
+      ## parts are missing.
     first*: int32
       ## Where `PartIndex.parts` holds part 0. The others follow by `Part.next`.
     last: int32
@@ -328,6 +328,12 @@ proc walkParts(
       if result == j2Ok:
         result = cursor.readPart(data, sot, extensions, budget, styles, index)
 
+func lacking(index: PartIndex, tileCount: int64): bool =
+  ## Whether a tile has no part (T.800 B.11 wants one) or fewer than announced (A.4.2).
+  result = int64(index.tiles.len) < tileCount
+  for tile in index.tiles:
+    result = result or tile.announced > tile.count
+
 func byTile(a, b: TileCoding): int =
   cmp(a.id, b.id)
 
@@ -368,13 +374,14 @@ proc readParts*(
   ## A part is in the index once its header was read to the end. Whatever stops the walk, the
   ## parts before it stay, and so does one whose data is cut. A refusal does not stop the walk.
   ## The packet lengths in a PLT are passed over unread.
-  ## Bytes behind EOC are not looked at, and a missing EOC is no fault. Nor are a tile without a
-  ## part and one with fewer than announced: `find` and `TileParts` tell of them.
+  ## Bytes behind EOC are not looked at, and a missing EOC is no fault when every tile has its
+  ## parts.
   ## Returns
   ## - `j2UnsupportedFeature` for a legal header that needs a feature of
   ##   `PartsUnsupportedFeatures`, named in `index.feature`. This status holds even if a later
   ##   part is cut, damaged or past a limit;
-  ## - `j2CutData` when the span ends within a header or before the data of a part does;
+  ## - `j2CutData` when the span ends within a header or before the data of a part does, and when
+  ##   a tile has no part or fewer than announced, with EOC or without;
   ## - `j2BadHeader` for an illegal value, a marker out of place, a header longer than its part,
   ##   bytes between two parts, a tile the canvas does not have, and part numbers that do not
   ##   count up from zero or pass the number announced;
@@ -403,6 +410,8 @@ proc readParts*(
           result = j2UnsupportedFeature
         elif sorted != j2Ok:
           result = sorted
+        elif result == j2Ok and index.lacking(tiles):
+          result = j2CutData
 
 proc release*(
     index: var PartIndex, styles: var CodingSet, budget: var Budget

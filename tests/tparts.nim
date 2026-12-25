@@ -3,6 +3,8 @@
 ## Seen to fail without parts.nim, and with each check of parts.nim taken out alone, but for one:
 ## that a refused name is in the exported set shows only once a name is taken out of it.
 ## `packetLengths` and `referencePictures` were seen to fail with PLT refused by name.
+## `missing` was seen to fail without the check for tiles without a part and, apart from that,
+## without the one for tiles with fewer parts than announced.
 
 import std/[assertions, bitops, sets]
 import nimJPEG2000io/[budget, coding, grid, jp2, markers, parts, types]
@@ -213,11 +215,11 @@ block noLength:
   # Only the last part can go without a length: it takes all that follows.
   let last = sot(1, 0, 0, 1) & Sod & @[1'u8, 2, 3]
   for (tail, data) in {Eoc: 3'i64, @[]: 3'i64, part(2, 0, 1): 17'i64}:
-    let r = read(part(0, 0, 1) & last & tail)
+    let r = read(part(0, 0, 1) & last & tail, 2)
     r.expect(j2Ok, 2, (if tail == Eoc: 0xFFD9 else: 0), "Psot 0")
     doAssert r.index.parts[1].data.len == data and not r.index.parts[1].cut
   read(sot(0, 0, 0, 1) & Eoc).expect(j2BadHeader, 0, 0xFFD9, "EOC instead of SOD")
-  read(sot(0, 0, 0, 1) & Sod & Eoc).expect(j2Ok, 1, 0xFFD9, "no data")
+  read(sot(0, 0, 0, 1) & Sod & Eoc, 1).expect(j2Ok, 1, 0xFFD9, "no data")
   read(sot(0, 0, 0, 1) & Com).expect(j2CutData, 0, 0, "no SOD")
 
 block sotSegment:
@@ -231,15 +233,16 @@ block tileNumbers:
   for (tile, count, status) in [
     (0, 1'i64, j2Ok),
     (1, 1'i64, j2BadHeader),
-    (3, 4'i64, j2Ok),
+    (3, 4'i64, j2CutData), # Taken, though the other tiles have no part.
     (4, 4'i64, j2BadHeader),
     (65535, 4'i64, j2BadHeader),
-    (65534, 65535'i64, j2Ok),
+    (65534, 65535'i64, j2CutData),
     (65535, 65535'i64, j2BadHeader),
   ]:
     let r = read(part(tile, 0, 1) & Eoc, count)
-    let marker = if status == j2Ok: 0xFFD9 else: 0xFF90
-    r.expect(status, int(status == j2Ok), marker, "tile " & $tile & " of " & $count)
+    let taken = status != j2BadHeader
+    let marker = if taken: 0xFFD9 else: 0xFF90
+    r.expect(status, int(taken), marker, "tile " & $tile & " of " & $count)
   let data = Lead & part(0, 0, 1)
   let noTiles = read(data, Span(len: data.len), Canvas(), MainHeader(sot: 2))
   noTiles.expect(j2BadHeader, 0, 0, "walked for a canvas without tiles")
@@ -249,8 +252,8 @@ block partNumbers:
   proc walk(numbers: Numbers): Outcome =
     var data: seq[byte]
     for (number, count) in numbers:
-      data.add part(2, number, count)
-    read(data & Eoc)
+      data.add part(0, number, count)
+    read(data & Eoc, 1)
 
   for (numbers, good) in {
     @[(0, 1)]: 1,
@@ -258,7 +261,6 @@ block partNumbers:
     @[(0, 3), (1, 3), (2, 3)]: 3,
     @[(0, 0), (1, 0), (2, 3)]: 3,
     @[(0, 3), (1, 0), (2, 0)]: 3,
-    @[(0, 3), (1, 3)]: 2, # Fewer than announced: told by the tile, not a fault.
     @[(1, 2)]: 0, # The first is missing.
     @[(1, 2), (0, 2)]: 0,
     @[(0, 3), (2, 3), (1, 3)]: 1, # Out of order.
@@ -297,12 +299,33 @@ block partNumbers:
     entry[1] = 0
   walk(most).expect(j2BadHeader, 255, 0xFF90, "256 parts, none announced")
 
+block missing:
+  # T.800 B.11 and A.4.2: bytes that should be there and are not.
+  proc lacks(data: seq[byte], tileCount: int64, parts: int, message: string) =
+    read(data & Eoc, tileCount).expect(j2CutData, parts, 0xFFD9, message)
+    read(data, tileCount).expect(j2CutData, parts, 0, message & ", no EOC")
+
+  lacks(part(0, 0, 1), 4, 1, "only tile 0 of 4")
+  lacks(part(0, 0, 1) & part(1, 0, 1) & part(3, 0, 1), 4, 3, "tile 2 of 4 missing")
+  lacks(part(0, 0, 3), 1, 1, "part 0 of 3")
+  lacks(part(0, 0, 0) & part(0, 1, 3), 1, 2, "2 parts of 3, told late")
+  lacks(part(1, 0, 1) & part(0, 0, 2), 2, 2, "the last tile found lacks a part")
+  # Without a length the first part swallows the other two.
+  let swallowing = sot(0, 0, 0, 3) & Sod & part(0, 1, 3) & part(0, 2, 3)
+  lacks(swallowing, 1, 1, "Psot 0 in the first of 3")
+  read(Eoc, 1).expect(j2CutData, 0, 0xFFD9, "no part at all")
+  # A refusal, a bad value and a limit keep their own status.
+  let refusal = part(0, 0, 2, header = segment(0xFF53, @[0'u8]))
+  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF53, "refused and lacking")
+  read(part(0, 0, 2) & part(0, 0, 2)).expect(j2BadHeader, 1, 0xFF90, "bad and lacking")
+  read(part(0, 0, 2) & Eoc, work = 1).expect(j2LimitReached, 0, 0, "limit and lacking")
+
 block alternatingTiles:
   let r = read(
     part(3, 0, 2, @[1'u8]) & part(1, 0, 0, @[2'u8, 2]) & part(3, 1, 2) &
       part(1, 1, 0, @[3'u8]) & part(1, 2, 3) & Eoc
   )
-  r.expect(j2Ok, 5, 0xFFD9, "two tiles")
+  r.expect(j2CutData, 5, 0xFFD9, "two tiles of four")
   doAssert r.index.chain(3) == @[0, 2] and r.index.chain(1) == @[1, 3, 4]
   doAssert r.index.chain(0) == newSeq[int]() and r.index.find(2) == -1
   var offset = int64(Lead.len)
@@ -332,12 +355,12 @@ block betweenParts:
       let r = read(part(0, 0, 1) & junk & tail)
       doAssert r.status == j2BadHeader, $junk & " between parts: " & $r.status
       doAssert r.index.parts.len == 1, "a part behind junk was taken"
-  read(part(0, 0, 1) & @[0xFF'u8]).expect(j2Ok, 1, 0, "cut within EOC")
+  read(part(0, 0, 1) & @[0xFF'u8], 1).expect(j2Ok, 1, 0, "cut within EOC")
   read(part(0, 0, 1) & @[0xFF'u8, 0x90, 0]).expect(j2CutData, 1, 0xFF90, "cut SOT")
-  read(part(0, 0, 1) & Eoc & Com).expect(j2Ok, 1, 0xFFD9, "bytes behind EOC")
+  read(part(0, 0, 1) & Eoc & Com, 1).expect(j2Ok, 1, 0xFFD9, "bytes behind EOC")
   # Data that looks like a part and like the end.
   let odd = part(1, 0, 1) & Eoc
-  read(part(0, 0, 1, odd) & part(2, 0, 1) & Eoc).expect(j2Ok, 2, 0xFFD9, "in data")
+  read(part(0, 0, 1, odd) & part(1, 0, 1) & Eoc, 2).expect(j2Ok, 2, 0xFFD9, "in data")
 
 block manyParts:
   const Count = 65535
@@ -365,7 +388,8 @@ block manyParts:
     data.add Eoc
     let count = data.len div 14
     let r = read(data, Count, memory = 160 * Count, work = 2 * count + 1)
-    r.expect(j2Ok, count, 0xFFD9, $order)
+    let status = if count == Count: j2Ok else: j2CutData
+    r.expect(status, count, 0xFFD9, $order)
     doAssert r.index.tiles.len == count
     doAssert r.work == 2 * count + 1
     for i in 0 ..< count:
@@ -378,21 +402,21 @@ block memory:
   # Neither the tiles of the picture nor the number of parts announced take memory.
   let one = part(65534, 0, 255) & Eoc
   let r = read(one, 65535, memory = One)
-  r.expect(j2Ok, 1, 0xFFD9, "one part")
+  r.expect(j2CutData, 1, 0xFFD9, "one part")
   doAssert r.memory == One
   for memory in [0'i64, int64(sizeof(Part)), One - 1]:
     let short = read(one, 65535, memory = memory)
     short.expect(j2LimitReached, 0, 0xFF93, "memory not charged")
   # A second part of the tile needs both the old and the new room for a moment.
   let two = part(0, 0, 2) & part(0, 1, 2) & Eoc
-  doAssert read(two).memory == One + sizeof(Part), "a tile charged twice"
-  doAssert read(two, memory = One + 2 * sizeof(Part)).status == j2Ok
+  doAssert read(two, 1).memory == One + sizeof(Part), "a tile charged twice"
+  doAssert read(two, 1, memory = One + 2 * sizeof(Part)).status == j2Ok
   read(two, memory = One + 2 * sizeof(Part) - 1).expect(
     j2LimitReached, 1, 0xFF93, "growth not charged"
   )
   # The styles of a tile are charged too.
   let own = part(0, 0, 1, header = Cod) & Eoc
-  let styled = read(own, memory = One + sizeof(TileCoding))
+  let styled = read(own, 1, memory = One + sizeof(TileCoding))
   doAssert styled.status == j2Ok and styled.memory == One + sizeof(TileCoding)
   let bare = read(own, memory = One + sizeof(TileCoding) - 1)
   doAssert bare.status == j2LimitReached and bare.styles.tiles.len == 0
@@ -404,7 +428,7 @@ block headerLongerThanPart:
     doAssert r.status == j2BadHeader and r.index.parts.len == 0,
       "header past Psot " & $length & ": " & $r.status
   let whole = part(0, 0, 1, @[7'u8, 7], long)
-  read(whole & Eoc).expect(j2Ok, 1, 0xFFD9, "header of its length")
+  read(whole & Eoc, 1).expect(j2Ok, 1, 0xFFD9, "header of its length")
   for n in 12 ..< whole.len:
     let r = read(whole[0 ..< n])
     let there = n >= whole.len - 2
@@ -431,7 +455,7 @@ block headerSegments:
     extra.add u16(code)
   for code in [0xFF01, 0xFF40, 0xFF6F, 0xFF7A, 0xFFD8, 0xFFFE]:
     extra.add segment(code, Sod)
-  let r = read(part(0, 0, 1, @[9'u8], extra) & part(1, 0, 1) & Eoc)
+  let r = read(part(0, 0, 1, @[9'u8], extra) & part(1, 0, 1) & Eoc, 2)
   r.expect(j2Ok, 2, 0xFFD9, "passed over")
   doAssert r.index.parts[0].header.len == 14 + extra.len
   doAssert r.index.parts[0].data.len == 1
@@ -485,7 +509,8 @@ block packetLengths:
   let plt = segment(0xFF58, @[0'u8] & Sod) & segment(0xFF58, @[1'u8, 0x81, 0])
   let r = read(
     part(0, 0, 2, @[7'u8], plt) & part(1, 0, 1, header = Com & plt) &
-      part(0, 1, 2, @[8'u8, 8], plt) & Eoc
+      part(0, 1, 2, @[8'u8, 8], plt) & Eoc,
+    2,
   )
   r.expect(j2Ok, 3, 0xFFD9, "packet lengths")
   doAssert r.index.feature == default(J2kFeature) and r.styles.tiles.len == 0
@@ -556,7 +581,7 @@ block ownStyles:
   # They are read with the extensions of the main header.
   var ht = Cod
   ht[12] = 0x40
-  let fast = read(part(0, 0, 1, header = ht) & Eoc, extensions = {extHt})
+  let fast = read(part(0, 0, 1, header = ht) & Eoc, 1, extensions = {extHt})
   doAssert fast.styles.tiles[0].header.cod.coding.blockCoder == blockHt
 
 block sortedWithinMemory:

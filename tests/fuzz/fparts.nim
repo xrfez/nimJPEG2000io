@@ -93,6 +93,10 @@ proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
     doAssert r.index.feature in PartsUnsupportedFeatures and r.index.marker != 0
   elif r.status == j2Ok:
     doAssert r.index.marker in [0'u16, MarkerEoc]
+    doAssert int64(r.index.tiles.len) == pictureOf(data).image.x1,
+      "a tile without a part"
+    for tile in r.index.tiles:
+      doAssert tile.announced == 0 or tile.count == tile.announced, "parts missing"
     for part in r.index.parts:
       doAssert not part.cut, "cut data without a word"
   else:
