@@ -14,9 +14,9 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes.
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
-- `jp2.nim` finds the codestream in a bare stream, a JP2 file or a JPX file with a plain first picture, records what the header boxes say, and walks their colours without a list.
-- `jpx.nim` judges whether the header boxes that only JPX has give the first picture another look than the JP2 header box does.
-- `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity.
+- `jp2.nim` finds the codestream in a bare stream, a JP2 file or a JPX file with a plain first picture, records what the header boxes say, those of the first layer and codestream in place of the JP2 header box's, tells when the file ends too early, and walks their colours without a list.
+- `jpx.nim` judges whether the header boxes that only JPX has leave the first picture one that a JP2 file could hold, and says which of their boxes replace those of the JP2 header box.
+- `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity, also from the opacity box of JPX.
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD, COC, QCD and QCC, keeps the settings of single components in two lists sorted once a header, and resolves coding and quantisation for each tile-component.

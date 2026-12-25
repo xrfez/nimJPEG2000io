@@ -1,8 +1,8 @@
 ## Lists the channels of a picture: the component or palette column each one comes from, and
-## the colour or opacity it holds (T.800 I.5.3.4 to I.5.3.6).
+## the colour or opacity it holds (T.800 I.5.3.4 to I.5.3.6, and T.801 M.11.7.6).
 
 import std/algorithm
-import ./[budget, grid, jp2, source, types]
+import ./[budget, grid, jp2, jpx, source, types]
 
 const
   NoColumn* = -1 ## The column of a channel that is a component as it stands.
@@ -254,10 +254,12 @@ proc readDefinitions(
     data: openArray[byte],
     box: Span,
     channels: int,
+    oneHolder: bool,
     budget: var Budget,
     definitions: var seq[J2kChannel],
 ): J2kStatus {.raises: [].} =
   ## Reads the rows of cdef, and adds one for each channel it leaves out (T.800 I.5.3.6).
+  ## `oneHolder` is false for a JPX file, which may give a colour to several channels.
   var
     reader: Cursor
     rows = 0'u16
@@ -283,7 +285,11 @@ proc readDefinitions(
         return j2BadBox
       described.incl index
       list.add definition(index, kind, association)
-    result = checkClaims(list, budget)
+    result =
+      if oneHolder:
+        checkClaims(list, budget)
+      else:
+        j2Ok
     if result == j2Ok:
       for i in 0 ..< channels:
         if i > int(high(uint16)) or uint16(i) notin described:
@@ -320,17 +326,22 @@ proc profileColours(data: openArray[byte], profile: Span): int {.raises: [].} =
       discard
 
 proc colourCount(data: openArray[byte], colour: Colour): int {.raises: [].} =
-  ## The number of colours of the colour space (T.800 Table I.18), or 0 if not known.
+  ## The number of colours of the colour space (T.800 Tables I.10 and I.18, T.801 Tables M.25
+  ## and M.32), or 0 if not known.
   result = 0
   case colour.kind
   of ckEnumerated:
     case colour.number
-    of 16, 18: # sRGB and sYCC
-      result = 3
-    of 17: # Grey
+    of 0, 15, 17, 26: # Bi-level with 1 as black or as white, grey, and scRGB grey
       result = 1
+    of 1, 3, 4, 9, 11, 14, 16, 18 .. 25:
+      # YCbCr (1) to (3), PhotoYCC, CMY, CIELab, sRGB, and from 18 on sYCC, CIEJab, e-sRGB,
+      # ROMM-RGB, YPbPr in two sorts, e-sYCC and scRGB.
+      result = 3
+    of 12, 13: # CMYK and YCCK
+      result = 4
     else:
-      discard
+      discard # Reserved.
   of ckProfile:
     result = profileColours(data, colour.profile)
   of ckNone:
@@ -354,6 +365,31 @@ proc listDefinitions(
       else:
         list.add J2kChannel(index: i, kind: j2chColour, association: uint16(i + 1))
     definitions = list
+
+proc listWithOpacity(
+    data: openArray[byte],
+    box: Span,
+    channels, colours: int,
+    budget: var Budget,
+    definitions: var seq[J2kChannel],
+): J2kStatus {.raises: [].} =
+  ## Reads opct (T.801 Table M.33): the last channel is opacity for the whole picture, and the
+  ## others are as without cdef. Another type says nothing of a channel.
+  var
+    reader: Cursor
+    kind = 0'u8
+  result = initCursor(data, box.offset, box.len, reader)
+  if result == j2Ok:
+    result = reader.readU8(data, kind)
+  result = result.tooShort
+  if result == j2Ok:
+    result = listDefinitions(channels, colours, false, budget, definitions)
+  if result == j2Ok and definitions.len > 0:
+    let last = high(definitions)
+    if kind == LastOpacity:
+      definitions[last] = J2kChannel(index: last, kind: j2chOpacity)
+    elif kind == LastPremultipliedOpacity:
+      definitions[last] = J2kChannel(index: last, kind: j2chPremultipliedOpacity)
 
 func usesPalette(sources: seq[ChannelSource]): bool =
   result = false
@@ -412,10 +448,16 @@ proc readChannels*(
   ## channels are unspecified.
   ##
   ## Without a cdef box channel i holds colour i + 1, up to the number of colours of
-  ## `wrapper.colour`: 1 for grey, 3 for sRGB and sYCC, and for an ICC profile what its
-  ## header's colour space says: 1 for grey, 4 for CMYK, and 3 for RGB, XYZ, Lab, Luv, YCbCr,
-  ## Yxy, HSV, HLS and CMY. The channels past that number are unspecified, without an
-  ## association. With another colour space, or none, the number has no bound.
+  ## `wrapper.colour`. That is 1 for grey, 4 for CMYK and 3 for sRGB, sYCC and the like, for
+  ## each number of T.800 Table I.10 and T.801 Table M.25, also in a JP2 file. For an ICC
+  ## profile it is what the colour space in its header says: 1 for grey, 4 for CMYK, and 3 for
+  ## RGB, XYZ, Lab, Luv, YCbCr, Yxy, HSV, HLS and CMY. The channels past that number are
+  ## unspecified, without an association. With another colour space, or none, the number has
+  ## no bound.
+  ##
+  ## With an opct box of a JPX file the last channel is opacity for the whole picture, and the
+  ## others are colours as without a cdef box, which does not count then. A chroma key makes
+  ## no channel, and `unwrap` refuses it.
   ##
   ## Component depths and signs are the codestream's, so the bpcc box is never looked at. A
   ## channel that the cdef box leaves out stays unspecified, whatever colours are left over,
@@ -426,19 +468,26 @@ proc readChannels*(
   ## Costs one unit of work a palette column, a channel and a definition, and the memory of
   ## the two lists. Both are charged once a box is known to hold what it claims; a cdef box
   ## is charged its rows and one more for each channel. To compare its rows takes another
-  ## unit and 12 bytes a row, and that memory is given back.
+  ## unit and 12 bytes a row, and that memory is given back. A JPX file's rows are not
+  ## compared.
   ##
   ## - `j2UnsupportedFeature`: `channels` is complete, but decoding it takes `feature`, one of
   ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several
   ##   apply, `feature` is the first of: a palette, a mapping, another order of the colours,
   ##   opacity, premultiplied opacity.
-  ## - `j2BadBox`: a pclr, cmap or cdef box is too short for what it claims, holds a value that
-  ##   is not legal, names a component, column or channel that is not there, or gives one
-  ##   colour, or its opacity, to two channels, or both sorts of opacity to one colour. Also a
-  ##   palette without a cmap box to say who uses it.
+  ## - `j2BadBox`: a pclr, cmap, cdef or opct box is too short for what it claims, holds a
+  ##   value that is not legal, or names a component, column or channel that is not there.
+  ##   Also a palette without a cmap box to say who uses it. Except in a JPX file (form
+  ##   `j2wJpx`, not one that is read as JP2), also a cdef box that gives one colour, or its
+  ##   opacity, to two channels, or both sorts of opacity to one colour (T.800 I.5.3.6). A
+  ##   JPX file may do so (T.801 M.11.7.5): it is complete in `channels`, and refused, where
+  ##   that is not built, by the name of the feature.
+  ## - `j2CutData`: what else is `j2BadBox`, in a JPX file (form `j2wJpx`) that ends too
+  ##   early (`wrapper.cut`): the lost bytes may have held the box that is missing, or one in
+  ##   place of the box that is wrong.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
-  ## On the last two `channels` keeps what was read before. `feature` changes only when a
+  ## On the last three `channels` keeps what was read before. `feature` changes only when a
   ## feature is refused.
   channels = Channels()
   result = j2Ok
@@ -456,9 +505,23 @@ proc readChannels*(
       result = listComponents(canvas.components, budget, channels.sources)
   if result == j2Ok:
     let count = channels.sources.len
-    if wrapper.channelDefinitions.recorded:
+    if wrapper.opacity.recorded:
+      result = listWithOpacity(
+        data,
+        wrapper.opacity,
+        count,
+        colourCount(data, wrapper.colour),
+        budget,
+        channels.definitions,
+      )
+    elif wrapper.channelDefinitions.recorded:
       result = readDefinitions(
-        data, wrapper.channelDefinitions, count, budget, channels.definitions
+        data,
+        wrapper.channelDefinitions,
+        count,
+        wrapper.form != j2wJpx,
+        budget,
+        channels.definitions,
       )
     else:
       result = listDefinitions(
@@ -470,3 +533,5 @@ proc readChannels*(
       )
   if result == j2Ok:
     result = checkBuilt(channels, canvas.components.len, feature)
+  elif result == j2BadBox and wrapper.cut and wrapper.form == j2wJpx:
+    result = j2CutData

@@ -1,9 +1,10 @@
 ## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail here: the
 ## comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of
 ## the wrapper, the place and length of ftyp, its charge, its version kept out of the brands, a cut
-## list, a file that names JPX alone and the form it gets, the place and length of ihdr, the lengths of a
-## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
-## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
+## list, a file that names JPX alone and the form it gets, the place and length of ihdr, the
+## lengths of a colour box, which colour box counts, one record a box type, a cut child left out,
+## the ends of a whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and
+## the cut flag.
 ## A jp2h that runs to the end of the file and lacks ihdr, and an ihdr and a colr that do so.
 ## Of the walk over the colours: the methods given, the sign of the precedence, a short box passed
 ## over or cut, the header it starts from, the end after a fault and none after a limit.

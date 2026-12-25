@@ -5,8 +5,9 @@
 ## opacity of either sort, a row said twice, what those rules leave out, each of the two
 ## opacity refusals and their place after the others, channels and colours past the last
 ## number, the number of colours of each colour space and the least length of a profile, a
-## bare codestream, each charge, the release of the memory that only the check of cdef needs,
-## each refused feature, and the reset of the list.
+## bare codestream, the opacity of an opct box, its two types, its place before cdef and its
+## length, each charge, the release of the memory that only the check of cdef needs,
+## each refused feature, the rule of one channel a colour in a JPX file, and the reset of the list.
 
 import std/[assertions, os, sequtils, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, types]
@@ -26,6 +27,8 @@ type
     pclr = "-"
     cmap = "-"
     cdef = "-"
+    opct = "-"
+    colour: Colour ## Of the colr box, not a content.
 
   Outcome = object
     status: J2kStatus
@@ -68,12 +71,13 @@ func enumerated(number: uint32): Colour =
 func placed(boxes: Boxes, form: J2kWrapper, wrapper: var Wrapper): string =
   ## The bytes of a file that holds the boxes, and what unwrap records of them.
   result = "before"
-  wrapper = Wrapper(form: form)
+  wrapper = Wrapper(form: form, colour: boxes.colour)
   for (content, span) in [
     (boxes.bpcc, addr wrapper.bitDepths),
     (boxes.pclr, addr wrapper.palette),
     (boxes.cmap, addr wrapper.componentMap),
     (boxes.cdef, addr wrapper.channelDefinitions),
+    (boxes.opct, addr wrapper.opacity),
   ]:
     if content != "-":
       span[] = Span(offset: result.len, len: content.len)
@@ -195,9 +199,41 @@ block coloursOfTheSpace:
     doAssert coloured(byProfile, profile("GRAY", len), 4) == colours(4, 4),
       "cut to " & $len
   doAssert coloured(byProfile, profile("Luv"), 4) == colours(4, 4), "no such space"
-  for number in [0'u32, 12, 19]:
-    doAssert coloured(enumerated(number), "", 4) == colours(4, 4), $number
+  for number in [2'u32, 5, 6, 7, 8, 10, 27, high(uint32)]:
+    doAssert coloured(enumerated(number), "", 5) == colours(5, 5),
+      $number & " is reserved"
   doAssert coloured(Colour(), "", 4) == colours(4, 4)
+
+block enumeratedSpaces:
+  # Every number of T.800 Table I.10 and T.801 Table M.25. Fewer channels than colours are all
+  # told as colours.
+  const Counts = [
+    (0'u32, 1),
+    (1'u32, 3),
+    (3'u32, 3),
+    (4'u32, 3),
+    (9'u32, 3),
+    (11'u32, 3),
+    (12'u32, 4),
+    (13'u32, 4),
+    (14'u32, 3),
+    (15'u32, 1),
+    (16'u32, 3),
+    (17'u32, 1),
+    (18'u32, 3),
+    (19'u32, 3),
+    (20'u32, 3),
+    (21'u32, 3),
+    (22'u32, 3),
+    (23'u32, 3),
+    (24'u32, 3),
+    (25'u32, 3),
+    (26'u32, 1),
+  ]
+  for (number, count) in Counts:
+    for channels in 1 .. 5:
+      doAssert coloured(enumerated(number), "", channels) ==
+        colours(min(count, channels), channels), $number & " with " & $channels
 
 block bareCodestream:
   let got = sound(Boxes(), canvas(8, 8, -16), j2wCodestream)
@@ -280,6 +316,38 @@ block opacityNamedLast:
   discard refused(Boxes(cdef: swapped), canvas(8, 8), j2fChannelDefinition)
   let got = refused(Boxes(cdef: both), canvas(8, 8, 8), j2fOpacity)
   doAssert got.definitions.len == 3, "the list stays whole"
+
+block opacityBox:
+  # The last channel of a layer is its opacity, and the others are colours (T.801 M.11.7.6).
+  func last(channel: int, kind: J2kChannelKind): J2kChannel =
+    row(channel, kind, 0)
+  let depths = canvas(8, 8, 8)
+  for (content, feature, kind) in [
+    ("\0", j2fOpacity, j2chOpacity),
+    ("\1", j2fPremultipliedOpacity, j2chPremultipliedOpacity),
+    ("\0more", j2fOpacity, j2chOpacity),
+  ]:
+    doAssert refused(Boxes(opct: content), depths, feature).definitions ==
+      @[colour(0, 1), colour(1, 2), last(2, kind)]
+    doAssert refused(Boxes(opct: content), canvas(8), feature).definitions ==
+      @[last(0, kind)]
+    # A cdef box does not count beside it.
+    let both = Boxes(opct: content, cdef: cdef([(0, 0, 3), (1, 0, 2), (2, 0, 1)]))
+    doAssert refused(both, depths, feature).definitions.len == 3
+  # The channels are those of the mapping.
+  let mapped = Boxes(opct: "\0", cmap: cmap([(0, 0, 0), (1, 0, 0)]))
+  doAssert refused(mapped, depths, j2fComponentMapping).definitions ==
+    @[colour(0, 1), last(1, j2chOpacity)]
+  # Past the colours of the space a channel before the opacity is unspecified.
+  doAssert refused(Boxes(opct: "\0", colour: enumerated(17)), depths, j2fOpacity).definitions ==
+    @[colour(0, 1), unspecified(1), last(2, j2chOpacity)]
+  # A chroma key makes no channel.
+  doAssert sound(Boxes(opct: "\2\1\0"), depths).definitions ==
+    @[colour(0, 1), colour(1, 2), colour(2, 3)]
+  bad(Boxes(opct: ""), depths, "no type")
+  for work in 0 ..< 6:
+    doAssert read(Boxes(opct: "\0"), depths, work = work).status == j2LimitReached
+  doAssert read(Boxes(opct: "\0"), depths, work = 6).status == j2UnsupportedFeature
 
 block changedOrder:
   let rgb = canvas(8, 9, 10)
@@ -417,6 +485,11 @@ block badDefinitions:
     (@[(0, 1, 2), (0, 2, 2)], "one channel with both sorts of opacity"),
   ]:
     bad(Boxes(cdef: cdef(rows)), two, message)
+  # A JPX file may give a colour to several channels (T.801 M.11.7.5).
+  let shared = Boxes(cdef: cdef([(0, 0, 1), (1, 0, 1)]))
+  let jpx = read(shared, two, j2wJpx)
+  doAssert jpx.status == j2UnsupportedFeature and jpx.feature == j2fChannelDefinition
+  doAssert jpx.channels.definitions == @[colour(0, 1), colour(1, 1)]
   # A row said twice names one channel for its pair, and both stay in the list.
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 1)])), canvas(8)).definitions ==
     @[colour(0, 1), colour(0, 1)]
@@ -552,6 +625,7 @@ block foreignSpans:
     for wrapper in [
       Wrapper(form: j2wJp2, componentMap: span),
       Wrapper(form: j2wJp2, channelDefinitions: span),
+      Wrapper(form: j2wJpx, opacity: span),
       Wrapper(form: j2wJp2, palette: span, componentMap: span),
     ]:
       var
