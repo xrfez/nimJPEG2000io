@@ -3,7 +3,9 @@
 ## band asked for or the 5/3 bound fails the block of that name. Leaving out a mirrored end, the
 ## path for a side of one sample, or a row that a step still owes fails roundTrips. Delivering
 ## the margin of a window fails everyWindow. Leaving a band out of the bound, or counting LL
-## as a detail band, fails overflow.
+## as a detail band, fails overflow. Not clearing the coefficients, or any one part of them, fails
+## bandsLeftOut or wildStorage. Clearing only storage used again fails wildStorage. Not clearing
+## the window of a refused level fails overflow.
 
 import std/[assertions, math]
 import nimJPEG2000io/[budget, grid, lift53, lift97, synthesis, types]
@@ -132,10 +134,20 @@ func coefficient[T](p: Pyramid[T], resolution, band: int, u, v: int64): T =
     let plane = p.planes[p.planes.len - resolution]
     plane.at(2 * u + int64(band != 1), 2 * v + int64(band != 0))
 
-proc fill[T](scratch: var WaveScratch[T], p: Pyramid[T], resolution: int) =
+proc fill[T](
+    scratch: var WaveScratch[T],
+    p: Pyramid[T],
+    resolution: int,
+    leftOut = (resolution: -1, band: -1),
+) =
+  ## Writes the coefficients of every band but `leftOut`.
   for r in 0 .. resolution:
     for band in 0 .. (if r == 0: 0 else: 2):
-      let place = scratch.place(r, band)
+      let place =
+        if (r, band) == leftOut:
+          Place()
+        else:
+          scratch.place(r, band)
       for v in place.window.y0 ..< place.window.y1:
         for u in place.window.x0 ..< place.window.x1:
           let row = int(v - place.window.y0)
@@ -371,6 +383,70 @@ block bandsLeftOut:
   for sample in scratch.taken.data:
     doAssert sample == 0, "coefficients from the component before"
 
+func wild[T](): T =
+  ## Spreads to every sample computed from it, or is refused as an overflow.
+  when T is float64:
+    NaN
+  else:
+    high(int64)
+
+proc without[T](p: Pyramid[T], resolution, band: int): Pyramid[T] =
+  ## The same with one band zero.
+  result = p
+  if resolution == 0:
+    result.lowest = initPlane[T](p.lowest.rect)
+  else:
+    let n = p.planes.len - resolution
+    let r = p.planes[n].rect
+    for y in r.y0 ..< r.y1:
+      for x in r.x0 ..< r.x1:
+        if x mod 2 == int64(band != 1) and y mod 2 == int64(band != 0):
+          result.planes[n].set(x, y, T(0))
+
+proc fromWild[T](
+    held: int, p: Pyramid[T], resolution: int, window: Rect, leftOut: (int, int)
+): Plane[T] =
+  ## Rebuilds in a scratch that holds `held` wild samples. Never writes the band `leftOut`.
+  var scratch = WaveScratch[T](samples: newSeq[T](held))
+  for sample in scratch.samples.mitems:
+    sample = wild[T]()
+  var budget = plenty()
+  doAssert scratch.layOut(p.tc, p.planes.len, resolution, window, budget) == j2Ok
+  scratch.fill(p, resolution, leftOut)
+  doAssert scratch.reconstruct() == j2Ok, "a wild value read"
+  scratch.taken
+
+proc checkWildStorage[T]() =
+  var scratch: WaveScratch[T]
+  let p = samplePlane[T](rect(1, 2, 14, 13)).analyse(3)
+  for resolution in 0 .. 3:
+    for r in 0 .. resolution:
+      for band in 0 .. (if r == 0: 0 else: 2):
+        # Here every coefficient is written, the zeros too.
+        let all = scratch.rebuild(p.without(r, band), resolution, Everything)
+        let b = all.rect
+        for window in [
+          Everything,
+          rect(b.x0, b.y0, b.x0 + 1, b.y0 + 1),
+          rect(b.x1 - 1, b.y1 - 1, b.x1, b.y1),
+          rect((b.x0 + b.x1) div 2, b.y0, b.x1, (b.y0 + b.y1 + 1) div 2),
+        ]:
+          var budget = plenty()
+          var fresh: WaveScratch[T]
+          doAssert fresh.layOut(p.tc, 3, resolution, window, budget) == j2Ok
+          let count = fresh.samples.len
+          # Enough is used again. Too little is freed, and the new storage can be the same.
+          for held in [count + 5, count, count - 1, count - 2]:
+            let part = fromWild(max(held, 0), p, resolution, window, (r, band))
+            let message =
+              $held & " held for " & $count & ", without band " & $band & " of " & $r
+            doAssert part.rect.width > 0 and part.rect.height > 0, message
+            checkSame(part, all, message)
+
+block wildStorage:
+  checkWildStorage[int64]()
+  checkWildStorage[float64]()
+
 block emptyBandsAndWindows:
   var scratch: WaveScratch[int64]
   var budget = plenty()
@@ -508,3 +584,12 @@ block overflow:
     for r in 1 .. 2:
       scratch.samples[scratch.place(r, 0).offset] = value
     doAssert scratch.reconstruct() == expected, "two levels of " & $value
+
+  # A level that is refused before the last one leaves no old samples in the window.
+  for sample in scratch.samples.mitems:
+    sample = 77
+  doAssert scratch.layOut(rect(0, 0, 8, 8), 2, 2, Everything, budget) == j2Ok
+  scratch.samples[scratch.place(1, 0).offset] = high(int64)
+  doAssert scratch.reconstruct() == j2DamagedData
+  for sample in scratch.taken.data:
+    doAssert sample == 0, "samples from the component before"

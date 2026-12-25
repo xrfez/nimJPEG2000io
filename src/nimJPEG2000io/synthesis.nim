@@ -116,11 +116,10 @@ proc clear[T: Sample](samples: var openArray[T]) =
 proc reserve[T: Sample](
     scratch: var WaveScratch[T], count: int64, budget: var Budget
 ): J2kStatus =
-  ## Provides `count` zeros: a block that the codestream leaves out has zero coefficients.
+  ## Provides storage for `count` samples, whose values are arbitrary.
   let held = int64(scratch.samples.len) * sizeof(T)
   if count <= int64(scratch.samples.len) and budget.charge(costMemory, held) == j2Ok:
     scratch.charged = held
-    clear(scratch.samples.toOpenArray(0, int(count) - 1))
     result = j2Ok
   else:
     # Drop the old storage first, so that the two are never live together.
@@ -133,7 +132,7 @@ proc reserve[T: Sample](
       result = budget.charge(costMemory, bytes)
     if result == j2Ok:
       scratch.charged = bytes
-      scratch.samples = newSeq[T](int(count))
+      scratch.samples = newSeqUninit[T](int(count))
 
 func placeIn(level: Level, window: Rect, column, row: int): Place =
   Place(
@@ -169,6 +168,23 @@ proc setLevels[T: Sample](
       scratch.rebuilt
     else:
       scratch.levels[1].placeIn(windows[0].bands[0].rect, 0, 0)
+
+proc clearCoefficients[T: Sample](scratch: var WaveScratch[T]) =
+  ## Zeroes the bands: a block that the codestream leaves out has zero coefficients. The other
+  ## samples are overwritten before they are read: the LL quarter of a level above the first by
+  ## the level below it, and the rebuilt window by the last level.
+  if scratch.resolution == 0:
+    # The window is the LL band itself.
+    clear(scratch.samples.toOpenArray(0, scratch.used - 1))
+  for n in 1 .. scratch.resolution:
+    let level = scratch.levels[n]
+    let firstDetail = if n == 1: 0 else: level.lowWidth
+    for row in 0 ..< level.lowHeight:
+      let start = level.offset + row * level.stride
+      clear(scratch.samples.toOpenArray(start + firstDetail, start + level.width - 1))
+    let highRows = level.offset + level.lowHeight * level.stride
+    let stop = level.offset + level.height * level.stride
+    clear(scratch.samples.toOpenArray(highRows, stop - 1))
 
 proc layOut*[T: Sample](
     scratch: var WaveScratch[T],
@@ -206,6 +222,7 @@ proc layOut*[T: Sample](
     result = scratch.reserve(count, budget)
   if result == j2Ok:
     scratch.setLevels(windows, resolution, clipped)
+    scratch.clearCoefficients()
 
 func largest[T: SomeSignedInt](samples: openArray[T]): T =
   ## The largest magnitude. The one of low(T), which has none, counts as high(T).
@@ -418,4 +435,7 @@ proc reconstruct*[T: Sample](scratch: var WaveScratch[T]): J2kStatus {.raises: [
       when T is SomeSignedInt:
         # Only now is every detail known. A level that wrapped is refused with the others.
         if not bound.raiseBound(detail):
+          if n < scratch.resolution:
+            # Nothing has been written to the window yet, which holds arbitrary values.
+            clear(scratch.samples.toOpenArray(scratch.rebuilt.offset, scratch.used - 1))
           return j2DamagedData
