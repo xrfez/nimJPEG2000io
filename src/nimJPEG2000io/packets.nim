@@ -141,6 +141,13 @@ func levelsOf(components: openArray[TileComponent]): int =
   for tc in components:
     result = max(result, int(tc.style.coding.levels))
 
+func highestWanted(components: openArray[TileComponent]): int =
+  ## The highest resolution that any component wants. In LRCP with one layer, no packet that
+  ## a request needs comes after those of this resolution.
+  result = 0
+  for tc in components:
+    result = max(result, tc.resolution)
+
 func precinctCount(
     tc: TileComponent, r: int, count: var int64, feature: var J2kFeature
 ): J2kStatus =
@@ -181,7 +188,8 @@ func packetMemory*(
     components: openArray[TileComponent], bytes: var int64, feature: var J2kFeature
 ): J2kStatus {.raises: [].} =
   ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
-  ## and block states of the largest precinct and the table of the packet order.
+  ## and block states of the largest precinct that is read, one of a resolution up to the
+  ## highest that a component wants, and the table of the packet order.
   ## `components` are all of the tile, in codestream order. The list of blocks and their spans
   ## grow with the packets and are not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
@@ -189,6 +197,7 @@ func packetMemory*(
   ## without components or for a style that is not from `resolve`. `bytes` is then unchanged.
   ## A packet order that is not built is refused by `readPackets` alone.
   var largest = 0'i64
+  let highest = highestWanted(components)
   result = if components.len == 0: j2InvalidRequest else: j2Ok
   for tc in components:
     if result == j2Ok:
@@ -201,7 +210,8 @@ func packetMemory*(
         result = tc.precinctCount(r, count, feature)
       if result == j2Ok and count > 0:
         result = tc.measure(r, 0, shape, feature)
-        largest = max(largest, shape.bytes)
+        if r <= highest:
+          largest = max(largest, shape.bytes)
   if result == j2Ok:
     bytes = largest + tableBytes(components)
 
@@ -493,7 +503,8 @@ proc startWalk(
     walk: var Progression,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Starts the walk over the tile's packets. The memory of its table is charged by the caller.
+  ## Starts the walk over the packets of the resolutions up to the highest that is wanted.
+  ## The memory of its table is charged by the caller.
   let levels = levelsOf(components)
   var table = newSeqOfCap[int64]((levels + 1) * components.len)
   result = j2Ok
@@ -507,6 +518,14 @@ proc startWalk(
     let packets = components[0].style.packets
     result = initProgression(
       packets.progression, move(table), levels, packets.layers, budget, walk, feature
+    )
+  if result == j2Ok:
+    walk.startWithin(
+      PacketBounds(
+        layers: Extent(past: int64(components[0].style.packets.layers)),
+        resolutions: Extent(past: highestWanted(components) + 1),
+        components: Extent(past: components.len),
+      )
     )
 
 proc walkPackets(
@@ -552,8 +571,12 @@ proc readPackets*(
 ): J2kStatus {.raises: [].} =
   ## Reads the packets of a tile from `span`, which starts after the SOD marker, and fills
   ## `blocks` anew. `components` are all of the tile, in codestream order.
-  ## `past` is the offset after the last packet that is there as a whole. The bytes from there
-  ## to the end of the span are not looked at after a success.
+  ## Only the packets of the resolutions up to the highest that a component wants are read, so
+  ## a reduced size costs what the smaller picture does.
+  ## `past` is the offset after the last packet that was read as a whole. It is not the end of
+  ## the tile when packets were left unread: the length of the tile-part gives that. The bytes
+  ## from `past` on are not looked at after a success, so data that ends there or later is
+  ## `j2Ok`, whether or not the file was cut.
   ##
   ## Charges the memory of `packetMemory`, and that of the blocks and spans as they come. The
   ## storage of `scratch` and `blocks` stays charged until its `release`: give every call the
@@ -561,7 +584,7 @@ proc readPackets*(
   ## once a precinct for each tree node.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
-  ## - `j2CutData` when the span ends before the last packet does. A block whose bytes are cut
+  ## - `j2CutData` when the span ends before the last packet to be read does. A block whose bytes are cut
   ##   is kept with the bytes that are there, and so are the blocks before it in the packet;
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has, a length of more than 48 bits before those

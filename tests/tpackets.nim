@@ -1,13 +1,13 @@
 ## Checks the packets of a tile: T.800 B.9, B.10 and the worked example J.10.3.
 ## Without packets.nim the import fails. Each of these was taken out of packets.nim alone, and a
 ## test here failed: every refusal of `checkStyle`, of a quantiser of Part 2 and of a second
-## precinct; the checks for no components, too few steps, too many planes and a span outside the data; the lower
-## end of Mb, the count of a component's levels, the care for bands without blocks; the bounds
-## on Lblock, on empty bit-planes and on passes; the comparison of shapes, the release before
-## storage is built, the clearing of either tree and of the states; every charge of memory, its
-## release and the work of a precinct; the cut of a body, the rest of a cut block, the end of a
-## block with no bytes left, the choice of wanted blocks, the body of an empty packet; and the
-## emptying of the list and of the spans. `packetMemory` was also left out of `readPackets`.
+## precinct; the checks for no components, too few steps, too many planes and a span outside
+## the data; the lower end of Mb, the count of a component's levels, the care for bands without
+## blocks; the bounds on Lblock, on empty bit-planes and on passes; the comparison of shapes;
+## the cut of a body, the rest of a cut block, the end of a block with no bytes left, the choice
+## of wanted blocks, the body of an empty packet; the emptying of the list and of the spans; and
+## the highest wanted resolution taken from one component alone. `packetMemory` was also left
+## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
 
 import std/[assertions, strutils]
 import
@@ -517,165 +517,6 @@ proc testInvalidRequests() =
   let got = beyond.read()
   doAssert got.status == j2CutData and got.past == -1, "A span past the data"
 
-proc countedMemory(stream: Tile): int64 =
-  var feature: J2kFeature
-  doAssert packetMemory(stream.components, result, feature) == j2Ok
-
-proc freeMemory(budget: Budget): int64 =
-  ## The largest charge the budget still takes.
-  for shift in countdown(40, 0):
-    var probe = budget
-    if probe.charge(costMemory, result + (1'i64 shl shift)) == j2Ok:
-      result += 1'i64 shl shift
-
-proc unused(budget: var Budget, memory: int64): bool =
-  ## Whether all of the budget's memory is free.
-  result = budget.charge(costMemory, memory) == j2Ok
-  if result:
-    doAssert budget.releaseMemory(memory) == j2Ok
-
-const NothingIncluded = "1 0"
-  ## A header that builds the trees of one band and includes no block.
-
-proc testMemory() =
-  # Precincts of several shapes, each with a header that needs its trees.
-  let
-    data = packed("1 0") & packed("1 0 0 0") & packed("1 0 0 0") & packed("1 0 0 0")
-    stream = tile(data, width = 400, height = 100, levels = 3, blockSize = 4)
-    exact = stream.countedMemory
-  var budget = budgetOf(memory = exact)
-  doAssert stream.read(budget).status == j2Ok, "The count is enough"
-  budget = budgetOf(memory = exact - 1)
-  doAssert stream.read(budget).status == j2LimitReached, "The count is not too much"
-
-  # A second tile takes no more, and the release gives everything back.
-  budget = budgetOf()
-  var
-    scratch: PacketScratch
-    blocks: TileBlocks
-    past: int64
-    feature: J2kFeature
-  let example = opened(Example)
-  var left: int64
-  for turn in 0 .. 40:
-    doAssert readPackets(
-      example.data, example.span, example.components, budget, scratch, blocks, past,
-      feature,
-    ) == j2Ok
-    doAssert blocks.list.len == 2, "Every tile starts with an empty list"
-    if turn == 0:
-      left = budget.freeMemory
-    doAssert budget.freeMemory == left,
-      "Tile " & $turn & " takes no more than the first"
-  doAssert not budget.unused(Ample)
-  var other = budgetOf()
-  doAssert scratch.release(other) == j2InvalidRequest and
-    blocks.release(other) == j2InvalidRequest, "Another budget lacks the charge"
-  doAssert scratch.release(budget) == j2Ok
-  doAssert blocks.release(budget) == j2Ok
-  doAssert budget.unused(Ample), "All charges are given back"
-
-proc testRefusedMemory() =
-  # Whatever step the memory ends at, the scratch can be used and released afterwards.
-  let
-    data = packed(TableB5) & body(8) & packed(TableB5) & body(8)
-    stream = tile(data, width = 192, height = 128, components = 2)
-  var
-    refusals = 0
-    status = j2LimitReached
-  while status != j2Ok:
-    let memory = int64(refusals) * 16
-    var
-      budget = budgetOf(memory = memory)
-      scratch: PacketScratch
-      blocks: TileBlocks
-      past: int64
-      feature: J2kFeature
-    status = readPackets(
-      stream.data, stream.span, stream.components, budget, scratch, blocks, past,
-      feature,
-    )
-    doAssert status in {j2Ok, j2LimitReached}
-    inc refusals
-    doAssert scratch.release(budget) == j2Ok and blocks.release(budget) == j2Ok
-    doAssert budget.unused(memory)
-  doAssert int64(refusals) * 16 > stream.countedMemory
-
-proc testManyBlocks() =
-  # 100 blocks of a byte each: the list grows past its first capacity and keeps its order.
-  var
-    header = "1"
-    blocks = 0
-  for y in 0 ..< 10:
-    for x in 0 ..< 10:
-      # Both trees say 1 at each node that is met for the first time.
-      var levels = 1
-      for shift in 1 .. 4:
-        if x mod (1 shl shift) == 0 and y mod (1 shl shift) == 0:
-          inc levels
-      header.add repeat('1', 2 * levels) & "0 0 001"
-      inc blocks
-  let
-    bits = packed(header)
-    stream = tile(bits & body(blocks), width = 40, height = 40, blockSize = 2)
-  var
-    budget = budgetOf()
-    scratch: PacketScratch
-    kept: TileBlocks
-    past: int64
-    feature: J2kFeature
-  doAssert readPackets(
-    stream.data, stream.span, stream.components, budget, scratch, kept, past, feature
-  ) == j2Ok
-  let pieces = kept.pieces
-  doAssert pieces.len == 100
-  for i, piece in pieces:
-    let (x, y) = (4 * (i mod 10), 4 * (i div 10))
-    doAssert piece.bounds == rect(x, y, x + 4, y + 4)
-    doAssert piece.spans == @[span(bits.len + i, 1)]
-  doAssert scratch.release(budget) == j2Ok and kept.release(budget) == j2Ok
-  doAssert budget.unused(Ample), "The storage it grew out of is given back"
-
-proc leastWork(stream: Tile): int64 =
-  while true:
-    var budget = budgetOf(work = result)
-    let status = stream.read(budget).status
-    if status == j2Ok:
-      break
-    doAssert status == j2LimitReached
-    inc result
-
-proc testWork() =
-  # 16 blocks have two trees of 21 nodes. Clearing them costs what building them does.
-  let
-    empty = tile(@[0x00'u8, 0x00], 16, 16, blockSize = 2, components = 2)
-    once =
-      tile(packed(NothingIncluded) & @[0x00'u8], 16, 16, blockSize = 2, components = 2)
-    twice = tile(
-      packed(NothingIncluded) & packed(NothingIncluded),
-      16,
-      16,
-      blockSize = 2,
-      components = 2,
-    )
-    steps = 16 * 3 # The path of each block in the inclusion tree.
-    first = once.leastWork - empty.leastWork
-  doAssert first >= steps + 16 + 2 * 21,
-    "A precinct is charged when it is built: " & $first
-  doAssert twice.leastWork - once.leastWork == first, "and when it is used again"
-
-proc testClaims() =
-  # Two bytes that claim 2^26 blocks end at the caller's limits, not in an allocation.
-  let stream = tile(@[0x80'u8, 0x00], 32768, 32768, blockSize = 2)
-  var budget = budgetOf(memory = DefaultMaxBytes, work = DefaultMaxWork)
-  doAssert stream.read(budget).status == j2LimitReached
-  budget = budgetOf(work = 1 shl 20)
-  doAssert stream.read(budget).status == j2LimitReached
-  # An empty packet needs no trees, however large its precinct.
-  let nothing = tile(@[0x00'u8], 32768, 32768, blockSize = 2)
-  budget = budgetOf(memory = 1024, work = 100)
-  doAssert nothing.read(budget).status == j2Ok
-
 proc testPictures() =
   # Each tile ends with its last packet, so one wrong length anywhere misses the end.
   var
@@ -723,7 +564,10 @@ proc testPartsOfPictures() =
         if max(b.x0, window.x0) < min(b.x1, window.x1) and
             max(b.y0, window.y0) < min(b.y1, window.y1):
           want.add piece
-      doAssert got.status == j2Ok and got.past == stream.span.offset + stream.span.len
+      doAssert got.status == j2Ok
+      # The packets of the resolutions that a reduced size leaves out are not read.
+      let tileEnd = stream.span.offset + stream.span.len
+      doAssert (got.past < tileEnd) == (options.reduce > 0), file
       doAssert options.reduce == 0 or want.len < all.len, "Fewer levels, fewer blocks"
       doAssert got.blocks.pieces == want, file
 
@@ -760,11 +604,6 @@ testCutInTheBody()
 testDamageKeepsWhatCame()
 testRefusals()
 testInvalidRequests()
-testMemory()
-testRefusedMemory()
-testManyBlocks()
-testWork()
-testClaims()
 testPictures()
 testPartsOfPictures()
 testPrefixesOfAPicture()
