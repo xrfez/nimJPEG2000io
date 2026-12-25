@@ -3,7 +3,7 @@
 How the code is laid out and why. Keep it true: change it in the same commit as the code.
 
 ## Modules
-- `src/nimJPEG2000io.nim`: the entry module.
+- `src/nimJPEG2000io.nim`: the entry module: the public calls, and the one routine that runs the stages below in order.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
 - `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C).
@@ -18,9 +18,6 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `jpx.nim` judges whether the header boxes that only JPX has give the first picture another look than the JP2 header box does.
 - `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity.
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
-- `lift53.nim` reconstructs one line in place with the reversible 5/3 wavelet.
-- `lift97.nim` reconstructs one line in place with the irreversible 9/7 wavelet.
-- `metadata.nim` reads the resolutions of a JP2 file and walks its XML and UUID boxes without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD, COC, QCD and QCC, keeps the settings of single components in two lists sorted once a header, and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
@@ -32,17 +29,36 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `packets.nim` reads the packet headers of a tile and keeps where the bytes of each needed code-block lie.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
-- `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs.
 - `passes.nim` decodes the coding passes of one code-block, from one segment or from one a pass, into signs, magnitudes and known planes (T.800 Annex D).
 - `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
   precincts and blocks it needs.
-- `passes.nim` decodes the coding passes of one code-block into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes, transformed, level shifted, rounded and clipped to the depth and sign of their channel, at their place in the caller's buffer.
 - `tile.nim` asks each stage of a tile for what it refuses, and adds up the memory they hold together.
+
+## The order of the stages
+`peekJ2k` runs these, each on the records the ones before it filled:
+1. `types.nim`: the limits in force. A negative one ends the call.
+2. `jp2.nim`: the wrapper, where the codestream lies, and the colour.
+3. `markers.nim` with `coding.nim`: the main header.
+4. `parts.nim`: the tile-parts, and the coding styles of single tiles.
+5. `channels.nim`: what each channel is and where it comes from.
+6. `layout.nim`: the region and reduction, checked against the headers.
+7. `pixels.nim`: how the channels lie in the caller's buffer.
+8. `tile.nim`: what the output, the packets, their order and the coding passes refuse, and whether the memory
+   a tile takes is within the limit. Each stage counts its own memory; only the sum is made here.
+
+A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
+the headers go. The status is the first failure, in the order of the list, with two exceptions. A channel
+that is not decoded yet is named after what the layout refuses. Cut data or a fault among the tile-parts,
+behind a sound main header, is told only when nothing else is in the way, because what stands before it can
+be decoded. Each module exports the set of the features it refuses.
+
+`outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that number of
+levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
