@@ -1,9 +1,9 @@
 ## Guard test: the pages people and coding agents read (README.md and docs/) are true. It fails when
 ## a link leads nowhere (a file or a heading), when a page cannot be reached from docs/index.md, when README.md grows past
 ## `ReadmeLines` or does not lead to docs/index.md, when docs/api.md is not what `nim apidoc` writes,
-## and when an example does not compile and run.
-## Seen to fail with: a link in docs/index.md to a page that is not there, and a wrong width in a doAssert of
-## an example.
+## when a status of `J2kStatus` has no row in docs/limits.md, and when an example does not compile and run.
+## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong width in a doAssert of
+## docs/guide/decode.md, and the row of `j2Stopped` taken out of docs/limits.md.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
 ## reader copies it. One program imports them all and runs in a folder that holds only `Photo`, a copy of
@@ -12,6 +12,7 @@
 
 import std/[os, osproc, sets, strutils, tables]
 from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
+import nimJPEG2000io
 import ../tools/apidoc
 
 const
@@ -136,6 +137,11 @@ proc main*() =
   doAssert readme.countLines - ord(readme.endsWith('\n')) <= ReadmeLines,
     "README.md has over " & $ReadmeLines & " lines: move detail to docs/"
   doAssert "docs/index.md" in readme, "README.md does not lead to docs/index.md"
+
+  let limits = readFile(root / "docs" / "limits.md")
+  for status in J2kStatus:
+    doAssert "\n| `" & $status & "` |" in limits,
+      "docs/limits.md has no row for " & $status
 
   when not defined(windows): # the compiler words some effects by platform
     doAssert readFile(root / "docs" / "api.md") == apiText(root),

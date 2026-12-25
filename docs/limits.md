@@ -1,0 +1,140 @@
+# Limits, errors and mistakes
+
+## What it cannot do
+
+| It does not | Do this instead |
+|---|---|
+| write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
+| decode every JPEG 2000 file: the [README](../README.md#what-is-refused) lists what is refused | Decode that file with another program, such as OpenJPEG's `opj_decompress`. If you make the files yourself, `opj_compress` without options writes one tile, one layer and the packet order this library reads. |
+| convert colours (sYCC, a colour profile) to sRGB | Read `info.colourSpaces` and convert the samples yourself. |
+| read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
+| give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
+| show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
+
+A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature. All names are those of
+[`J2kFeature`](api.md). `peekJ2k` tells it before you allocate anything.
+
+A damaged file is not always noticed. JPEG 2000 has no checksum, so a changed byte often gives wrong pixels
+with the status `j2Ok`. If you must know that the bytes are whole, check a hash of your own.
+
+## Statuses
+
+`written` says whether there is a picture: it is 0 and your buffer is as it was, or it is the whole output.
+The status says what happened.
+
+| Status | What happened | Is there a picture? | What to do |
+|---|---|---|---|
+| `j2Ok` | It worked. | Yes. A region so small that it holds no sample has `written` 0. | Use it. |
+| `j2NotJpeg2000` | The bytes are no JPEG 2000 file. | No. | Check which file or stream you read. |
+| `j2BadBox` | The wrapper of a JP2 or JPX file holds a value that cannot be. | No. | Get the file again. |
+| `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: when only a later part of the file is damaged. | Look at `written`. Get the file again. |
+| `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
+| `j2CutData` | The file ends too early. | Often, blurred or in one flat tone. | Look at `written`. Get the whole file. |
+| `j2DamagedData` | A code-block has a wrong check symbol. Only files made with segmentation symbols can tell. | Often. | Look at `written`. Show it as damaged, or reject it. |
+| `j2UnsupportedFeature` | The file uses something that is not decoded. `feature` names it. | No. | Use another decoder. |
+| `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |
+| `j2LimitReached` | The picture or the work passes a limit of your options. | No. | Ask for less (`reduce`, `region`), or raise the limit if you trust the file. |
+| `j2BufferTooSmall` | `dst` is shorter than the output. | No. | Make it `outputSize` bytes. |
+| `j2IoFailed` | No call returns it today. | No. | Nothing. |
+| `j2Stopped` | Your `stop` callback returned true. | No. | Nothing, you asked for it. |
+
+## Common mistakes
+
+**Options changed after the buffer was made.** The size depends on `reduce` and `region`. Make the options
+once and give the same value to both calls.
+
+```nim fragment
+# wrong
+var pixels = newSeq[byte](outputSize(peek.info))
+let picture = decodeJ2k(bytes, pixels, J2kOptions(reduce: 1)) # the width is not the peeked one
+
+# right
+let options = J2kOptions(reduce: 1)
+var pixels = newSeq[byte](outputSize(peek.info, options))
+let picture = decodeJ2k(bytes, pixels, options)
+# picture.info.output has the width and height of what is in `pixels`.
+```
+
+**Guessing the buffer size.** A sample can take two bytes, and a picture can have any number of channels.
+
+```nim fragment
+# wrong
+var pixels = newSeq[byte](width * height * 3)
+
+# right
+var pixels = newSeq[byte](outputSize(peek.info, options))
+```
+
+`outputSize` returns 0 when no pixels would come of it, for example when the picture passes `maxSamples`.
+Give it the same options as the decode, so that it knows your limits.
+
+**`reduce` above the levels of the picture.** The status is `j2InvalidRequest`.
+
+```nim fragment
+# wrong
+let options = J2kOptions(reduce: 8)
+
+# right
+let options = J2kOptions(reduce: min(8, peek.info.mainLevels.int))
+```
+
+A tile or a component can have fewer levels than `mainLevels`. A peek with your options tells.
+
+**0 as "no limit" or "nothing allowed".** A limit of 0 is the default limit, so a `J2kOptions()` has
+`DefaultMaxWidth`, `DefaultMaxHeight`, `DefaultMaxSamples`, `DefaultMaxBytes` and `DefaultMaxWork`
+([values](api.md)). A limit can be raised, not turned off. A negative one is `j2InvalidRequest`.
+
+**Not looking at `written` when `ok` is false.** A cut or damaged file often still gives a picture.
+
+```nim fragment
+# wrong: throws away what was decoded
+if not picture.ok: quit picture.describe
+
+# right
+if picture.written == 0: quit picture.describe
+if not picture.ok: echo "Only part of the picture: ", picture.describe
+```
+
+The same holds before the decode: a peek of a cut file is not `ok`, and the decode can still give a picture.
+
+**Taking colours for converted.** The samples are those of the file. Three channels can be sYCC, not RGB.
+
+```nim fragment
+# wrong
+saveAsRgb(pixels)
+
+# right
+if peek.info.colourSpaces.len > 0 and peek.info.colourSpaces[0].kind == j2cSrgb:
+  saveAsRgb(pixels)
+```
+
+A bare codestream names no colour space: what its channels mean, you have to know.
+
+## What a hostile file can cost
+
+A file of a few hundred bytes can claim billions of pixels. What it can cost you:
+
+- **The output buffer.** You allocate it, with the size from `outputSize`. `maxSamples` bounds it: a sample
+  takes one or two bytes.
+- **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
+  It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
+  takes is told at [`J2kOptions.maxBytes`](api.md).
+- **Time.** `maxWork` bounds the work, in units of the library's own, not in seconds. For a deadline use
+  `stop`. It is not asked while the headers and packets are read: see [`J2kOptions.stop`](api.md).
+
+To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
+times channels, after `reduce` and `region`. `maxWidth` and `maxHeight` bound the size the file claims, also
+when you ask for a small view of it.
+
+## Lossy pictures on different processors
+
+A picture coded with the 9/7 wavelet is computed with floating-point numbers. Its samples can differ in a
+last bit between processors or compiler settings. Do not compare them byte for byte across machines. The 5/3
+wavelet uses whole numbers only.
+
+## Keeping a `J2kDecoder`
+
+`decoder.decodeJ2k(bytes, pixels, options)` uses the memory of the last call again. It is worth it only for
+many pictures or regions of one size. In a program built with `-d:useMalloc` it saves about a tenth of the
+time at best, often less. With Nim's own allocator it saves little or nothing. Between two calls it holds
+memory that no limit counts: see [`J2kDecoder`](api.md).

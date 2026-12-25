@@ -61,7 +61,7 @@ Several tiles or tile-parts; the other packet orders and changes of the order; s
 interest; packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL; samples of
 more than 16 bits; High-throughput (Part 15); the extensions of Part 2.
 
-A refusal names the feature, from a peek already.
+A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 
 ## Documentation
 
