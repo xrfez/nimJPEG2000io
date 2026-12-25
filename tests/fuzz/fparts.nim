@@ -52,7 +52,9 @@ proc read(data: openArray[byte], span: Span): Outcome {.raises: [].} =
   doAssert budget.charge(costMemory, memory) == j2Ok, "memory stays charged"
 
 proc checkParts(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
-  ## Parts lie one behind the other, each from an SOT to an SOD and on to its data's end.
+  ## Parts lie one behind the other, each from an SOT to an SOD and on to its data's end. Only
+  ## the header of an unusable part may end elsewhere: then it is the whole part, and the walk
+  ## went on at an SOT or EOC.
   var offset = int64(Prefix)
   for i, part in r.index.parts:
     doAssert part.header.offset == offset and part.header.len >= 14
@@ -60,7 +62,10 @@ proc checkParts(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
     let stop = int(part.data.offset)
     doAssert offset + part.header.len == part.data.offset and part.data.len >= 0
     doAssert data[start] == 0xFF and data[start + 1] == 0x90
-    doAssert data[stop - 2] == 0xFF and data[stop - 1] == 0x93
+    if data[stop - 2] != 0xFF or data[stop - 1] != 0x93:
+      doAssert part.unusable and part.data.len == 0 and not part.cut
+      doAssert stop + 2 <= int(span.offset + span.len), "went on past the codestream"
+      doAssert data[stop] == 0xFF and data[stop + 1] in [0x90'u8, 0xD9]
     doAssert not part.cut or i == r.index.parts.high, "a part behind a cut one"
     offset = part.data.offset + part.data.len
   # Without a part the span may be one that is refused, or end before the first SOT.
@@ -74,9 +79,18 @@ proc checkTiles(r: Outcome) {.raises: [].} =
     doAssert r.index.find(tile.tile) == i
     doAssert tile.announced == 0 or tile.count <= tile.announced
     var number = 0
+    var unusable = false
     for part in r.index.partsOf(tile.tile):
       doAssert part.tile == tile.tile and int(part.number) == number
+      doAssert part.unusable or not unusable, "a sound part behind an unusable one"
+      unusable = part.unusable
       inc number
+    # A tile can also lose its styles, which only a limit on memory does.
+    if unusable or r.status in {j2Ok, j2CutData}:
+      doAssert r.index.decodable(tile.tile) != unusable, "the tile and its parts differ"
+    if unusable:
+      doAssert r.status in {j2UnsupportedFeature, j2BadHeader, j2LimitReached},
+        "an unusable part without a word"
     doAssert number == int(tile.count), "the chain and the count differ"
     chained += number
   doAssert chained == r.index.parts.len
@@ -113,6 +127,8 @@ proc exercise(data: openArray[byte]) {.raises: [].} =
     let part = read(data, cut)
     check(data, cut, part)
     doAssert part.index.parts.len <= full.index.parts.len, "parts out of a cut"
+    for tile in part.index.tiles:
+      doAssert full.index.find(tile.tile) >= 0, "a tile out of a cut"
     # A cut stream is never called damaged, unless it is.
     if full.status == j2Ok and cut.len > Prefix:
       doAssert part.status in {j2Ok, j2CutData}, "wrong status when cut"
