@@ -130,11 +130,12 @@ proc add*(
 ): J2kStatus {.raises: [].} =
   ## Adds the next coding passes of a block, at least one, and the bytes that carry them. An
   ## empty span adds the passes alone. Returns `j2BadPacket` for more passes than the block's
-  ## planes have, `j2InvalidRequest` for less than one pass or a negative offset or length, and
-  ## `j2LimitReached` when the list cannot grow: memory is charged before it does.
-  ## A block from before `clear` or `release` is not recognised: it reads and extends the spans
-  ## of other blocks, or reaches outside the list. Start it anew with `initBlock` first.
-  if passes < 1 or span.offset < 0 or span.len < 0:
+  ## planes have, `j2InvalidRequest` for less than one pass, a negative offset or length, or a
+  ## block that links past the end of the list, and `j2LimitReached` when the list cannot grow:
+  ## memory is charged before it does.
+  ## A block from before `clear` or `release` that still lies inside the list is not
+  ## recognised: it reads and extends the spans of other blocks. Start it anew with `initBlock`.
+  if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
     result = j2InvalidRequest
   elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
     result = j2BadPacket
@@ -163,8 +164,8 @@ iterator spans*(list: BlockSpans, spec: BlockSpec): Span {.raises: [].} =
 
 proc clear*(list: var BlockSpans) {.raises: [].} =
   ## Forgets all spans and keeps the storage and its charge. Start every block anew with
-  ## `initBlock` before it is used with the list again: nothing refuses an old one, and it
-  ## reads and extends the spans of other blocks.
+  ## `initBlock` before it is used with the list again: an old one that still lies inside the
+  ## list is not recognised, and it reads and extends the spans of other blocks.
   list.used = 0
 
 proc release*(list: var BlockSpans, budget: var Budget): J2kStatus {.raises: [].} =

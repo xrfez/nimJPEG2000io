@@ -2,7 +2,8 @@
 ## (T.800 B.10.5-B.10.7, D.4 and the worked example J.10).
 ## Seen to fail with each condition and each charge of segments.nim taken out alone, with old
 ## coefficients left in the arrays, with a layer without bytes given a span, and with a list
-## that charges only the difference when it grows or grows to just what is needed.
+## that charges only the difference when it grows or grows to just what is needed. Without the
+## check of a block's link against the list, `block_kept_across_release` writes outside it.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, segments, tables, types]
@@ -260,10 +261,26 @@ block cleared_list:
   doAssert list.add(old, 1, Span(len: 1), budget) == j2Ok
   list.clear()
   doAssert list.spansOf(old).len == 0
+  doAssert list.add(old, 1, Span(len: 1), budget) == j2InvalidRequest
+  doAssert old.passes == 1
   doAssert list.add(fresh, 1, Span(offset: 7, len: 2), budget) == j2Ok
   doAssert list.spansOf(fresh) == @[Span(offset: 7, len: 2)]
   doAssert list.release(budget) == j2Ok
   doAssert list.spansOf(fresh).len == 0
+  doAssert list.add(fresh, 1, Span(len: 1), budget) == j2InvalidRequest
+
+block block_kept_across_release:
+  # Its link lies far past the storage that the next `add` allocates.
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    blocks: array[200, BlockSpec]
+  for spec in blocks.mitems:
+    spec = makeBlock(4, 4, 5)
+    doAssert list.add(spec, 1, Span(len: 1), budget) == j2Ok
+  doAssert list.release(budget) == j2Ok
+  doAssert list.add(blocks[199], 1, Span(len: 1), budget) == j2InvalidRequest
+  doAssert blocks[199].passes == 1
 
 block coefficients_start_clean:
   var
