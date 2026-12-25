@@ -2,16 +2,22 @@
 ## a link leads nowhere (a file or a heading), when a page cannot be reached from docs/index.md, when README.md grows past
 ## `ReadmeLines` or does not lead to docs/index.md, when docs/api.md is not what `nim apidoc` writes,
 ## and when an example does not compile and run.
+## Seen to fail with: a link in docs/index.md to a page that is not there, and a wrong width in a doAssert of
+## an example.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
-## reader copies it. One program imports them all and runs in an empty folder. A block that is not a whole example has a second word after
+## reader copies it. One program imports them all and runs in a folder that holds only `Photo`, a copy of
+## `Fixture`. A block that is not a whole example has a second word after
 ## `nim`: "```nim fragment".
 
 import std/[os, osproc, sets, strutils, tables]
 from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
 import ../tools/apidoc
 
-const ReadmeLines = 150
+const
+  ReadmeLines = 150
+  Photo = "photo.jp2" ## The file the examples read.
+  Fixture = "tests/fixtures/rgb53.jp2"
 
 type Place = enum
   text ## an ordinary line
@@ -145,6 +151,7 @@ proc main*() =
   createDir(scratch / "run")
   defer:
     removeDir(scratch)
+  copyFile(root / Fixture, scratch / "run" / Photo)
   for i, page in pages:
     var program = ""
     for k, code in page.examples:

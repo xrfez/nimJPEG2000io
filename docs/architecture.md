@@ -41,9 +41,9 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   precincts and blocks it needs. It refuses a tile whose packet headers stand apart from its packets or whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
+  precincts and blocks it needs. It refuses a tile whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
+- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
-- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
-- `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette.
@@ -90,8 +90,12 @@ the status. The driver has no formula of its own: each belongs to a stage.
 levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.
 
 ## Layers and import rules
-(Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
-decided, a test should enforce it.)
+The library uses the standard library only, and no module reads a file or the clock: the caller hands in the
+bytes. `src/nimJPEG2000io.nim` is the entry module; everything else is in `src/nimJPEG2000io/`, one concern a
+file. No module there imports the entry module, and imports make no cycle. `types.nim` is at the bottom.
 
 ## Threads and data ownership
-(What runs where; what crosses threads.)
+The library starts no thread and has no global `var`. A call works on what it is given and on what it
+allocates itself, so calls in different threads do not share anything, as long as each has its own `dst` and
+its own `J2kDecoder`. A `J2kDecoder` serves one call at a time and can be moved, not copied. The input is
+read only and not kept after the call. `stop` is called on the thread that made the call.
