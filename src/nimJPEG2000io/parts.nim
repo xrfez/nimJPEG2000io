@@ -1,0 +1,415 @@
+## Walks the tile-parts of a codestream, from the first SOT to EOC, and tells where the header
+## and the data of each one lie. It goes from part to part by the lengths that SOT gives and never
+## looks for a marker inside data.
+
+import std/algorithm
+import ./[budget, coding, grid, markers, source, types]
+
+const
+  PartsUnsupportedFeatures* = {
+    j2fCoc, j2fQcc, j2fRgn, j2fPoc, j2fPpt, j2fPlt, j2fPart2AnnexA, j2fPart2AnnexB,
+    j2fPart2AnnexE, j2fPart2AnnexF, j2fPart2AnnexH, j2fPart2AnnexJ, j2fPart2AnnexK,
+  }
+    ## What the header of a tile-part can name and `readParts` refuses. Those of Part 2 are the
+    ## ones `part2Feature` gives. More than one tile or part is not refused here.
+
+  # T.800 Table A.5.
+  SotBytes = 10
+  LeastPartBytes = 14'u32
+  LastPartNumber = 254'u8
+
+type
+  Part* = object ## One tile-part, whose header was read to its end.
+    tile*: uint16 ## The tile's place in raster order (Isot).
+    number*: uint8 ## The part's place among those of its tile, from zero (TPsot).
+    cut*: bool ## The codestream ends before the length in SOT does.
+    next*: int32
+      ## Where `PartIndex.parts` holds the tile's next part. Zero after the tile's last one, as
+      ## the first part of all follows none.
+    header*: Span ## From the SOT marker to the end of the SOD marker.
+    data*: Span
+      ## The packets, right behind the header. When `cut`, those bytes that are there.
+
+  TileParts* = object ## The parts of one tile.
+    tile*: uint16
+    count*: uint8 ## How many were found, at least one.
+    announced*: uint8
+      ## How many there should be (TNsot), zero when no part says so. More than `count` when
+      ## the codestream lacks some at its end.
+    first*: int32
+      ## Where `PartIndex.parts` holds part 0. The others follow by `Part.next`.
+    last: int32
+    branches: array[2, int32]
+      # Tiles further down in the tree that `find` goes through, zero for none: the first tile
+      # is the root and hangs below no other.
+
+  PartIndex* = object ## The tile-parts found in a codestream.
+    parts*: seq[Part] ## In the order of the file.
+    tiles*: seq[TileParts]
+      ## Tiles with a part, in the order of their first ones. See `find`.
+    marker*: uint16
+      ## The marker at which the walk stopped, or the one that names the refused feature. Zero
+      ## when there was none to read. After a success EOC, or zero when it is missing.
+    feature*: J2kFeature
+      ## The refused feature when the status is `j2UnsupportedFeature`.
+    refused: bool
+    charged: int64 ## Bytes charged for the index and for `CodingSet.tiles`.
+
+  Sot = object ## The fields of T.800 Table A.5.
+    tile: uint16
+    length: uint32
+    number, count: uint8
+
+func find*(index: PartIndex, tile: uint16): int {.raises: [].} =
+  ## The place of `tile` in `index.tiles`, or -1 when no part of it was found. Takes at most 17
+  ## steps, however many tiles there are.
+  # Each level of the tree goes by one bit of the tile, so that no choice of tiles makes it deep.
+  var at = 0
+  var bits = tile
+  while at < index.tiles.len and index.tiles[at].tile != tile:
+    let branch = int(index.tiles[at].branches[bits and 1])
+    at = if branch == 0: index.tiles.len else: branch
+    bits = bits shr 1
+  result = if at < index.tiles.len: at else: -1
+
+proc addTile(index: var PartIndex, fresh: TileParts) =
+  ## Hangs a tile that `find` does not find where it will look for it.
+  let place = index.tiles.len
+  var at = 0
+  var bits = fresh.tile
+  while at < place:
+    let side = bits and 1
+    if index.tiles[at].branches[side] == 0:
+      index.tiles[at].branches[side] = int32(place)
+    at = int(index.tiles[at].branches[side])
+    bits = bits shr 1
+  index.tiles.add fresh
+
+proc reserve[T](list: var seq[T], budget: var Budget, charged: var int64): J2kStatus =
+  ## Makes room for one more entry, doubling the room when it is used up.
+  result = j2Ok
+  if list.len == list.capacity:
+    let held = int64(list.len) * sizeof(T)
+    let room = max(1, 2 * list.len)
+    # Old and new storage are both live while the entries move.
+    result = budget.charge(costMemory, int64(room) * sizeof(T))
+    if result == j2Ok:
+      var larger = newSeqOfCap[T](room)
+      for entry in list.mitems:
+        larger.add move(entry)
+      list = move(larger)
+      charged += int64(room) * sizeof(T) - held
+      result = budget.releaseMemory(held)
+
+proc add(
+    index: var PartIndex,
+    part: Part,
+    announced: uint8,
+    own: CodingHeader,
+    budget: var Budget,
+    styles: var CodingSet,
+): J2kStatus =
+  ## Adds a part with its place in the chain of its tile, and the tile's own coding styles.
+  let tile = index.find(part.tile)
+  let overrides = own.hasCod or own.hasQuant
+  result = index.parts.reserve(budget, index.charged)
+  if result == j2Ok and tile < 0:
+    result = index.tiles.reserve(budget, index.charged)
+  if result == j2Ok and overrides:
+    result = styles.tiles.reserve(budget, index.charged)
+  if result == j2Ok:
+    # At most 255 parts for each of 65535 tiles, which an int32 counts.
+    let place = int32(index.parts.len)
+    if tile < 0:
+      index.addTile TileParts(
+        tile: part.tile, count: 1, announced: announced, first: place, last: place
+      )
+    else:
+      index.parts[index.tiles[tile].last].next = place
+      index.tiles[tile].last = place
+      inc index.tiles[tile].count
+      if announced != 0:
+        index.tiles[tile].announced = announced
+    index.parts.add part
+    if overrides:
+      styles.tiles.add TileCoding(id: part.tile, header: own)
+
+proc note(index: var PartIndex, marker: uint16) =
+  if not index.refused:
+    index.marker = marker
+
+proc refuse(index: var PartIndex, feature: J2kFeature, marker: uint16) =
+  # Building a feature takes its name out of the set, which ends its refusal here.
+  if feature in PartsUnsupportedFeatures and not index.refused:
+    index.refused = true
+    index.feature = feature
+    index.marker = marker
+
+proc readSot(data: openArray[byte], content: Span, sot: var Sot): J2kStatus =
+  if content.len != SotBytes:
+    result = j2BadHeader
+  else:
+    var cursor: Cursor
+    result = initCursor(data, content.offset, content.len, cursor)
+    if result == j2Ok:
+      discard cursor.skip(2)
+      discard cursor.readU16(data, sot.tile)
+      discard cursor.readU32(data, sot.length)
+      discard cursor.readU8(data, sot.number)
+      discard cursor.readU8(data, sot.count)
+
+func check(sot: Sot, tileCount: int64, index: PartIndex): J2kStatus =
+  ## Whether the fields are legal, alone and beside the parts of the tile found before.
+  var found, announced = 0'u8
+  let tile = index.find(sot.tile)
+  if tile >= 0:
+    found = index.tiles[tile].count
+    announced = index.tiles[tile].announced
+  if int64(sot.tile) >= tileCount or sot.length in 1'u32 ..< LeastPartBytes:
+    result = j2BadHeader
+  elif sot.number > LastPartNumber or sot.number != found:
+    # T.800 A.4.2: the parts of a tile stand in the order of their numbers, which start at 0.
+    result = j2BadHeader
+  elif sot.count != 0 and announced != 0 and sot.count != announced:
+    # TNsot is the right number or zero, so that two parts cannot differ.
+    result = j2BadHeader
+  elif max(sot.count, announced) != 0 and sot.number >= max(sot.count, announced):
+    result = j2BadHeader
+  else:
+    result = j2Ok
+
+proc collect(
+    data: openArray[byte],
+    segment: Segment,
+    first: bool,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    own: var CodingHeader,
+    index: var PartIndex,
+): J2kStatus =
+  ## Hands one segment of a part's header to its reader, refuses it by name, or passes over it.
+  result = j2Ok
+  if not first and
+      segment.marker in [MarkerCod, MarkerCoc, MarkerRgn, MarkerQcd, MarkerQcc]:
+    # T.800 A.6.1 to A.6.5: only the tile's first part may hold these.
+    result = j2BadHeader
+  else:
+    case segment.marker
+    of MarkerCod:
+      # T.800 A.6.1 and A.6.4: at most one COD and one QCD a tile.
+      if own.hasCod:
+        result = j2BadHeader
+      else:
+        result = readCod(data, segment.content, extensions, budget, own)
+    of MarkerQcd:
+      if own.hasQuant:
+        result = j2BadHeader
+      else:
+        result = readQcd(data, segment.content, extensions, budget, own)
+    of MarkerCoc:
+      index.refuse(j2fCoc, segment.marker)
+    of MarkerQcc:
+      index.refuse(j2fQcc, segment.marker)
+    of MarkerRgn:
+      index.refuse(j2fRgn, segment.marker)
+    of MarkerPoc:
+      index.refuse(j2fPoc, segment.marker)
+    of MarkerPpt:
+      index.refuse(j2fPpt, segment.marker)
+    of MarkerPlt:
+      index.refuse(j2fPlt, segment.marker)
+    of MarkerSoc, MarkerCap, MarkerSiz, MarkerTlm, MarkerPrf, MarkerPlm, MarkerPpm,
+        MarkerCrg, MarkerSot, MarkerSop, MarkerEph, MarkerEoc:
+      # T.800 Table A.2: not in the header of a tile-part, or not a second time.
+      result = j2BadHeader
+    else:
+      var feature: J2kFeature
+      if part2Feature(segment.marker, feature):
+        index.refuse(feature, segment.marker)
+      # COM and reserved ones are passed over (T.800 A.1).
+
+proc readHeader(
+    cursor: var Cursor,
+    data: openArray[byte],
+    first: bool,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    own: var CodingHeader,
+    index: var PartIndex,
+): J2kStatus =
+  ## Reads the segments behind SOT and the SOD that ends them.
+  result = j2Ok
+  var segment: Segment
+  while result == j2Ok and segment.marker != MarkerSod:
+    result = cursor.readSegment(data, budget, segment)
+    index.note(segment.marker)
+    if result == j2Ok and segment.marker != MarkerSod:
+      result = collect(data, segment, first, extensions, budget, own, index)
+
+func endsWithEoc(data: openArray[byte], span: Span): bool =
+  ## `span` stands behind an SOD, whose two bytes are not those of EOC, so that the bytes
+  ## looked at exist and count only when both are in the span.
+  let stop = int(span.offset + span.len)
+  data[stop - 2] == 0xFF and data[stop - 1] == 0xD9
+
+proc readPart(
+    cursor: var Cursor,
+    data: openArray[byte],
+    sot: Sot,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    styles: var CodingSet,
+    index: var PartIndex,
+): J2kStatus =
+  ## Reads the part whose SOT ends at the cursor, adds it and moves past its data. A part with
+  ## cut data is added too.
+  let
+    start = cursor.position - SotBytes - 2 # Psot counts from the SOT marker.
+    available = cursor.position + cursor.remaining
+    # T.800 A.4.2: without a length, all that is left before EOC.
+    stop =
+      if sot.length == 0:
+        available
+      else:
+        start + int64(sot.length)
+  var part = Part(tile: sot.tile, number: sot.number, cut: stop > available)
+  var body: Cursor
+  var own: CodingHeader
+  result =
+    initCursor(data, cursor.position, min(stop, available) - cursor.position, body)
+  if result == j2Ok:
+    result = body.readHeader(data, sot.number == 0, extensions, budget, own, index)
+    if result == j2CutData and sot.length != 0 and not part.cut:
+      # The bytes are there, but the header does not fit into the part's own length.
+      result = j2BadHeader
+  if result == j2Ok:
+    part.header = Span(offset: start, len: body.position - start)
+    part.data = Span(offset: body.position, len: body.remaining)
+    if sot.length == 0 and endsWithEoc(data, part.data):
+      part.data.len -= 2
+    result = index.add(part, sot.count, own, budget, styles)
+    if result == j2Ok:
+      result = cursor.skip(part.data.offset + part.data.len - cursor.position)
+      if part.cut:
+        result = j2CutData
+
+func atEnd(cursor: Cursor, data: openArray[byte]): bool =
+  # T.800 A.4.4, note 2: a stream without its EOC is still of use, and so is one that ends
+  # within it.
+  cursor.remaining == 0 or (
+    cursor.remaining == 1 and data[int(cursor.position)] == 0xFF
+  )
+
+proc walkParts(
+    cursor: var Cursor,
+    data: openArray[byte],
+    tileCount: int64,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    styles: var CodingSet,
+    index: var PartIndex,
+): J2kStatus =
+  result = j2Ok
+  var segment: Segment
+  while result == j2Ok and segment.marker != MarkerEoc:
+    if cursor.atEnd(data):
+      index.note(0)
+      break
+    result = cursor.readSegment(data, budget, segment)
+    index.note(segment.marker)
+    if segment.marker notin [MarkerSot, MarkerEoc]:
+      # Bytes between two parts: a length in an SOT is wrong, wherever they end.
+      if result != j2LimitReached:
+        result = j2BadHeader
+    elif result == j2Ok and segment.marker == MarkerSot:
+      var sot: Sot
+      result = readSot(data, segment.content, sot)
+      if result == j2Ok:
+        result = check(sot, tileCount, index)
+      if result == j2Ok:
+        result = cursor.readPart(data, sot, extensions, budget, styles, index)
+
+func byTile(a, b: TileCoding): int =
+  cmp(a.id, b.id)
+
+proc sortTiles(
+    styles: var CodingSet, budget: var Budget, charged: var int64
+): J2kStatus =
+  ## Brings the styles of the tiles into the order `resolve` relies on. The file may have the
+  ## tiles in any order.
+  result = j2Ok
+  if not styles.tiles.isSorted(byTile):
+    # `sort` merges by way of a copy of one half.
+    let copied = int64(styles.tiles.len div 2) * sizeof(TileCoding)
+    result = budget.charge(costMemory, copied)
+    if result == j2Ok:
+      styles.tiles.sort(byTile)
+      result = budget.releaseMemory(copied)
+    else:
+      # Out of order they would be read as if some were not there.
+      let held = int64(styles.tiles.capacity) * sizeof(TileCoding)
+      styles.tiles = @[]
+      charged -= held
+      discard budget.releaseMemory(held)
+
+proc readParts*(
+    data: openArray[byte],
+    span: Span,
+    canvas: Canvas,
+    header: MainHeader,
+    budget: var Budget,
+    styles: var CodingSet,
+    index: var PartIndex,
+): J2kStatus {.raises: [].} =
+  ## Walks the tile-parts of the codestream in `span` and fills `index` anew. `canvas` and
+  ## `header` are those `readMainHeader` filled from the same span, with the first SOT reached.
+  ## The COD and QCD of a tile go to `styles.tiles`, which is filled anew in ascending order of
+  ## tile; `styles.main` stays.
+  ##
+  ## A part is in the index once its header was read to the end. Whatever stops the walk, the
+  ## parts before it stay, and so does one whose data is cut. A refusal does not stop the walk.
+  ## Bytes behind EOC are not looked at, and a missing EOC is no fault. Nor are a tile without a
+  ## part and one with fewer than announced: `find` and `TileParts` tell of them.
+  ## Returns
+  ## - `j2UnsupportedFeature` for a legal header that needs a feature of
+  ##   `PartsUnsupportedFeatures`, named in `index.feature`. This status holds even if a later
+  ##   part is cut, damaged or past a limit;
+  ## - `j2CutData` when the span ends within a header or before the data of a part does;
+  ## - `j2BadHeader` for an illegal value, a marker out of place, a header longer than its part,
+  ##   bytes between two parts, a tile the canvas does not have, and part numbers that do not
+  ##   count up from zero or pass the number announced;
+  ## - `j2InvalidRequest` for a span with a negative offset or length, and when `header.sot` is
+  ##   not inside the span;
+  ## - `j2LimitReached` when the budget lacks the work, one unit a marker and the bytes of COD and
+  ##   QCD, or the memory for the parts found and the styles of tiles. When it lacks only the
+  ##   memory to sort those styles, `styles.tiles` is empty.
+  ##
+  ## The memory stays charged until `release`, on success and on failure alike.
+  index = PartIndex()
+  styles.tiles = @[]
+  var cursor: Cursor
+  result = initCursor(data, span.offset, span.len, cursor)
+  if result == j2Ok:
+    if header.sot <= span.offset or header.sot >= span.offset + span.len:
+      result = j2InvalidRequest
+    else:
+      var tiles: int64
+      result = tileCount(canvas, tiles)
+      if result == j2Ok:
+        discard cursor.skip(header.sot - span.offset)
+        result = cursor.walkParts(data, tiles, header.extensions, budget, styles, index)
+        let sorted = sortTiles(styles, budget, index.charged)
+        if index.refused:
+          result = j2UnsupportedFeature
+        elif sorted != j2Ok:
+          result = sorted
+
+proc release*(
+    index: var PartIndex, styles: var CodingSet, budget: var Budget
+): J2kStatus {.raises: [].} =
+  ## Empties the index and `styles.tiles` and returns their charge to the budget that
+  ## `readParts` was given.
+  result = budget.releaseMemory(index.charged)
+  if result == j2Ok:
+    index = PartIndex()
+    styles.tiles = @[]
