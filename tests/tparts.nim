@@ -12,6 +12,8 @@
 ## `referencePictures` was also seen to fail with readable pictures refused by hand in markers.nim
 ## or parts.nim: by a name of the set it misses the count, by another, or by none
 ## (j2fUnspecified), the name.
+## `damagedTiles`, `wrongLengths`, `twoFaults` and `allDamaged` were seen to fail while a bad
+## header ended the walk, and each with the checks alone taken out that it is about.
 
 import std/[assertions, bitops, sequtils, sets]
 import nimJPEG2000io/[budget, coding, grid, jp2, markers, parts, types]
@@ -441,11 +443,11 @@ block headerSegments:
   # T.800 Table A.2: none of these belongs in the header of a tile-part.
   for code in [0xFF4F, 0xFFD9, 0xFF92]:
     read(part(0, 0, 1) & part(1, 0, 1, header = u16(code)) & Eoc).expect(
-      j2BadHeader, 1, code, "misplaced marker"
+      j2BadHeader, 2, code, "misplaced marker"
     )
   for code in [0xFF50, 0xFF51, 0xFF55, 0xFF56, 0xFF57, 0xFF60, 0xFF63, 0xFF90, 0xFF91]:
     read(part(0, 0, 1) & part(1, 0, 1, header = segment(code, newSeq[byte](8))) & Eoc)
-      .expect(j2BadHeader, 1, code, "misplaced segment")
+      .expect(j2BadHeader, 2, code, "misplaced segment")
   read(part(0, 0, 1, header = @[1'u8, 2, 3, 4])).expect(j2BadHeader, 0, 0, "no marker")
   read(part(0, 0, 1, header = u16(0xFF64) & u16(1))).expect(
     j2BadHeader, 0, 0xFF64, "length 1"
@@ -504,6 +506,212 @@ block notBuiltYet:
     let later = part(0, 0, 2) & part(0, 1, 2, header = segment(code, @[0'u8, 0]))
     refused(read(later & Eoc), feature, code, 2, "in the second part")
 
+proc decodable(r: Outcome, tileCount: int): seq[int] =
+  for tile in 0 ..< tileCount:
+    if r.index.decodable(uint16(tile)):
+      result.add tile
+
+proc unusable(r: Outcome): seq[int] =
+  ## The places of the marked parts.
+  for i, part in r.index.parts:
+    if part.unusable:
+      result.add i
+
+const
+  BadCod = @[0xFF'u8, 0x52, 0, 12, 0, 5, 0, 1, 0, 1, 4, 4, 0, 1] # No such progression.
+  Coc = @[0xFF'u8, 0x53, 0, 3, 0]
+
+block damagedTiles:
+  type Fault = tuple[header: seq[byte], status: J2kStatus, marker: int]
+  const Faults: seq[Fault] = @[
+    (BadCod, j2BadHeader, 0xFF52),
+    (Qcd & BadCod, j2BadHeader, 0xFF52),
+    (@[0xFF'u8, 0x91, 0, 4, 0, 0], j2BadHeader, 0xFF91), # SOP has no place there.
+    (@[0xFF'u8, 0xD9], j2BadHeader, 0xFFD9),
+    (@[0xFF'u8, 0x64, 0, 99], j2BadHeader, 0xFF64), # Longer than the part.
+    (@[1'u8, 2], j2BadHeader, 0),
+    (Coc, j2UnsupportedFeature, 0xFF53),
+    (Coc & BadCod, j2UnsupportedFeature, 0xFF53),
+  ]
+  # One tile of four, wherever it stands.
+  for fault in Faults:
+    for bad in [0, 2, 3]:
+      var data: seq[byte]
+      for tile in 0 .. 3:
+        let header = if tile == bad: fault.header else: Qcd
+        data.add part(tile, 0, 1, @[7'u8, 7, 7], header)
+      let message = $fault.header & " in tile " & $bad
+      let r = read(data & Eoc)
+      r.expect(fault.status, 4, fault.marker, message)
+      doAssert r.decodable(4) == toSeq(0 .. 3).filterIt(it != bad), message
+      doAssert r.unusable == @[bad], message
+      doAssert r.index.find(uint16(bad)) == bad, message & ": called missing"
+      doAssert r.index.tiles.allIt(it.count == 1 and it.announced == 1), message
+      if fault.status == j2UnsupportedFeature:
+        doAssert r.index.feature == j2fCoc, message
+      else:
+        doAssert r.index.feature == default(J2kFeature), message
+        # Nothing is kept of a header that was not read to its end.
+        doAssert r.styles.tiles.mapIt(int(it.id)) == r.decodable(4), message
+      var offset = int64(Lead.len)
+      for p in r.index.parts:
+        doAssert p.header.offset == offset and p.data.offset == offset + p.header.len
+        offset = p.data.offset + p.data.len
+      doAssert offset == Lead.len + data.len, message & ": bytes left over"
+  let whole = part(0, 0, 1, @[7'u8, 7], BadCod)
+  doAssert read(whole & Eoc, 1).index.parts[0] ==
+    Part(
+      unusable: true,
+      header: Span(offset: Lead.len, len: whole.len),
+      data: Span(offset: Lead.len + whole.len),
+    )
+
+  # The second part of three, with tiles that take turns.
+  for (header, status, marker) in [
+    (BadCod, j2BadHeader, 0xFF52),
+    (Cod, j2BadHeader, 0xFF52), # Sound, but not in a second part.
+    (segment(0xFF5F, @[0'u8]), j2UnsupportedFeature, 0xFF5F),
+  ]:
+    let r = read(
+      part(0, 0, 3) & part(1, 0, 2) & part(0, 1, 3, header = header) & part(1, 1, 2) &
+        part(0, 2, 3) & Eoc,
+      2,
+    )
+    r.expect(status, 5, marker, "second part of three")
+    doAssert r.decodable(2) == @[1], "a tile with a damaged part"
+    # The part before the damage is sound, the one behind it has lost what it follows.
+    doAssert r.unusable == @[2, 4], "marks " & $r.unusable
+    doAssert toSeq(r.index.partsOf(0)).mapIt(int(it.number)) == @[0, 1, 2]
+    doAssert r.index.tiles[0].count == 3 and r.index.tiles[0].announced == 3
+
+  # What is only missing or cut costs no tile what is there.
+  let cut = read(part(0, 0, 2) & part(1, 0, 1, @[1'u8, 2])[0 .. 14], 3)
+  cut.expect(j2CutData, 2, 0xFF93, "cut")
+  doAssert cut.decodable(3) == @[0, 1] and cut.unusable.len == 0
+  # The numbers of the parts go on behind a damaged one, and are still checked.
+  let wrong = part(0, 0, 3, header = BadCod) & part(0, 2, 3) & Eoc
+  read(wrong, 1).expect(j2BadHeader, 1, 0xFF52, "a part number left out")
+
+block wrongLengths:
+  # A bad header whose part has a wrong Psot itself. The next part is never searched for.
+  proc walk(length: int64, data: seq[byte], tail = part(2, 0, 1) & Eoc): Outcome =
+    let bad = sot(1, length, 0, 1) & BadCod & Sod & data
+    result = read(part(0, 0, 1) & bad & tail)
+    let message = "Psot " & $length
+    doAssert result.status == j2BadHeader, message & ": " & $result.status
+    doAssert result.index.marker == 0xFF52, message & ": " & $result.index.marker
+    doAssert result.index.parts.len >= 1 and result.index.decodable(0), message
+    doAssert not result.index.decodable(1), message
+
+  const Data = @[1'u8, 2, 3, 4, 5, 6]
+  const Right = 14 + BadCod.len + Data.len
+  doAssert walk(Right, Data).decodable(4) == @[0, 2]
+  for length in [
+    0'i64, # All that is left, so that nothing follows.
+    14, # Into the header.
+    Right - 6,
+    Right - 3, # Into the data.
+    Right - 1,
+    Right + 1, # Behind the first byte of the next SOT.
+    Right + 14, # The next part passed over: EOC stands there.
+    Right + 15, # Half of EOC.
+    Right + 16, # The end.
+    Right + 17,
+    0xFFFF_FFFF'i64,
+  ]:
+    let r = walk(length, Data)
+    let there = if length == Right + 14: 2 else: 1
+    doAssert r.index.parts.len == there, "Psot " & $length & ": " & $r.index.parts.len
+    doAssert r.decodable(4) == @[0], "Psot " & $length
+  # Data that looks like an SOT, but is none of the picture's.
+  for fake in [
+    @[0xFF'u8, 0x90],
+    @[0xFF'u8, 0x90, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8],
+    sot(4, 14, 0, 1) & Sod, # No such tile.
+    sot(0, 14, 0, 1) & Sod, # Found before.
+    sot(3, 13, 0, 1) & Sod,
+  ]:
+    let r = walk(Right, Data & fake & @[0'u8, 0])
+    doAssert r.index.parts.len == 2 and r.decodable(4) == @[0], "taken: " & $fake
+  # The end of the data is no marker, nor is half of one.
+  for tail in [@[], @[0xFF'u8]]:
+    doAssert walk(Right, Data, tail).index.parts.len == 1
+  # An EOC behind the span is not the codestream's.
+  let data = Lead & part(0, 0, 1, header = BadCod) & Eoc
+  for (left, parts) in {0: 1, 1: 0, 2: 0}:
+    let span = Span(len: data.len - left)
+    let r = read(data, span, tiles(1), MainHeader(sot: Lead.len))
+    r.expect(j2BadHeader, parts, 0xFF52, "read past the codestream's span")
+
+block twoFaults:
+  # The first one names the stream, whatever comes behind it.
+  let refused = part(0, 0, 1, header = Coc)
+  let damaged = part(1, 0, 1, header = BadCod)
+  let misplaced = part(2, 0, 1, header = segment(0xFF55, @[0'u8]))
+  for (data, status, marker) in {
+    refused & damaged & misplaced: (j2UnsupportedFeature, 0xFF53),
+    damaged & refused & misplaced: (j2BadHeader, 0xFF52),
+    misplaced & damaged & refused: (j2BadHeader, 0xFF55),
+  }.mapIt((it[0], it[1][0], it[1][1])):
+    let feature =
+      if status == j2BadHeader:
+        default(J2kFeature)
+      else:
+        j2fCoc
+    for (tail, parts) in {
+      part(3, 0, 1) & Eoc: 4, # Sound.
+      part(3, 0, 1): 4, # No EOC.
+      Eoc: 3, # A tile missing.
+      part(3, 0, 1) & @[0'u8, 0]: 4, # Bytes that belong to nothing.
+      part(3, 0, 1)[0 .. 8]: 3, # Cut.
+      part(3, 0, 1, @[1'u8, 2])[0 .. 14]: 4,
+      part(4, 0, 1) & Eoc: 3, # No such tile.
+    }:
+      let r = read(data & tail)
+      r.expect(status, parts, marker, "two faults")
+      doAssert r.index.feature == feature, "feature " & $r.index.feature
+      doAssert r.decodable(4) == (if parts == 4: @[3] else: @[])
+
+  # A limit ends the walk. Nothing behind it is read, and the first fault stays.
+  let r = read(damaged & part(2, 0, 1) & part(3, 0, 1) & Eoc, work = 1 + 1 + 12 + 2)
+  r.expect(j2BadHeader, 2, 0xFF52, "a fault, then a limit")
+  doAssert r.decodable(4) == @[2]
+  # In a header it is no damage, though the next part stands where it should.
+  let short = read(part(0, 0, 1, header = Cod) & part(1, 0, 1) & Eoc, work = 2 + 11)
+  short.expect(j2LimitReached, 0, 0xFF52, "a limit taken for damage")
+
+block allDamaged:
+  const Count = 65535
+  let bad = [
+    segment(0xFF55, @[]), # Refused at the marker.
+    Coc
+  ]
+  for i, header in bad:
+    var data = newSeqOfCap[byte](20 * Count)
+    for tile in 0 ..< Count:
+      data.add part(tile, 0, 1, header = header)
+    data.add Eoc
+    # SOT and the marker that is refused, and SOD where the header is read on.
+    let work = int64(Count) * (2 + i) + 1
+    let r = read(data, Count, memory = 160 * Count, work = work)
+    r.expect(
+      if i == 0: j2BadHeader else: j2UnsupportedFeature,
+      Count,
+      if i == 0: 0xFF55 else: 0xFF53,
+      "every tile damaged",
+    )
+    doAssert r.work == work, "work " & $r.work
+    doAssert r.index.tiles.len == Count and r.index.parts.allIt(it.unusable)
+    for tile in 0 ..< Count:
+      doAssert not r.index.decodable(uint16(tile)), "tile " & $tile
+  # As many parts as a tile can have.
+  var parts: seq[byte]
+  for number in 0 .. 254:
+    parts.add part(0, number, 255, header = BadCod)
+  let r = read(parts & part(1, 0, 1) & Eoc, 2)
+  r.expect(j2BadHeader, 256, 0xFF52, "every part damaged")
+  doAssert r.decodable(2) == @[1] and r.unusable.len == 255
+
 block packetLengths:
   # T.800 A.7.3: PLT may stand in every part, several times. The first one here holds bytes that
   # look like an SOD.
@@ -524,11 +732,11 @@ block packetLengths:
 
   for length in [0, 1]:
     let bad = part(1, 0, 1, header = u16(0xFF58) & u16(length))
-    read(part(0, 0, 1) & bad & Eoc).expect(j2BadHeader, 1, 0xFF58, "Lplt " & $length)
+    read(part(0, 0, 1) & bad & Eoc).expect(j2BadHeader, 2, 0xFF58, "Lplt " & $length)
   # Longer than the part, whose bytes and more are there.
   let long = part(1, 0, 1, header = u16(0xFF58) & u16(9) & @[0'u8, 1])
   read(part(0, 0, 1) & long & part(2, 0, 1) & Eoc).expect(
-    j2BadHeader, 1, 0xFF58, "PLT past its part"
+    j2BadHeader, 3, 0xFF58, "PLT past its part"
   )
   let whole = part(0, 0, 1, header = plt)
   for n in 12 ..< whole.len:
@@ -568,7 +776,7 @@ block ownStyles:
       else:
         segment(code, @[0'u8, 0, 0])
     read(part(0, 0, 2) & part(0, 1, 2, header = late) & Eoc).expect(
-      j2BadHeader, 1, code, "in the second part"
+      j2BadHeader, 2, code, "in the second part"
     )
   read(part(0, 0, 1, header = Cod & Cod)).expect(j2BadHeader, 0, 0xFF52, "COD twice")
   read(part(0, 0, 1, header = Qcd & Qcd)).expect(j2BadHeader, 0, 0xFF5C, "QCD twice")
@@ -606,6 +814,14 @@ block sortedWithinMemory:
     doAssert short.index.parts.len == 9
     doAssert short.memory == held - 8 * sizeof(TileCoding),
       "dropped styles stay charged"
+    doAssert short.decodable(9) == @[8], "a tile without its own styles"
+  # A refusal in the last tile keeps its status, and the tiles are marked all the same.
+  let last = part(8, 0, 1)
+  let coc = data[0 .. ^(last.len + 1)] & part(8, 0, 1, header = Coc)
+  let short = read(coc, 9, memory = enough - 1)
+  doAssert short.status == j2UnsupportedFeature and short.styles.tiles.len == 0
+  doAssert short.decodable(9).len == 0, "a tile without its own styles"
+  doAssert read(coc, 9, memory = enough).decodable(9) == toSeq(0 .. 7)
 
 block requests:
   let data = Lead & part(0, 0, 1) & Eoc
