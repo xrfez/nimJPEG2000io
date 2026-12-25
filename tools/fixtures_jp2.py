@@ -9,7 +9,10 @@ channels and meanings in them. opj_decompress has to give the channels of the wh
 applies a palette, and it puts the colours that a definition names in their order, which is undone
 before the comparison. Where a mapping has more rows than the palette has columns, as in
 pal53direct, it leaves the rows behind those out without a word. Of a JPX file it reads jp2h
-alone: it passes over the palette in jpch, and over cgrp and opct, which change no sample."""
+alone: it passes over the palette in jpch, and over cgrp and opct, which change no sample.
+
+Every JPX picture has a Reader Requirements box (T.801 M.11.1), but jpx53bare.jpf: it has none,
+as some files that readers meet."""
 
 import os
 import struct
@@ -23,6 +26,10 @@ SRGB, GREYSCALE = 16, 17  # EnumCS, T.800 Table I.10
 COLOUR, OPACITY, PREMULTIPLIED, UNSPECIFIED = 0, 1, 2, 65535
 WHOLE_PICTURE, NO_COLOUR = 0, 65535
 LETTERS = {COLOUR: "c", OPACITY: "o", PREMULTIPLIED: "p", UNSPECIFIED: "u"}
+# the standard features of T.801 Table M.14 that a picture here can hold
+NO_EXTENSIONS = 1  # the codestream contains no extensions of Part 2
+UNRESTRICTED_PART_1 = 5  # a codestream of Part 1 that claims no profile
+OPACITY_CHANNEL = 9  # non-premultiplied opacity channel
 SUPERBOXES = {b"jp2h", b"jpch", b"jplh", b"cgrp"}
 
 
@@ -40,7 +47,8 @@ class Wrapped(NamedTuple):
     colour_in_layer: bool = False  # in cgrp of jplh (M.11.7.1), not in jp2h
     palette_in_stream: bool = False  # in jpch (M.11.6), not in jp2h
     opacity: bool = False  # opct in jplh: the last channel is opacity (M.11.7.6)
-    reader: bool = False  # rreq (M.11.1), and 'jp2 ' in the compatibility list
+    jp2_compatible: bool = False  # 'jp2 ' in the compatibility list
+    bare: bool = False  # without rreq, against M.11.1
 
 
 def channels(want):
@@ -99,16 +107,35 @@ def definitions(want):
     return box(b"cdef", struct.pack(">H", len(want.definitions)), *rows)
 
 
-def reader_requirements():
-    """rreq (T.801 M.11.1): one byte masks and one feature, 1, "codestream contains no
-    extensions", which is needed both to understand the file and to show it."""
-    return box(b"rreq", struct.pack(">BBBHHBH", 1, 0x80, 0x80, 1, 1, 0x80, 0))
+def features(codestream, meanings):
+    """The standard features that a file of `codestream` with channels of these meanings uses.
+    The colour spaces here, sRGB and greyscale, the palette and the one codestream are those of
+    JP2 files, which every JPX reader has: Table M.14 gives them no number."""
+    rsiz, = struct.unpack_from(">H", codestream, 6)  # behind SOC, SIZ and Lsiz
+    assert rsiz == 0, rsiz  # OpenJPEG claims no profile (T.800 Table A.10)
+    kinds = {kind for kind, _ in meanings}
+    assert PREMULTIPLIED not in kinds, "feature 10, which no JPX picture uses yet"
+    found = [NO_EXTENSIONS, UNRESTRICTED_PART_1]
+    if OPACITY in kinds:
+        found.append(OPACITY_CHANNEL)
+    return found
+
+
+def reader_requirements(used):
+    """rreq (T.801 M.11.1) with masks of one byte and no vendor feature. Every feature is a
+    term of its own, with its own bit, and is needed both to understand the file (FUAM) and to
+    show it (DCM)."""
+    masks = [0x80 >> i for i in range(len(used))]
+    every = sum(masks)
+    rows = (struct.pack(">HB", feature, mask) for feature, mask in zip(used, masks))
+    return box(b"rreq", struct.pack(">BBBH", 1, every, every, len(used)), *rows,
+               struct.pack(">H", 0))
 
 
 def file_type(want):
     """ftyp; a JPX file has MinV 1 (T.801 M.8)."""
     brand, version = (b"jpx ", 1) if want.jpx else (b"jp2 ", 0)
-    listed = [brand] + ([b"jp2 "] if want.reader else [])
+    listed = [brand] + ([b"jp2 "] if want.jp2_compatible else [])
     return box(b"ftyp", brand, struct.pack(">I", version), *listed)
 
 
@@ -119,7 +146,11 @@ def file_bytes(want, codestream):
     colr = colour(want.colour_space, 1 if want.jpx else 0)
     header = box(b"jp2h", image_header(want), b"" if want.colour_in_layer else colr,
                  b"" if want.palette_in_stream else palette(want), definitions(want))
-    found = [signature, file_type(want), reader_requirements() if want.reader else b"", header]
+    requirements = b""
+    if want.jpx and not want.bare:
+        meanings = meaning(want.definitions, len(channels(want)[0]), want.opacity)
+        requirements = reader_requirements(features(codestream, meanings))
+    found = [signature, file_type(want), requirements, header]
     if want.palette_in_stream:
         found.append(box(b"jpch", palette(want)))
     if want.colour_in_layer:
@@ -332,10 +363,11 @@ def jpx_files():
     three = [plane(8, c) for c in range(3)]
     return [
         Wrapped("jpx53colour", three, 8, jpx=True),
+        Wrapped("jpx53bare", three, 8, jpx=True, bare=True),
         Wrapped("jpx53group", three, 8, jpx=True, colour_in_layer=True),
         indexed("jpx53palette", 48, (8, 8, 8), jpx=True, palette_in_stream=True),
         Wrapped("jpx53opacity", four_planes(), 8, jpx=True, opacity=True),
-        Wrapped("jpx53reader", three, 8, jpx=True, reader=True),
+        Wrapped("jpx53reader", three, 8, jpx=True, jp2_compatible=True),
     ]
 
 

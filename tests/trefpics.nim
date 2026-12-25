@@ -17,7 +17,8 @@
 ## component in RGN, and without the RGN of the tile that has its own; with another file in the
 ## place of the one with two tile-parts a tile or with SOP beside its packed headers.
 ## Seen failing with each file of a palette, of channel definitions or of JPX copied over each
-## other one, and with the manifest's field of meanings ignored in refpics.nim.
+## other one, and with the manifest's field of meanings ignored in refpics.nim; with a feature
+## left out of the rreq of jpx53opacity.jpf, with one too many there, and with no rreq at all.
 
 import std/[assertions, os, sequtils, sets, strutils]
 import refpics
@@ -256,10 +257,6 @@ proc checkWrapped(want: Wrapped) =
   doAssert fileType.number(4, 4) == ord(jpx), want.name
   doAssert found.body("colr")[2].int == ord(jpx), want.name
   doAssert found.body("opct") == want.opacity, want.name
-  let requirements = found.body("rreq")
-  if requirements.len > 0:
-    # ML, FUAM, DCM, NSF, a feature and its mask, NVF (T.801 M.11.1)
-    doAssert requirements == @[1'u8, 0x80, 0x80, 0, 1, 0, 1, 0x80, 0, 0], want.name
   let header = found.body("ihdr")
   doAssert (header.number(0, 4), header.number(4, 4)) == (r.height, r.width), want.name
   doAssert (header.number(8, 2), header[10].int + 1) == (want.components, want.depth),
@@ -284,6 +281,57 @@ proc checkWrapped(want: Wrapped) =
         definitions.number(at + 2, 2),
         definitions.number(at + 4, 2),
       ] == row, want.name
+
+proc featuresHeld(found: seq[BoxFound]): set[0 .. 127] =
+  ## The standard features of T.801 Table M.14 that the codestream and the boxes of a file
+  ## hold. Stops at what no picture here holds: a profile, several compositing layers, a
+  ## channel definition or another kind of opacity would each change the features.
+  let rsiz = found.body("jp2c").segments(AfterSoc, Sot).bodies(Siz)[0].number(0, 2)
+  doAssert rsiz == 0, $rsiz # Part 1 alone, and no profile claimed (T.800 Table A.10)
+  doAssert found.countIt(it.path == "jplh") <= 1
+  doAssert found.body("cdef").len == 0
+  result = {1, 5} # no extensions; unrestricted Part 1 codestream
+  let opacity = found.body("opct")
+  if opacity.len > 0:
+    doAssert opacity == @[0'u8]
+    result.incl 9 # non-premultiplied opacity channel
+
+proc checkRequirements(file: string, found: seq[BoxFound]) =
+  ## Stops unless rreq follows ftyp, names the features the file holds, each once, and asks
+  ## for all of them, both to understand the file and to show it (T.801 M.11.1).
+  doAssert found[1].path == "ftyp" and found[2].path == "rreq", file
+  let data = found.body("rreq")
+  doAssert data.len >= 5 and data[0] == 1, file # ML: masks of one byte
+  let count = data.number(3, 2)
+  # ML, FUAM, DCM, NSF, a feature and its mask each, NVF
+  doAssert data.len == 7 + 3 * count, file
+  doAssert data.number(data.len - 2, 2) == 0, file # no vendor features
+  var
+    listed: set[0 .. 127] = {}
+    all = 0
+  for i in 0 ..< count:
+    let
+      feature = data.number(5 + 3 * i, 2)
+      mask = data[7 + 3 * i].int
+    doAssert feature notin listed, file
+    listed.incl feature
+    # a bit of its own: no feature stands in for another
+    doAssert mask in [1, 2, 4, 8, 16, 32, 64, 128] and (all and mask) == 0, file
+    all = all or mask
+  doAssert data[1].int == all and data[2].int == all, file # FUAM, DCM
+  doAssert listed == featuresHeld(found), file & ": " & $listed
+
+block every_jpx_file_but_one_says_what_a_reader_needs:
+  var seen = 0
+  for r in references():
+    if r.file.endsWith(".jpf"):
+      let found = boxes(r.fileBytes)
+      inc seen
+      if r.file == "jpx53bare.jpf":
+        doAssert found.countIt(it.path == "rreq") == 0, r.file
+      else:
+        checkRequirements(r.file, found)
+  doAssert seen == 6, $seen
 
 block samples_files_have_the_size_the_manifest_gives:
   for r in references():
@@ -741,7 +789,7 @@ block channel_definitions:
 block jpx_files:
   const
     Start = @["jP  ", "ftyp"]
-    Header = @["jp2h", "jp2h/ihdr", "jp2h/colr"]
+    Header = @["rreq", "jp2h", "jp2h/ihdr", "jp2h/colr"]
     Plain = @["jpx ", "jpx "]
   for want in [
     Wrapped(
@@ -755,10 +803,21 @@ block jpx_files:
       meaning: RgbMeaning,
     ),
     Wrapped(
+      name: "jpx53bare.jpf",
+      brands: Plain,
+      boxes: Start & @["jp2h", "jp2h/ihdr", "jp2h/colr", "jp2c"],
+      components: 3,
+      depth: 8,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
       name: "jpx53group.jpf",
       brands: Plain,
       boxes:
-        Start & @["jp2h", "jp2h/ihdr", "jplh", "jplh/cgrp", "jplh/cgrp/colr", "jp2c"],
+        Start &
+        @["rreq", "jp2h", "jp2h/ihdr", "jplh", "jplh/cgrp", "jplh/cgrp/colr", "jp2c"],
       components: 3,
       depth: 8,
       colourSpace: 16,
@@ -792,7 +851,7 @@ block jpx_files:
     Wrapped(
       name: "jpx53reader.jpf",
       brands: @["jpx ", "jpx ", "jp2 "],
-      boxes: Start & @["rreq"] & Header & @["jp2c"],
+      boxes: Start & Header & @["jp2c"],
       components: 3,
       depth: 8,
       colourSpace: 16,
