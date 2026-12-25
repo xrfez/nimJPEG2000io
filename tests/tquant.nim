@@ -5,6 +5,8 @@
 ## `describes` and `restore` taken out alone, with the gain, the half unit, the sign, the zero or
 ## the limit on missing planes left out, and with one row treated as if its planes were all alike.
 ## Subtracting the ends of a window before they are compared fails refused_blocks.
+## plane_table was seen to fail with `coding.bitPlanes` made one too large, and plane_bounds with
+## the bound on the exponent and the bound on the planes each taken out alone.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, quant, segments, tables, types]
@@ -109,6 +111,41 @@ block plane_counts:
   ]:
     let style = makeStyle(quantExpounded, guardBits, [Step(exponent: exponent)], 0)
     doAssert makeQuant(style, 0, LL).planes == expected
+
+block plane_table:
+  # E-2 for every number of guard bits and every exponent a marker segment can signal.
+  for kind in [quantNone, quantDerived, quantExpounded]:
+    for guardBits in 0 .. 7:
+      for exponent in 0 .. 31:
+        let step = Step(exponent: int16(exponent))
+        let style = makeStyle(kind, uint8(guardBits), [step], 0)
+        let sum = guardBits + exponent - 1
+        doAssert makeQuant(style, 0, LL).planes == (if sum < 0: 0 else: sum),
+          $kind & ", guard " & $guardBits & ", exponent " & $exponent
+
+block plane_bounds:
+  # A hand-made style can hold what no marker signals: exponents go from -31 to 31, and a band
+  # has at most 37 planes.
+  for (guardBits, exponent, status, planes) in [
+    (0'u8, 31'i16, j2Ok, 30),
+    (0, 32, j2InvalidRequest, 0),
+    (0, -31, j2Ok, 0),
+    (0, -32, j2InvalidRequest, 0),
+    (7, 31, j2Ok, 37),
+    (8, 31, j2InvalidRequest, 0),
+    (38, 0, j2Ok, 37),
+    (39, 0, j2InvalidRequest, 0),
+    (255, -31, j2InvalidRequest, 0),
+    (255, high(int16), j2InvalidRequest, 0),
+    (0, low(int16), j2InvalidRequest, 0),
+  ]:
+    let style = makeStyle(quantExpounded, guardBits, [Step(exponent: exponent)], 0)
+    var
+      quant: BandQuant
+      feature: J2kFeature
+    let got = initBandQuant(style, 0, LL, 8, quant, feature)
+    doAssert got == status and quant.planes == planes,
+      "guard " & $guardBits & ", exponent " & $exponent & ": " & $got
 
 block missing_planes:
   # The magnitude 96 has its five lowest planes empty, so that they can be unknown.
