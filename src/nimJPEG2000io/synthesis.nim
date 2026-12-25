@@ -15,20 +15,24 @@ type
 
   Level = object
     ## The plane of one 2D_SR step. Low halves lie left and on top, so each band is contiguous.
+    ## Its rows stand `width` samples apart.
     bounds: Rect ## The rebuilt samples, margins included, at this level's resolution.
     low: Rect ## The LL window, which is what the level below has to deliver.
-    offset, stride: int
+    offset: int
     width, height, lowWidth, lowHeight: int ## All zero when one side is empty.
 
   WaveScratch*[T: Sample] = object
-    ## The planes of one tile-component, kept for the next one. Keep one owner.
-    samples*: seq[T] ## Written and read through the places. Its length must not change.
+    ## The planes of one tile-component, kept for the next one. It can be moved, not copied.
+    samples*: seq[T] ## Written and read through the places. Must not be shortened.
     places: array[0 .. MaxDecompositionLevels, array[3, Place]]
     levels: array[1 .. MaxDecompositionLevels, Level]
     rebuilt: Place
     resolution: int
     used: int ## Where the last plane ends.
-    charged: int64 ## Bytes charged to the budget of the last `layOut`.
+    charged: int64 ## Bytes that the budget of the last `layOut` counts until `release`.
+
+proc `=copy`*[T: Sample](dest: var WaveScratch[T], source: WaveScratch[T]) {.error.}
+  ## A copy would carry the charge, and releasing both would give it back twice.
 
 func reach[T: Sample](sample: typedesc[T]): int64 =
   when T is SomeSignedInt: Lift53Reach else: Lift97Reach
@@ -56,17 +60,28 @@ func place*[T: Sample](
 
 func rebuilt*[T: Sample](scratch: WaveScratch[T]): Place {.raises: [].} =
   ## Returns where the requested window lies after `reconstruct`, clipped to the tile-component.
+  ## Its samples are arbitrary, perhaps those of another picture, until `reconstruct` has
+  ## returned `j2Ok` or `j2DamagedData`.
   scratch.rebuilt
+
+proc forgetPlaces[T: Sample](scratch: var WaveScratch[T]) =
+  ## Drops everything but the storage and its charge.
+  var kept = move(scratch.samples)
+  scratch = WaveScratch[T](samples: move(kept), charged: scratch.charged)
 
 proc release*[T: Sample](
     scratch: var WaveScratch[T], budget: var Budget
 ): J2kStatus {.raises: [].} =
-  ## Returns the memory charge to the budget that `layOut` charged, and forgets the places.
-  ## The storage stays for the next `layOut`, which charges it again.
+  ## Forgets the places and returns the memory charge. `budget` must be the one that `layOut`
+  ## charged: one that holds less returns `j2InvalidRequest` and the scratch keeps its charge,
+  ## but one that holds as much for something else cannot be told apart.
+  ## The storage stays, counted by no budget, for the next `layOut`: that one uses it again if it
+  ## needs exactly as many samples, and else drops it. Without a charge there is nothing to
+  ## return.
+  scratch.forgetPlaces()
   result = budget.releaseMemory(scratch.charged)
   if result == j2Ok:
-    var kept = move(scratch.samples)
-    scratch = WaveScratch[T](samples: move(kept))
+    scratch.charged = 0
 
 func levelOf(bands: BandTable, offset: int): Level =
   # The three windows were split from one interval on each axis, whose ends are the sums of
@@ -85,7 +100,6 @@ func levelOf(bands: BandTable, offset: int): Level =
   )
   if not result.bounds.empty:
     result.width = int(result.bounds.width)
-    result.stride = result.width
     result.height = int(result.bounds.height)
     result.lowWidth = int(result.low.width)
     result.lowHeight = int(result.low.height)
@@ -116,30 +130,26 @@ proc clear[T: Sample](samples: var openArray[T]) =
 proc reserve[T: Sample](
     scratch: var WaveScratch[T], count: int64, budget: var Budget
 ): J2kStatus =
-  ## Provides `count` zeros: a block that the codestream leaves out has zero coefficients.
-  let held = int64(scratch.samples.len) * sizeof(T)
-  if count <= int64(scratch.samples.len) and budget.charge(costMemory, held) == j2Ok:
-    scratch.charged = held
-    clear(scratch.samples.toOpenArray(0, int(count) - 1))
-    result = j2Ok
-  else:
+  ## Provides storage for exactly `count` samples, whose values are arbitrary, and charges it.
+  if int64(scratch.samples.len) != count:
     # Drop the old storage first, so that the two are never live together.
     scratch.samples = @[]
-    var bytes: int64
-    result = checkedMul(count, sizeof(T), bytes)
-    if result == j2Ok and bytes > int64(high(int)):
-      result = j2LimitReached
-    if result == j2Ok:
-      result = budget.charge(costMemory, bytes)
-    if result == j2Ok:
-      scratch.charged = bytes
-      scratch.samples = newSeq[T](int(count))
+  var bytes: int64
+  result = checkedMul(count, sizeof(T), bytes)
+  if result == j2Ok and bytes > int64(high(int)):
+    result = j2LimitReached
+  if result == j2Ok:
+    result = budget.charge(costMemory, bytes)
+  if result == j2Ok:
+    scratch.charged = bytes
+    if int64(scratch.samples.len) != count:
+      scratch.samples = newSeqUninit[T](int(count))
 
 func placeIn(level: Level, window: Rect, column, row: int): Place =
   Place(
     window: window,
-    offset: level.offset + row * level.stride + column,
-    stride: level.stride,
+    offset: level.offset + row * level.width + column,
+    stride: level.width,
   )
 
 proc setLevels[T: Sample](
@@ -156,7 +166,7 @@ proc setLevels[T: Sample](
       level.placeIn(bands[2].rect, level.lowWidth, level.lowHeight),
     ]
     scratch.levels[n] = level
-    offset += level.stride * level.height
+    offset += level.width * level.height
   scratch.resolution = resolution
   scratch.rebuilt = Place(window: window)
   scratch.used = offset
@@ -170,25 +180,34 @@ proc setLevels[T: Sample](
     else:
       scratch.levels[1].placeIn(windows[0].bands[0].rect, 0, 0)
 
-proc layOut*[T: Sample](
-    scratch: var WaveScratch[T],
+proc clearCoefficients[T: Sample](scratch: var WaveScratch[T]) =
+  ## Zeroes the bands: a block that the codestream leaves out has zero coefficients. The other
+  ## samples are overwritten before they are read: the LL quarter of a level above the first by
+  ## the level below it, and the rebuilt window by the last level.
+  if scratch.resolution == 0:
+    # The window is the LL band itself.
+    clear(scratch.samples.toOpenArray(0, scratch.used - 1))
+  for n in 1 .. scratch.resolution:
+    let level = scratch.levels[n]
+    let firstDetail = if n == 1: 0 else: level.lowWidth
+    for row in 0 ..< level.lowHeight:
+      let start = level.offset + row * level.width
+      clear(scratch.samples.toOpenArray(start + firstDetail, start + level.width - 1))
+    let highRows = level.offset + level.lowHeight * level.width
+    let stop = level.offset + level.height * level.width
+    clear(scratch.samples.toOpenArray(highRows, stop - 1))
+
+func plan[T: Sample](
+    sample: typedesc[T],
     tc: Rect,
     levels, resolution: int,
     window: Rect,
-    budget: var Budget,
-): J2kStatus {.raises: [].} =
-  ## Prepares to rebuild `window`, given in the coordinates of `resolution` and clipped to it.
-  ## `tc` holds the tile-component's bounds and `levels` its number of decomposition levels.
-  ## Every coefficient starts at zero. Charges the memory held and one work unit a sample
-  ## before allocating, after giving back the charge of the call before: call `release` when
-  ## the next one uses another budget. A failure leaves no places.
-  ## Reversed windows and invalid resolutions return `j2InvalidRequest`.
-  result = scratch.release(budget)
-  var windows: BandWindows
-  if result == j2Ok:
-    result = bandWindows(tc, levels, resolution, window, reach(T), windows)
-  var clipped: Rect
-  var count: int64
+    windows: var BandWindows,
+    clipped: var Rect,
+    count: var int64,
+): J2kStatus =
+  ## Works out which part of each band `window` needs, and how many samples the planes hold.
+  result = bandWindows(tc, levels, resolution, window, reach(T), windows)
   if result == j2Ok:
     var bounds: Rect
     # Cannot fail: bandWindows has accepted the same arguments.
@@ -200,12 +219,59 @@ proc layOut*[T: Sample](
       y1: clamp(window.y1, bounds.y0, bounds.y1),
     )
     result = countSamples(windows, resolution, clipped, count)
+
+func sampleCount*[T: Sample](
+    sample: typedesc[T],
+    tc: Rect,
+    levels, resolution: int,
+    window: Rect,
+    count: var int64,
+): J2kStatus {.raises: [].} =
+  ## Counts the samples, of 8 bytes each, that `layOut` holds and charges for the same
+  ## arguments. Lets a caller add up what is live together, and compare it with a limit, before
+  ## anything is allocated. `layOut` also charges one work unit for each.
+  ## A window without decomposition levels takes its own samples once, one with many levels
+  ## about 7/3 of them. The margins add to that, which shows only in a small window.
+  ## A failure is one that `layOut` returns too, and leaves `count` unchanged.
+  var windows: BandWindows
+  var clipped: Rect
+  var planned: int64
+  result = plan(T, tc, levels, resolution, window, windows, clipped, planned)
+  if result == j2Ok:
+    count = planned
+
+proc layOut*[T: Sample](
+    scratch: var WaveScratch[T],
+    tc: Rect,
+    levels, resolution: int,
+    window: Rect,
+    budget: var Budget,
+): J2kStatus {.raises: [].} =
+  ## Prepares to rebuild `window`, given in the coordinates of `resolution` and clipped to it.
+  ## `tc` holds the tile-component's bounds and `levels` its number of decomposition levels.
+  ## Every coefficient starts at zero, but the window at `rebuilt` is arbitrary, perhaps another
+  ## picture's, until `reconstruct` has returned `j2Ok` or `j2DamagedData`.
+  ## Before allocating, charges one work unit and 8 bytes a sample of `sampleCount`, whatever the
+  ## scratch held before: nothing for an empty window. Storage kept from before is used again if it
+  ## holds exactly that many samples, and else is dropped before the new one is made.
+  ## A scratch that still holds a charge returns `j2InvalidRequest`: call `release` first, with
+  ## the budget that was charged. So do reversed windows and invalid resolutions.
+  ## A failure leaves no places.
+  scratch.forgetPlaces()
+  var windows: BandWindows
+  var clipped: Rect
+  var count: int64
+  if scratch.charged > 0:
+    result = j2InvalidRequest
+  else:
+    result = plan(T, tc, levels, resolution, window, windows, clipped, count)
   if result == j2Ok:
     result = budget.charge(costWork, count)
   if result == j2Ok:
     result = scratch.reserve(count, budget)
   if result == j2Ok:
     scratch.setLevels(windows, resolution, clipped)
+    scratch.clearCoefficients()
 
 func largest[T: SomeSignedInt](samples: openArray[T]): T =
   ## The largest magnitude. The one of low(T), which has none, counts as high(T).
@@ -217,9 +283,13 @@ func largest[T: SomeSignedInt](samples: openArray[T]): T =
 
 func raiseBound[T: SomeSignedInt](bound: var T, detail: T): bool =
   ## Turns the bound on LL into the one on the level rebuilt from it and from details of at
-  ## most `detail`, if that fits. Lifting a line whose low and high halves are bounded by L
-  ## and H stays within L + H at every step (see lift53), so the rows stay within L + C and
-  ## 2C, and the columns within L + 3C.
+  ## most `detail`, if that fits.
+  # A line whose low and high halves are bounded by L and H stays within L + H at every step.
+  # F-5 takes at most ceil(H / 2) from a low sample. What it takes from the two beside a high
+  # coefficient d lies between floor((d - H + 2) / 4) and floor((d + H + 2) / 4). Subtracted
+  # from d in F-6, these bounds give monotone functions of d, whose extreme values on [-H, H]
+  # are -H and H. With details of at most C the rows then stay within L + C and 2C, and the
+  # columns within L + 3C.
   result = detail <= (high(T) - bound) div 3
   if result:
     bound += 3 * detail
@@ -231,7 +301,7 @@ func rowStart(level: Level, row: int): int =
   ## Index of the first coefficient of a row, counted as the rows of the rebuilt level are.
   ## The low rows belong to even absolute positions (F.3.3).
   let half = if isOdd(level.bounds.y0, row): level.lowHeight else: 0
-  level.offset + (half + row div 2) * level.stride
+  level.offset + (half + row div 2) * level.width
 
 func columnStart(level: Level, column: int): int =
   ## Where in a row the coefficient of a column of the rebuilt level lies.
@@ -386,6 +456,8 @@ proc rebuildLevel[T: Sample](
         let row = reached - 1 - step
         if row in 0 ..< level.height:
           samples.undoRow(level, row, step)
+      # Two rows had their last step in this round: the upper one, an odd row, the last odd
+      # step, and the even row below it the last even step.
       for row in reached - steps .. reached - steps + 1:
         samples.deliverRow(level, goal, row)
 
@@ -394,8 +466,8 @@ proc reconstruct*[T: Sample](scratch: var WaveScratch[T]): J2kStatus {.raises: [
   ## the samples are at `rebuilt`. Without decomposition levels they are the LL band itself.
   ## Returns `j2DamagedData`, with the window unfinished, for 5/3 coefficients so large that
   ## the lifting could leave the sample type. 9/7 samples can be infinite or NaN: the caller
-  ## checks them before it converts them. Changing the length of `samples` returns
-  ## `j2InvalidRequest`.
+  ## checks them before it converts them. Shortening `samples` below what the places need
+  ## returns `j2InvalidRequest`.
   result = j2Ok
   if scratch.samples.len < scratch.used:
     result = j2InvalidRequest
@@ -404,7 +476,7 @@ proc reconstruct*[T: Sample](scratch: var WaveScratch[T]): J2kStatus {.raises: [
       var bound = T(0)
       let lowest = scratch.levels[1]
       for row in 0 ..< lowest.lowHeight:
-        let first = lowest.offset + row * lowest.stride
+        let first = lowest.offset + row * lowest.width
         let last = first + lowest.lowWidth - 1
         bound = max(bound, scratch.samples.toOpenArray(first, last).largest)
     for n in 1 .. scratch.resolution:
@@ -418,4 +490,7 @@ proc reconstruct*[T: Sample](scratch: var WaveScratch[T]): J2kStatus {.raises: [
       when T is SomeSignedInt:
         # Only now is every detail known. A level that wrapped is refused with the others.
         if not bound.raiseBound(detail):
+          if n < scratch.resolution:
+            # Nothing has been written to the window yet, which holds arbitrary values.
+            clear(scratch.samples.toOpenArray(scratch.rebuilt.offset, scratch.used - 1))
           return j2DamagedData

@@ -1,11 +1,9 @@
-## Skipping both lifting steps leaves the J.10.5 coefficients in place.
-## Forcing the length, singleton parity, or reflection branches, or processing the
-## last sample in the interior loop, fails the empty, singleton, or worked-example cases.
-## Swapping two steps, or a wrong weight or rounding in one, fails steps. Leaving any array out of
-## the length of a step fails shortestArray.
+## Swapping the two steps, a wrong rounding in one, or a sum that overflows before it is halved
+## fails steps or wideIntermediates. Leaving any array out of the length of a step fails
+## shortestArray. Rounding a halved sample toward zero fails singletons.
 
 import std/[assertions, math, sequtils]
-import nimJPEG2000io/[lift53, types]
+import nimJPEG2000io/lift53
 
 func mirror(i, last: int): int =
   let phase = floorMod(i, 2 * last)
@@ -28,27 +26,31 @@ proc forward53(line: var openArray[int64], origin: int64) =
         let right = line[mirror(i + 1, line.high)]
         line[i] += floorDiv(left + right + 2, 4'i64)
 
-block lengthAndParity:
-  var empty: array[0, int64]
-  doAssert line53(empty, 0) == j2Ok, "5/3 empty line"
-  doAssert line53(empty, 1) == j2Ok, "5/3 empty line at odd origin"
-  var even = [-7'i64]
-  var odd = [-7'i64]
-  doAssert line53(even, low(int64)) == j2Ok
-  doAssert even == [-7'i64], "5/3 even singleton must pass through"
-  doAssert line53(odd, high(int64)) == j2Ok
-  doAssert odd == [-4'i64], "5/3 odd singleton must halve toward negative infinity"
+proc line53(line: var openArray[int64], origin: int64) =
+  ## T.800 F.3.6 and F.3.8.1, sample by sample. What the steps of lift53.nim are held to.
+  if line.len == 1:
+    if origin mod 2 != 0:
+      line[0] = floorDiv(line[0], 2'i64)
+  else:
+    for step in 0 .. 1:
+      for i in 0 ..< line.len:
+        if floorMod(origin + i, 2'i64) == step:
+          let sum = line[mirror(i - 1, line.high)] + line[mirror(i + 1, line.high)]
+          if step == 0:
+            line[i] -= floorDiv(sum + 2, 4'i64)
+          else:
+            line[i] += floorDiv(sum, 2'i64)
 
 block workedExample:
   var line = [-26'i64, 1, -22, 5, -30, 1, -32, 0, -19]
-  doAssert line53(line, 0) == j2Ok
+  line53(line, 0)
   # T.800 J.10.5 lists the samples after the unsigned level shift of 128.
   doAssert line == [-27'i64, -25, -24, -23, -32, -31, -32, -26, -19],
     "5/3 J.10.5 samples before level shift"
 
   # J.4.2, first rows of Tables J.11 and J.12. Reconstruct the second-level horizontal pass.
   var top = [0'i64, 0, 4, 0, 8, 0, 12]
-  doAssert line53(top, 0) == j2Ok
+  line53(top, 0)
   doAssert top == [0'i64, 2, 4, 6, 8, 10, 12], "5/3 J.4.2 second-level row"
 
 block roundTrip:
@@ -60,7 +62,7 @@ block roundTrip:
           samples[i] = int64((i * i * 13 + n * 17 + i * n * 3) mod 41 - 20) * scale
         var line = samples
         forward53(line, origin)
-        doAssert line53(line, origin) == j2Ok
+        line53(line, origin)
         doAssert line == samples,
           "5/3 round trip at length " & $n & ", origin " & $origin
 
@@ -71,19 +73,18 @@ block unityGain:
       for i in 0 ..< n:
         if (origin + i) mod 2 == 0:
           line[i] = -19
-      doAssert line53(line, origin) == j2Ok
+      line53(line, origin)
       for sample in line:
         doAssert sample == -19, "5/3 constant low band must have unity gain"
 
 block wideIntermediates:
-  doAssert MaxLift53Coefficient == 95_086_309_658_296_657'i64
-  var lows = [high(int64) - 2, 0'i64, high(int64) - 4]
-  doAssert line53(lows, 0) == j2Ok
-  doAssert lows == [high(int64) - 2, high(int64) - 3, high(int64) - 4],
+  var high0 = [0'i64]
+  step53(high0, [high(int64) - 2], [high(int64) - 4], 1)
+  doAssert high0 == [high(int64) - 3],
     "5/3 prediction must average before the sum can overflow"
-  var highs = [0'i64, high(int64), 0'i64]
-  doAssert line53(highs, 0) == j2Ok
-  doAssert highs == [-(1'i64 shl 62), (1'i64 shl 62) - 1, -(1'i64 shl 62)],
+  var low0 = [0'i64]
+  step53(low0, [high(int64)], [high(int64)], 0)
+  doAssert low0 == [-(1'i64 shl 62)],
     "5/3 update must round before the sum can overflow"
 
 block reach:
@@ -93,8 +94,8 @@ block reach:
     var outside, inside: array[15, int64]
     outside[center + direction * (Lift53Reach + 1)] = 8
     inside[center + direction * Lift53Reach] = 8
-    doAssert line53(outside, 0) == j2Ok
-    doAssert line53(inside, 0) == j2Ok
+    line53(outside, 0)
+    line53(inside, 0)
     doAssert outside[center] == 0, "5/3 coefficient outside reach changed the sample"
     doAssert inside[center] != 0,
       "5/3 coefficient at maximum reach must change the sample"
@@ -120,14 +121,16 @@ block steps:
         var line = newSeq[int64](rows)
         for i in 0 ..< rows:
           line[i] = before[i][column]
-        doAssert line53(line, origin) == j2Ok
+        line53(line, origin)
         for i, expected in line:
           doAssert samples[i][column] == expected,
             "5/3 column " & $column & " of " & $rows & " rows, origin " & $origin
 
 block shortestArray:
   # A step stops at the end of the shortest of its arrays.
-  for (count, above, below) in [(7, 9, 9), (9, 7, 9), (9, 9, 7)]:
+  for (count, above, below) in [
+    (7, 9, 9), (9, 7, 9), (9, 9, 7), (0, 9, 9), (9, 0, 9), (9, 9, 0)
+  ]:
     var target = newSeq[int64](9)
     let neighbours = newSeqWith(9, int64(8))
     for step in 0 ..< Lift53Steps:
@@ -139,7 +142,8 @@ block shortestArray:
         step,
       )
       for i, sample in target:
-        doAssert (sample != 0) == (i < 7), "5/3 step " & $step & " at " & $i
+        doAssert (sample != 0) == (i < min([count, above, below])),
+          "5/3 step " & $step & " at " & $i
 
 block singletons:
   var samples = [-7'i64, 6, 0]
