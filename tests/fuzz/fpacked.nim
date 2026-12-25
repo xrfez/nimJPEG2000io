@@ -125,22 +125,22 @@ proc read(input: Input, memory, work: int64): Outcome {.raises: [].} =
 proc join(
     input: Input, joined: var seq[byte], seams: var seq[int]
 ): bool {.raises: [].} =
-  ## Joins the segments in the order of their numbers. False when these are not 0, 1, 2, ...,
-  ## or a segment is empty. `seams` are the places where a segment ends.
+  ## Joins the segments in the order of their numbers, which may start anywhere and leave some
+  ## out. False when two have one number, or a segment is empty. `seams` are the places where a
+  ## segment ends.
   var places: array[256, int]
   for i, span in input.segments:
     let number = input.data[int(span.offset) + 2]
     if span.len == 3 or places[number] != 0:
       return false
     places[number] = i + 1
-  for number in 0 ..< input.segments.len:
-    if number > 255 or places[number] == 0:
-      return false
-    let span = input.segments[places[number] - 1]
-    joined.add input.data.toOpenArray(
-      int(span.offset) + 3, int(span.offset + span.len) - 1
-    )
-    seams.add joined.len
+  for number in 0 .. 255:
+    if places[number] != 0:
+      let span = input.segments[places[number] - 1]
+      joined.add input.data.toOpenArray(
+        int(span.offset) + 3, int(span.offset + span.len) - 1
+      )
+      seams.add joined.len
   result = true
 
 proc share(
