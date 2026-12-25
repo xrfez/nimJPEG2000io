@@ -8,6 +8,7 @@
 ## `regions` was seen to fail with RGN refused, and with a CAP behind an RGN called bad,
 ## `orderChanges` with POC refused, with a second one read, and with its volumes kept when the
 ## other lists are dropped.
+## `highThroughput` was seen to fail with COD read without the extensions that CAP signals.
 ## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
@@ -399,6 +400,15 @@ block highThroughput:
     let r = refused(data, j2fHighThroughput, 0xFF50, "Part 15")
     doAssert r.header.extensions == {extHt} and r.header.pcap == Part15
     doAssert r.styles.main.cod.coding.blockCoder == blockHt, "COD read without CAP"
+
+  # Upper bits of 10 mean nothing to T.814, and nothing at all without a CAP (Table A.19).
+  htCod[12] = 0x80
+  let behind = read(Soc & rsiz(0x4000) & capabilities(Part15, 1) & htCod & Qcd & Sot)
+  doAssert behind.status == j2UnsupportedFeature and
+    behind.header.feature == j2fHighThroughput
+  doAssert not behind.styles.main.hasCod, "a COD behind CAP read without the extension"
+  let alone = read(Soc & Siz & htCod & Qcd & Sot)
+  doAssert alone.status == j2Ok and alone.styles.main.cod.coding.blockCoder == blockMq
 
   # Capabilities of other parts matter only when Rsiz says the picture needs them.
   let other = capabilities(0x8000_0001'u32, 2)
