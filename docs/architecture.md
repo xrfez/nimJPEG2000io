@@ -79,8 +79,9 @@ cut or damaged tile-parts, it checks the size of the caller's buffer, and `decod
 5. `output.nim` with `colour.nim`: the pixels, into the caller's buffer.
 
 Only the last step writes to that buffer, and nothing can fail after it began. So a stop or a limit leaves the
-buffer untouched. A fault in the packets ends step 1, and the others go on with the blocks that were read. The
-driver has no formula of its own: each belongs to a stage.
+buffer untouched. A fault in the packets ends step 1, and the others go on with the blocks that were read. A
+block with a wrong segmentation symbol keeps the bit-planes above it, and the tile goes on. The first fault is
+the status. The driver has no formula of its own: each belongs to a stage.
 
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that number of
 levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.

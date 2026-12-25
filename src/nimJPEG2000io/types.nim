@@ -12,7 +12,8 @@ type
       ## The file ends before bytes a length or marker requires, or a tile ends
       ## before its packets are complete.
     j2DamagedData
-      ## Image data is long enough to read, but inconsistent, and not one bad packet.
+      ## Image data is long enough to read, but inconsistent, and not one bad packet: a
+      ## code-block that ends its bit-planes with a check symbol has a wrong one.
     j2UnsupportedFeature ## The headers name a feature this version does not decode.
     j2InvalidRequest ## The caller's options are not a request that can be attempted.
     j2LimitReached ## The image would pass a width, height, sample, byte or work limit.

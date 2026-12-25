@@ -126,7 +126,8 @@ proc restoreBlock[T: Sample](
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Decodes one block and writes its samples into the plane of its component.
+  ## Decodes one block and writes its samples into the plane of its component. After
+  ## `j2DamagedData` these are what the block has above a wrong segmentation symbol.
   template style(): untyped =
     work.components[at.component].style
 
@@ -138,11 +139,13 @@ proc restoreBlock[T: Sample](
   if result == j2Ok:
     result = work.blocks.spans.join(at.spec, style, data, work.joined, budget)
   if result == j2Ok:
-    result = decodeBlock(
+    let decoded = decodeBlock(
       at.spec, style, data, work.joined, work.flags, work.coeff, budget, feature
     )
-  if result == j2Ok:
-    result = work.coeff.restore(at.bounds, quant, plane.placeOf(at), plane.samples)
+    if decoded in {j2Ok, j2DamagedData}:
+      result = work.coeff.restore(at.bounds, quant, plane.placeOf(at), plane.samples)
+    if result == j2Ok:
+      result = decoded
 
 proc rebuild[T: Sample](
     work: var Workspace,
@@ -173,7 +176,8 @@ proc rebuild[T: Sample](
     if result == j2Ok:
       result = ask(stop)
     if result == j2Ok:
-      result = fault.goOn(plane.reconstruct())
+      # It fails for coefficients of far more bit-planes than `quant.nim` lets a band have.
+      result = plane.reconstruct()
 
 proc write[T: Sample](
     work: var Workspace,
@@ -228,8 +232,8 @@ proc decodeTile*(
   ##
   ## `emitted` tells whether the pixels were written: all of the tile's, or else `dst` is as it was.
   ## They are after `j2Ok` and after one of `TileFaults`, where the tile holds what its bytes gave:
-  ## a block that is missing has zero coefficients, and one whose bytes end early goes on as
-  ## `decodeBlock` says. The first fault is the status. A tile without a usable tile-part returns
+  ## a block that is missing has zero coefficients, and one that is damaged or whose bytes end
+  ## early has what `decodeBlock` says. The first fault is the status. A tile without a usable tile-part returns
   ## `j2CutData`, and nothing is written.
   ##
   ## `stop` is asked before each code-block, before the wavelet of each component and before the

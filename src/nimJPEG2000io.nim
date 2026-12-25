@@ -261,11 +261,11 @@ proc decodeJ2k*(
   ##
   ## `written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after
   ## `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and
-  ## `j2DamagedData` when a part of the picture could be read: what is missing then has zero
-  ## coefficients, which gives blurred places, or the middle of the range where nothing is known.
+  ## `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage
+  ## keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
-  ## finds out: faults in the packets, a limit reached or a stop on the way, and a short `dst`. A
+  ## finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A
   ## limit or a stop is told also for a file that a peek calls cut or damaged.
   ##
   ## `decoder` changes nothing but the time a call takes.

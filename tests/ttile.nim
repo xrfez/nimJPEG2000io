@@ -20,6 +20,8 @@
 ## styles, and any one of the releases but that of the joined bytes, which one layer never needs.
 ## `channelsOfTheRequest` was seen to fail with the components given to `emit` as they stand, and
 ## with the first bytes of the file in place of all.
+## `wrongSymbol` was seen to fail with a wrong symbol that ended the tile, with the planes above it
+## not restored, and with the status not told.
 ## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane.
 
 import std/[assertions, importutils, math, sets]
@@ -671,6 +673,61 @@ proc channelsOfTheRequest() =
     doAssert value == 255 - plain[i]
   doAssert budget.freeMemory == Ample, "memory stays charged"
 
+proc fromPackets(picture: Picture, passes: int): seq[byte] =
+  ## The pixels when the block at 10 in the list has only so many of its passes.
+  privateAccess(Workspace)
+  var
+    work: Workspace
+    budget = budgetOf()
+    past = 0'i64
+    fault = j2Ok
+    feature: J2kFeature
+  result = newSeq[byte](picture.format.totalBytes)
+  doAssert work.start(picture.canvas, picture.styles, picture.plan, 0, budget, feature) ==
+    j2Ok
+  doAssert readPackets(
+    picture.data,
+    picture.index.parts[0].data,
+    work.components,
+    budget,
+    work.packets,
+    work.blocks,
+    past,
+    feature,
+  ) == j2Ok
+  work.blocks.list[10].spec.passes = typeof(BlockSpec().passes)(passes)
+  doAssert work.write(
+    int64, picture.data, picture.canvas, picture.plan, picture.format, picture.channels,
+    nil, budget, result, fault, feature,
+  ) == j2Ok
+  doAssert fault == j2Ok
+
+func squaredError(a, b: openArray[byte]): int =
+  result = 0
+  for i in 0 ..< a.len:
+    result += (int(a[i]) - int(b[i])) * (int(a[i]) - int(b[i]))
+
+proc wrongSymbol() =
+  ## A block with a wrong segmentation symbol keeps the planes above it: 22 of its 34 passes,
+  ## with this byte of its bytes changed. All other blocks are as they were.
+  let sound = opened("grey53segsym.j2k")
+  var damaged = sound
+  damaged.data[868] = damaged.data[868] xor 0x55
+  var
+    work: Workspace
+    budget = budgetOf()
+    whole, dst: seq[byte]
+    emitted: bool
+  doAssert sound.decoded(work, budget, whole, emitted) == j2Ok
+  doAssert sound.fromPackets(34) == whole
+  doAssert damaged.decoded(work, budget, dst, emitted) == j2DamagedData and emitted
+  doAssert dst == sound.fromPackets(22)
+  doAssert squaredError(dst, whole) * 2 < squaredError(sound.fromPackets(0), whole)
+  doAssert budget.freeMemory == Ample, "memory stays charged"
+  # Packets that end early are told first.
+  damaged.index.parts[0].data.len -= 30
+  doAssert damaged.decoded(work, budget, dst, emitted) == j2CutData and emitted
+
 proc faultsAndEnds() =
   ## No picture has two faults that the driver can tell apart, so the rule is asked itself.
   var fault = j2Ok
@@ -735,6 +792,7 @@ proc main*() =
   ownSettings()
   tileToPixels()
   channelsOfTheRequest()
+  wrongSymbol()
   faultsAndEnds()
   onlyWhatFitsIsKept()
 

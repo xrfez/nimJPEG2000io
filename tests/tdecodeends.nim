@@ -4,6 +4,7 @@
 ## that the fault is told; each of the three places that ask `stop`, and that nothing goes on after
 ## it; the check of the buffer before the decode; that a limit or a stop comes in place of a fault
 ## and takes its marker away; and that `written` follows the pixels and not the status.
+## `wrongSymbols` was seen to fail with a wrong symbol that ended the tile, and with one not told.
 
 import std/[assertions, sequtils]
 import nimJPEG2000io
@@ -107,6 +108,44 @@ proc damageStaysInItsBlock() =
     if got.pixels[i] != whole.pixels[i]:
       inc differing
   doAssert differing in 1 .. 150, $differing
+
+proc wrongSymbols() =
+  ## A wrong segmentation symbol is told, and spoils no more of the picture than its block does.
+  ## Each changed byte lies inside one block of the highest resolution: `First` in one of the top
+  ## rows, `Last` in one of the bottom right corner. What a block keeps is checked in ttile.nim.
+  const
+    RowBytes = 2 * 31
+    First = 697
+    Last = 1950
+  let
+    data = fixture("grey53segsym.j2k")
+    whole = data.decode.pixels
+
+  proc damaged(places: openArray[int], length = data.len): Decoded =
+    var bad = data[0 ..< length]
+    for at in places:
+      bad[at] = bad[at] xor 0x55
+    bad.decode
+
+  let
+    first = damaged([First])
+    last = damaged([Last])
+    both = damaged([First, Last])
+  for got in [first, last, both]:
+    doAssert got.r.status == j2DamagedData, $got.r.status
+    doAssert got.pixels.len == whole.len and got.pixels != whole
+  for i in 0 ..< whole.len:
+    let (row, column) = (i div RowBytes, i mod RowBytes)
+    if row >= 10:
+      doAssert first.pixels[i] == whole[i], "another block changed, at " & $i
+      doAssert both.pixels[i] == last.pixels[i]
+    if row < 30 or column < RowBytes div 2:
+      doAssert last.pixels[i] == whole[i], "another block changed, at " & $i
+      doAssert both.pixels[i] == first.pixels[i]
+  # The headers tell that the file is cut, before any block is decoded.
+  let cut = damaged([First], length = data.len - 30)
+  doAssert cut.r.status == j2CutData and cut.pixels.len == whole.len
+  doAssert cut.pixels != damaged([], length = data.len - 30).pixels
 
 proc questions() =
   ## J.10 has a block in each of two bands, one component and one tile: four questions.
@@ -297,6 +336,7 @@ proc main*() =
   cutJpxFiles()
   damagedBytes()
   damageStaysInItsBlock()
+  wrongSymbols()
   questions()
   stops()
   workLimits()
