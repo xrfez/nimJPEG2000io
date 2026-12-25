@@ -420,8 +420,8 @@ block damagedParts:
     (odd, j2BadHeader, 0xFF5F),
     (segment(0xFF5F, @[]), j2BadHeader, 0xFF5F),
     (segment(0xFF5F, newSeq[byte](8)), j2BadHeader, 0xFF5F),
-    (Ppt & poc(layersTo(3)), j2UnsupportedFeature, 0xFF61),
-    (poc(layersTo(3)) & Ppt, j2UnsupportedFeature, 0xFF61),
+    (Dco & poc(layersTo(3)), j2UnsupportedFeature, 0xFF70),
+    (poc(layersTo(3)) & Dco, j2UnsupportedFeature, 0xFF70),
   ]:
     let r = read(first & part(0, 1, 3, header = header) & last & Eoc, 1)
     r.expect(status, 3, marker, "damaged second part")

@@ -2,7 +2,8 @@
 ## memory and work, where the codestream's span starts and ends, and where a second reading of
 ## the same bytes is cut.
 ##
-## The seeds in `seeds/fmarkers` have a POC, which a minute from an empty corpus did not reach.
+## The seeds in `seeds/fmarkers` have a POC, which a minute from an empty corpus did not reach, or
+## a PPM in several segments, one of them with a number left out.
 ##
 ## Build and run from the project root:
 ##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
@@ -10,7 +11,8 @@
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fmarkers.nim
 ##   bin/fmarkers -max_len=512 -max_total_time=60 <corpus folder> tests/fuzz/seeds/fmarkers
 
-import ../../src/nimJPEG2000io/[budget, changes, coding, grid, markers, order, types]
+import
+  ../../src/nimJPEG2000io/[budget, changes, coding, grid, markers, order, packed, types]
 
 const Prefix = 6
 
@@ -34,9 +36,10 @@ proc read(data: openArray[byte], span: Span): Outcome {.raises: [].} =
   result = Outcome()
   result.status =
     readMainHeader(data, span, budget, result.canvas, result.styles, result.header)
-  var main = result.styles.main
+  var styles = result.styles
   let components = int64(result.canvas.components.len) * sizeof(Component)
-  doAssert release(main, budget) == j2Ok, "more given back than charged"
+  doAssert release(styles.main, budget) == j2Ok, "more given back than charged"
+  doAssert release(styles.ppm, budget) == j2Ok, "more given back than charged"
   doAssert budget.charge(costMemory, 128 * int64(data[0]) - components) == j2Ok,
     "memory stays charged"
 
@@ -63,6 +66,15 @@ proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
       doAssert extent.first in 0 ..< extent.past and extent.past <= most,
         "an empty volume"
   doAssert changesOf(r.styles, 0) == r.styles.main.changes
+  for i, segment in r.styles.ppm.segments:
+    doAssert segment.id in r.styles.ppm.numbers, "a PPM whose number was not kept"
+    doAssert i == 0 or r.styles.ppm.segments[i - 1].id < segment.id, "PPM out of order"
+    let start = segment.bytes.offset
+    doAssert segment.bytes.len > 0 and
+      start + segment.bytes.len <= span.offset + span.len,
+      "a PPM of nothing or past the codestream"
+    doAssert data[int(start) - 1] == segment.id, "a PPM of another number"
+  doAssert r.styles.packed.len == 0
   if r.status == j2Ok:
     doAssert whole and r.styles.main.hasCod and r.styles.main.hasQuant,
       "records missing"

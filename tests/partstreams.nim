@@ -11,7 +11,7 @@ const
   BadCod* = @[0xFF'u8, 0x52, 0, 12, 0, 5, 0, 1, 0, 1, 4, 4, 0, 1]
     ## Has a progression that does not exist.
   Com* = @[0xFF'u8, 0x64, 0, 5, 0, 1, 0x41]
-  Ppt* = @[0xFF'u8, 0x61, 0, 3, 0] ## A feature that is refused by name.
+  Dco* = @[0xFF'u8, 0x70, 0, 3, 0] ## A marker of Part 2, which is refused by name.
   Lead* = @[0xFF'u8, 0x4F] ## Stands for the main header.
   Ample* = 100_000_000'i64 ## A limit that nothing here reaches.
 

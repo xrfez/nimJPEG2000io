@@ -8,6 +8,7 @@
 ## `regions` was seen to fail with RGN refused, and with a CAP behind an RGN called bad,
 ## `orderChanges` with POC refused, with a second one read, and with its volumes kept when the
 ## other lists are dropped.
+## `highThroughput` was seen to fail with COD read without the extensions that CAP signals.
 ## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
@@ -29,7 +30,7 @@ const
   Example = Soc & Siz & Qcd & Cod & Sot
   SotAt = 0o104
   Com = @[0xFF'u8, 0x64, 0, 5, 0, 1, 0x41]
-  Ppm = @[0xFF'u8, 0x60, 0, 5, 0, 0, 0] ## A feature that is refused by name.
+  Dco = @[0xFF'u8, 0x70, 0, 5, 0, 0, 0] ## A marker of Part 2, which is refused by name.
   AmpleWork = 1_000_000'i64
   AmpleMemory = 1_000_000'i64
   Ample = 100_000_000'i64
@@ -375,20 +376,22 @@ block onlyComments:
   doAssert read(Soc & Siz, work = 42).status == j2LimitReached, "SIZ was not charged"
 
 block notBuiltYet:
-  let r = refused(Soc & Siz & Ppm & Cod & Qcd & Sot, j2fPpm, 0xFF60, "refusal")
+  let r = refused(Soc & Siz & Dco & Cod & Qcd & Sot, j2fPart2AnnexB, 0xFF70, "refusal")
   # The walk goes on, so that a peek can still tell the coding styles.
   doAssert r.styles == read(Example).styles, "styles after a refusal were not read"
-  doAssert r.header.sot == SotAt + Ppm.len
-  discard refused(Soc & Siz & Ppm, j2fPpm, 0xFF60, "refusal, then cut")
-  discard refused(Soc & Siz & Ppm & Sot, j2fPpm, 0xFF60, "refusal, then no COD")
-  var long = Soc & Siz & Ppm
+  doAssert r.header.sot == SotAt + Dco.len
+  discard refused(Soc & Siz & Dco, j2fPart2AnnexB, 0xFF70, "refusal, then cut")
+  discard refused(Soc & Siz & Dco & Sot, j2fPart2AnnexB, 0xFF70, "refusal, then no COD")
+  var long = Soc & Siz & Dco
   for i in 1 .. 1000:
     long.add Com
   let limited = read(long, work = 60)
-  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fPpm,
+  doAssert limited.status == j2UnsupportedFeature and
+    limited.header.feature == j2fPart2AnnexB,
     "a limit took the place of a refusal: " & $limited.status
-  let first = Soc & Siz & Ppm & segment(0xFF76, @[0'u8])
-  discard refused(first & Cod & Qcd & Sot, j2fPpm, 0xFF60, "the first refusal counts")
+  let first = Soc & Siz & Dco & segment(0xFF76, @[0'u8])
+  discard
+    refused(first & Cod & Qcd & Sot, j2fPart2AnnexB, 0xFF70, "the first refusal counts")
 
 block highThroughput:
   const Part15 = 0x0002_0000'u32
@@ -399,6 +402,15 @@ block highThroughput:
     let r = refused(data, j2fHighThroughput, 0xFF50, "Part 15")
     doAssert r.header.extensions == {extHt} and r.header.pcap == Part15
     doAssert r.styles.main.cod.coding.blockCoder == blockHt, "COD read without CAP"
+
+  # Upper bits of 10 mean nothing to T.814, and nothing at all without a CAP (Table A.19).
+  htCod[12] = 0x80
+  let behind = read(Soc & rsiz(0x4000) & capabilities(Part15, 1) & htCod & Qcd & Sot)
+  doAssert behind.status == j2UnsupportedFeature and
+    behind.header.feature == j2fHighThroughput
+  doAssert not behind.styles.main.hasCod, "a COD behind CAP read without the extension"
+  let alone = read(Soc & Siz & htCod & Qcd & Sot)
+  doAssert alone.status == j2Ok and alone.styles.main.cod.coding.blockCoder == blockMq
 
   # Capabilities of other parts matter only when Rsiz says the picture needs them.
   let other = capabilities(0x8000_0001'u32, 2)
@@ -452,11 +464,14 @@ block partTwo:
       let start = Soc & rsiz(value)
       let message = "Part 2 marker, Rsiz " & $value
       discard refused(start & Cod & extra & Qcd & Sot, feature, code, message)
-      let more = extra & segment(0xFF70, @[0'u8]) & Ppm
+      let more = extra & segment(0xFF70, @[0'u8]) & Dco
       discard
         refused(start & more & Cod & Qcd & Sot, feature, code, message & ", first")
     discard refused(
-      Soc & Siz & Ppm & extra & Cod & Qcd & Sot, j2fPpm, 0xFF60, "PPM before Part 2"
+      Soc & Siz & Dco & extra & Cod & Qcd & Sot,
+      j2fPart2AnnexB,
+      0xFF70,
+      "DCO before another",
     )
     var named = j2fUnspecified
     doAssert part2Feature(uint16(code), named) and named == feature, "lookup"
@@ -545,8 +560,8 @@ block componentSettings:
 
   # Behind a refusal they are read on, and a header that stops early leaves them in order.
   for tail in [Sot, @[], @[0'u8, 0]]:
-    let r = read(Soc & siz & coc(2, 3) & Ppm & coc(0, 3) & Cod & Qcd & tail)
-    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fPpm
+    let r = read(Soc & siz & coc(2, 3) & Dco & coc(0, 3) & Cod & Qcd & tail)
+    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fPart2AnnexB
     doAssert r.styles.main.codings.mapIt(int(it.id)) == @[0, 2]
   # What CAP and Rsiz signal changes how a COC is read.
   let ht = read(

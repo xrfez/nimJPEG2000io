@@ -218,11 +218,11 @@ const Refused = {
   "grey53eph": j2fEph,
   "grey53sopeph": j2fMultipleLayers,
   "grey53sopephtiles": j2fMultipleTiles,
-  "grey53ppm": j2fPpm,
-  "grey53ppt": j2fPpt,
+  "grey53ppm": j2fMultipleTiles,
+  "grey53ppt": j2fMultipleTiles,
   "grey53pptsplit": j2fPpt,
-  "grey53pptparts": j2fPpt,
-  "grey53pptsop": j2fPpt,
+  "grey53pptparts": j2fMultipleTiles,
+  "grey53pptsop": j2fMultipleTiles,
   "grey53roi": j2fRgn,
   "grey53roitile": j2fMultipleTiles,
   "grey53roiwholecomponent": j2fRgn,
@@ -713,11 +713,12 @@ proc orderOfFaults() =
   let tiled = siz(2, 9, @[Grey8], tileWidth = 1)
   let opacity = box("cdef", be(1, 2) & be(0, 2) & be(1, 2) & be(0, 2))
   # A marker that is refused comes before all that is found out later, and is named.
-  let ppm = "\xFF\x60\x00\x03\x00"
-  let refusedMarker = siz(1, 9, @[Deep, Deep]) & ppm & Quantisation & Coding & Tile
-  let r =
-    refusedMarker.expect(j2UnsupportedFeature, j2fPpm, options = J2kOptions(reduce: 9))
-  doAssert r.marker == 0xFF60
+  let dco = "\xFF\x70\x00\x03\x00"
+  let refusedMarker = siz(1, 9, @[Deep, Deep]) & dco & Quantisation & Coding & Tile
+  let r = refusedMarker.expect(
+    j2UnsupportedFeature, j2fPart2AnnexB, options = J2kOptions(reduce: 9)
+  )
+  doAssert r.marker == 0xFF70
   # So does a change of the packet order come before a reduction and what the pixels refuse,
   # but the plan that refuses it knows no marker.
   let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
@@ -799,6 +800,20 @@ proc regionsOfInterest() =
       else:
         data.expect(j2UnsupportedFeature, j2fRgn)
 
+proc packedHeaders() =
+  ## Packet headers in PPM or PPT are refused by the plan, which knows no marker.
+  let start = siz(1, 9, @[Grey8]) & Coding & Quantisation
+  let ppm = "\xFF\x60" & be(8, 2) & "\x00" & be(1, 4) & "\xC7"
+  # Also when the bytes of a count are missing: they may only cost a part of the picture.
+  for packed in [ppm, "\xFF\x60" & be(7, 2) & "\x00" & be(1, 4)]:
+    let r = (start & packed & Tile).expect(j2UnsupportedFeature, j2fPpm)
+    doAssert r.marker == 0 and r.info.output.height == 9
+  doAssert (start & ppm & ppm & Tile).expect(j2BadHeader).marker == 0xFF60
+  let tile = tileWith("\xFF\x61" & be(4, 2) & "\x00\xC7")
+  doAssert (start & tile).expect(j2UnsupportedFeature, j2fPpt).marker == 0
+  # Both are bad in the tile-part, which is told when nothing else is in the way.
+  (start & ppm & tile).expect(j2UnsupportedFeature, j2fPpm)
+
 proc highThroughputStyles() =
   ## A block style with the bit of High-throughput blocks is refused also when no CAP announces
   ## them, wherever it stands, for all three components or for one.
@@ -879,6 +894,7 @@ proc main*() =
   shortStreams()
   orderOfFaults()
   regionsOfInterest()
+  packedHeaders()
   highThroughputStyles()
   inventedInfo()
 

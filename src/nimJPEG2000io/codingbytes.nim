@@ -4,7 +4,8 @@
 ## T.800 reserves returns `j2BadHeader`, unless the file signals the extension it belongs to:
 ## then it is kept under an enum value of its own, with the number as signalled beside it.
 ## The bit of High-throughput blocks is kept whether or not the file signals them, for whoever
-## decodes to refuse.
+## decodes to refuse. The one above it is passed over when it stands alone in a file that does
+## not signal them: T.800 Table A.19 lets a decoder ignore both.
 
 import ./[budget, coding, source, types]
 
@@ -93,6 +94,9 @@ proc readCoding(
     extensions: set[CodingExtension],
     coding: var CodingParams,
 ): J2kStatus {.raises: [].} =
+  ## Reads SPcod or SPcoc, whose fixed part is there. Of the two upper bits of the code-block
+  ## style, which T.800 Table A.19 lets a decoder ignore, 0x80 alone is passed over without
+  ## `extHt` and bad with it, and 0x40 is always kept.
   var levels, width, height, flags, wavelet: uint8
   discard cursor.readU8(data, levels)
   discard cursor.readU8(data, width)

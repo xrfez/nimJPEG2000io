@@ -2,7 +2,8 @@
 ## budgets for memory and work, the number of tiles, the extensions the main header signalled,
 ## where the codestream's span ends, and where a second reading of the same bytes is cut.
 ##
-## The seeds in `seeds/fparts` have a POC, which a minute from an empty corpus did not reach.
+## The seeds in `seeds/fparts` have a POC, which a minute from an empty corpus did not reach, or
+## PPT segments. A PPM is for `fpacked.nim`.
 ##
 ## Build and run from the project root:
 ##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
@@ -10,7 +11,7 @@
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fparts.nim
 ##   bin/fparts -max_len=512 -max_total_time=60 <corpus folder> tests/fuzz/seeds/fparts
 
-import ../../src/nimJPEG2000io/[budget, coding, grid, markers, parts, types]
+import ../../src/nimJPEG2000io/[budget, coding, grid, markers, packed, parts, types]
 
 const Prefix = 9
 
@@ -119,9 +120,29 @@ proc checkTiles(r: Outcome) {.raises: [].} =
       doAssert region.id == 0, "a region of a component that is not there"
     doAssert i == 0 or r.styles.tiles[i - 1].id < own.id, "styles out of order"
 
+proc checkPacked(r: Outcome) {.raises: [].} =
+  ## What a tile has of PPT lies in the headers of its usable parts, in their order.
+  for i, own in r.styles.packed:
+    doAssert i == 0 or r.styles.packed[i - 1].id <= own.id,
+      "packet headers out of order"
+    doAssert r.index.find(own.id) >= 0, "packet headers of a tile without a part"
+  for tile in r.index.tiles:
+    var number = 0 # Of the part that holds the span.
+    for i in r.styles.headersOf(tile.tile):
+      let span = r.styles.packed[i].span
+      var holder = -1
+      for part in r.index.partsOf(tile.tile):
+        let stop = part.header.offset + part.header.len
+        if span.offset > part.header.offset and span.offset + span.len <= stop:
+          holder = int(part.number)
+      doAssert span.len > 0 and holder >= number, "a span outside its parts"
+      doAssert holder < int(tile.usable), "packet headers of an unusable part"
+      number = holder
+
 proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
   checkParts(data, span, r)
   checkTiles(r)
+  checkPacked(r)
   if r.status == j2UnsupportedFeature:
     doAssert r.index.feature in PartsUnsupportedFeatures and r.index.marker != 0
   elif r.status == j2Ok:

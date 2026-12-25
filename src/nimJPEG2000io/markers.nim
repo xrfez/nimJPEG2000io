@@ -3,7 +3,7 @@
 ## and the walk goes on, so that the records still tell the whole header.
 
 import std/bitops
-import ./[budget, changes, coding, codingbytes, grid, source, types]
+import ./[budget, changes, coding, codingbytes, grid, packed, source, types]
 
 const
   # The markers of T.800 Table A.2.
@@ -52,7 +52,7 @@ const
   }
 
   MarkersUnsupportedFeatures* =
-    {j2fPpm, j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified} + Part2MarkerFeatures
+    {j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified} + Part2MarkerFeatures
     ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
     ## Part 2 as Rsiz signals it and for its quantisation markers, `j2fUnspecified` for a
     ## capability of a part unknown here. A marker of Part 2 is refused whatever Rsiz says.
@@ -284,6 +284,7 @@ proc collect(
     components: int,
     budget: var Budget,
     styles: var CodingHeader,
+    ppm: var PackedSeries,
     header: var MainHeader,
 ): J2kStatus =
   ## Hands one segment after SIZ to its reader, refuses it by name, or passes over it.
@@ -314,7 +315,7 @@ proc collect(
   of MarkerPoc:
     result = readPoc(data, segment.content, components, 0, budget, styles)
   of MarkerPpm:
-    header.refuse(j2fPpm, segment.marker)
+    result = readPacked(data, segment.content, budget, ppm)
   of MarkerSoc, MarkerSiz, MarkerPlt, MarkerPpt, MarkerSop, MarkerEph, MarkerSod,
       MarkerEoc:
     # T.800 Table A.2: not in a main header, or not a second time.
@@ -341,6 +342,7 @@ proc walkSegments(
     components: int,
     budget: var Budget,
     styles: var CodingHeader,
+    ppm: var PackedSeries,
     header: var MainHeader,
 ): J2kStatus =
   result = j2Ok
@@ -353,7 +355,7 @@ proc walkSegments(
       header.sot = start
       result = checkComplete(styles, header)
     elif result == j2Ok:
-      result = collect(data, segment, components, budget, styles, header)
+      result = collect(data, segment, components, budget, styles, ppm, header)
 
 proc readMainHeader*(
     data: openArray[byte],
@@ -363,15 +365,15 @@ proc readMainHeader*(
     styles: var CodingSet,
     header: var MainHeader,
 ): J2kStatus {.raises: [].} =
-  ## Reads the main header of the codestream in `span` into `canvas`, `styles.main` and `header`,
-  ## and gives the place of the first tile-part in `header.sot`.
-  ## All three records are filled anew; `release` of `styles.main` comes first when it still holds
-  ## a charge. They keep what was read when something stops the reading. The canvas is empty or
-  ## valid. The memory of its components stays charged to the budget whenever the canvas is filled,
-  ## on success and on failure alike. So does that of the lists of `styles.main`, until its
-  ## `release` returns it.
-  ## A region of interest (RGN) and a change of the packet order (POC) are read and not refused
-  ## here: `resolve` tells them, and `plan` refuses them.
+  ## Reads the main header of the codestream in `span` into `canvas`, `styles.main`, `styles.ppm`
+  ## and `header`, and gives the place of the first tile-part in `header.sot`.
+  ## All of them are filled anew; `release` of `styles.main` and of `styles.ppm` comes first when
+  ## one still holds a charge. They keep what was read when something stops the reading. The canvas
+  ## is empty or valid. The memory of its components stays charged to the budget whenever the
+  ## canvas is filled, on success and on failure alike. So does that of the lists of `styles.main`
+  ## and of `styles.ppm`, until the `release` of each returns it.
+  ## A region of interest (RGN), a change of the packet order (POC) and packed packet headers
+  ## (PPM) are read and not refused here: `resolve` tells them, and `plan` refuses them.
   ## The places of CAP and PRF right after SIZ (T.800 A.5.2 and A.5.3) are not enforced, but for
   ## CAP before COD, COC, QCD and QCC: what CAP signals changes how those are read, while no
   ## other reading here depends on either place.
@@ -383,16 +385,18 @@ proc readMainHeader*(
   ## - `j2BadHeader` for an illegal value or length, a marker out of place, a missing or
   ##   second SIZ, COD or QCD, a second POC, and a COC, QCC or RGN for a component that is not
   ##   there or has one already. A second one of these three shows only at the header's end:
-  ##   `header.marker` is then SOT, and all lists of `styles.main` are empty. A file that uses
-  ##   Part 2 without announcing it in Rsiz can get this status too: a COD, COC, QCD, QCC or RGN
-  ##   only Part 2 allows is called bad when it stands before the first marker of Part 2;
+  ##   `header.marker` is then SOT, and all lists of `styles.main` are empty. Also for what
+  ##   `readPacked` calls bad in a PPM. A file that uses Part 2 without announcing it in Rsiz can
+  ##   get this status too: a COD, COC, QCD, QCC or RGN only Part 2 allows is called bad when it
+  ##   stands before the first marker of Part 2;
   ## - `j2InvalidRequest` for a span with a negative offset or length, and for a `styles.main`
-  ##   that still holds the charge of a call before, which leaves the records and the budget as
-  ##   they were;
+  ##   or `styles.ppm` that still holds the charge of a call before, which leaves the records and
+  ##   the budget as they were;
   ## - `j2LimitReached` when the budget lacks the work, or the memory for the components, for
-  ##   the settings of single ones, for the changes of the packet order or to sort the settings.
-  ##   In the last case all lists of `styles.main` are empty.
-  if styles.main.overrideBytes != 0:
+  ##   the settings of single ones, for the changes of the packet order, for the PPM segments or
+  ##   to sort the settings or those segments. When it cannot sort, all lists of `styles.main`
+  ##   are empty, or that of `styles.ppm`.
+  if styles.main.overrideBytes != 0 or styles.ppm.charged != 0:
     # Emptied now, they could never give their charge back.
     result = j2InvalidRequest
   else:
@@ -404,11 +408,12 @@ proc readMainHeader*(
     if result == j2Ok:
       result = cursor.readStart(data, budget, canvas, header)
       if result == j2Ok:
-        result =
-          cursor.walkSegments(data, canvas.components.len, budget, styles.main, header)
+        result = cursor.walkSegments(
+          data, canvas.components.len, budget, styles.main, styles.ppm, header
+        )
         # Also what stopped early is left in order.
-        let finished = styles.main.finish(budget)
-        if result == j2Ok:
-          result = finished
+        for finished in [styles.main.finish(budget), styles.ppm.finish(budget)]:
+          if result == j2Ok:
+            result = finished
       if header.refused:
         result = j2UnsupportedFeature

@@ -1,7 +1,7 @@
 ## The records of a header's coding and quantisation settings, regions of interest and changes of
-## the packet order, with the lists of single components' settings and their charge, and the style
-## of one tile-component resolved from them. `codingbytes.nim` and `changes.nim` read the segments
-## that fill them.
+## the packet order, with the lists of single components' settings and their charge, where the
+## packet headers stand, and the style of one tile-component resolved from them.
+## `codingbytes.nim`, `changes.nim` and `packed.nim` read the segments that fill them.
 
 import std/[algorithm, bitops]
 import ./[budget, types]
@@ -165,11 +165,42 @@ type
     id*: uint16
     header*: CodingHeader
 
-  CodingSet* = object ## Signalled styles from the main header and tiles with overrides.
+  HeaderPlace* = enum
+    ## Where the packet headers of a tile stand.
+    headersInPackets ## Each before the bytes of its packet (T.800 B.10).
+    headersInMain ## In the PPM segments of the main header (T.800 A.7.4).
+    headersInParts ## In the PPT segments of its tile-parts (T.800 A.7.5).
+
+  PackedSegment* = object ## What one PPM or PPT holds.
+    id*: uint8 ## Its number among those of its header (Zppm, Zppt).
+    bytes*: Span ## All behind the number, at least one byte.
+
+  PackedSeries* = object
+    ## The PPM segments of a main header, or the PPT of one tile-part.
+    segments*: seq[PackedSegment]
+      ## In the order of the file until `packed.finish`, then in ascending order of id, which can
+      ## leave numbers out.
+    numbers*: set[uint8]
+      ## The numbers that were read. They stay when the segments are released, so that a header
+      ## that had some never passes for one without.
+    charged*: int64 ## Bytes charged for `segments`.
+
+  PackedSpan* = object ## A run of bytes with packet headers of one tile.
+    id*: uint16 ## The tile's place in raster order.
+    span*: Span ## Never empty.
+
+  CodingSet* = object
+    ## Signalled styles from the main header and tiles with overrides, and the packet headers
+    ## that stand apart from their packets.
     main*: CodingHeader
     tiles*: seq[TileCoding]
       ## In ascending order of id, one entry an id. `resolve` relies on it.
-    tilesReleased: bool ## `tiles` is empty because `releaseTiles` dropped what it held.
+    ppm*: PackedSeries ## The PPM segments of the main header.
+    packed*: seq[PackedSpan]
+      ## The packet headers of the tiles, from PPM or PPT. In ascending order of id, those of one
+      ## tile in the order of its packets. `resolve` relies on it. See `packed.headersOf`.
+    tilesReleased: bool
+      ## `tiles` and `packed` are empty because `releaseTiles` dropped what they held.
 
   Style* = object ## Effective coding and quantisation for one tile-component.
     packets*: PacketStyle
@@ -178,6 +209,9 @@ type
     hasChanges*: bool
       ## A POC gives the order of the tile's packets, and `packets.progression` counts for
       ## nothing. See `changes.changesOf`.
+    headers*: HeaderPlace
+      ## Where the headers of the tile's packets stand. Outside the packets, `packed.headersOf`
+      ## tells where.
     quant*: Quantisation ## One step for each sub-band, derived steps written out.
     region*: Region
       ## The region of interest, whose shift stands on top of the bit-planes that `quant` gives.
@@ -292,15 +326,18 @@ proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises:
     header = CodingHeader(released: true)
 
 proc clearTiles*(styles: var CodingSet) {.raises: [].} =
-  ## Makes `styles.tiles` ready to be filled anew. No charge is given back.
+  ## Makes `styles.tiles` and `styles.packed` ready to be filled anew. No charge is given back.
   styles.tiles = @[]
+  styles.packed = @[]
   styles.tilesReleased = false
 
 proc releaseTiles*(styles: var CodingSet) {.raises: [].} =
-  ## Drops the settings of the tiles, whose charge the caller has given back. `resolve` refuses
-  ## every tile from then on, until `clearTiles`: with the main header alone, a tile whose own
-  ## settings are gone would pass for one that never had any.
+  ## Drops the settings of the tiles and where their packet headers stand, whose charge the
+  ## caller has given back. `resolve` refuses every tile from then on, until `clearTiles`: with
+  ## the main header alone, a tile whose own settings are gone would pass for one that never had
+  ## any.
   styles.tiles = @[]
+  styles.packed = @[]
   styles.tilesReleased = true
 
 proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
@@ -439,13 +476,27 @@ func bitPlanes*(quant: Quantisation, band: int): int {.raises: [].} =
   if band >= 0 and band < quant.count:
     result = max(int(quant.guardBits) + int(quant.steps[band].exponent) - 1, 0)
 
+proc findHeaders(
+    styles: CodingSet, tile: uint16, budget: var Budget, place: var HeaderPlace
+): J2kStatus {.raises: [].} =
+  ## Tells where the packet headers of a tile stand. A PPM holds those of all tiles (T.800 A.7.4).
+  result = j2Ok
+  if styles.ppm.numbers != {}:
+    place = headersInMain
+  else:
+    var index: int
+    result = findOverride(styles.packed, tile, budget, index)
+    if result == j2Ok and index >= 0:
+      place = headersInParts
+
 proc resolve*(
     styles: CodingSet, tile, component: uint16, budget: var Budget, style: var Style
 ): J2kStatus {.raises: [].} =
   ## Resolves coding and quantisation, each on its own, in the order tile component, tile
   ## default, main component, main default, and the region of interest in the order tile, main
-  ## header, none. Neither a region nor a change of the packet order is refused here: whoever
-  ## decodes has to look at `Style.region` and `Style.hasChanges`.
+  ## header, none. Neither a region, nor a change of the packet order, nor packet headers that
+  ## stand apart are refused here: whoever decodes has to look at `Style.region`,
+  ## `Style.hasChanges` and `Style.headers`.
   ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
   ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than
@@ -471,6 +522,8 @@ proc resolve*(
             result = j2BadHeader
           else:
             result = apply(styles.tiles[index].header, component, budget, resolved)
+    if result == j2Ok:
+      result = styles.findHeaders(tile, budget, resolved.headers)
     if result == j2Ok:
       if matches(resolved.coding.wavelet, resolved.quant.kind):
         let signalled = resolved.quant
