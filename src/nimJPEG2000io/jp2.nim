@@ -31,7 +31,7 @@ const
   ImageHeaderLen = 14'u64 # T.800 I.5.3.1: 22 bytes with the box's header.
   EnumeratedMethod = 1'u8 # T.800 Table I.9.
   ProfileMethod = 2'u8
-  ColourFieldsLen = 3'i64 # METH, PREC and APPROX.
+  AnyProfileMethod = 3'u8 # T.801 Table M.22.
 
 type
   ImageHeader* = object
@@ -58,6 +58,24 @@ type
       ## Others are not defined by T.800.
     profile*: Span ## The ICC profile, unchecked.
 
+  ColourSpec* = object
+    ## One colour box of the header, as a walk over all of them gives it.
+    meth*: uint8
+      ## How the box names the colour space: 1 by a number, 2 by an ICC profile of the
+      ## restricted sort that T.800 knows, 3 by any ICC profile (T.801 Table M.22). Of a box
+      ## with another method nothing else is given.
+    precedence*: int8 ## The box to prefer has the highest. A JP2 file should have 0.
+    approximation*: uint8
+      ## How close the box comes to the true colours: 1 exact, 2 very good, 3 reasonable,
+      ## 4 poor. A JP2 file should have 0.
+    colour*: Colour
+
+  ColourCursor* = object
+    ## A walk over the colour boxes of a header. One that was never started is over.
+    boxes: BoxCursor
+    allMethods: bool # Gives a box also when its method is not known.
+    cut: bool # The data ends inside the header, so colours may be lost.
+
   Wrapper* = object
     ## What stands around the codestream. A recorded box has its content as a span. Its
     ## offset is 0 when the box is missing.
@@ -69,8 +87,12 @@ type
     cut*: bool
       ## The data ends before the jp2c box does. Always false for a bare codestream and for
       ## a box that runs to the end of the file: there only the codestream's reader can tell.
+    headerBox*: Box
+      ## jp2h, which `initColourCursor` starts from. Zero until its first child was read.
     header*: ImageHeader
     colour*: Colour
+      ## The first colour that we understand, or else the first number. `initColourCursor`
+      ## starts a walk over all of them.
     bitDepths*: Span ## bpcc
     palette*: Span ## pclr
     componentMap*: Span ## cmap
@@ -183,48 +205,49 @@ proc readImageHeader(
     result = j2Ok
 
 proc readColour(
-    data: openArray[byte], content: Span, colour: var Colour
+    data: openArray[byte], content: Span, anyProfile: bool, spec: var ColourSpec
 ): J2kStatus {.raises: [].} =
-  ## Reads the content of a whole colr box. One with an unknown method leaves `colour` alone,
-  ## whatever else it holds (T.800 Table I.9).
+  ## Reads the content of a whole colr box anew into `spec`. One with an unknown method gives
+  ## the method alone, whatever else it holds (T.800 Table I.9). Method 3 is known only with
+  ## `anyProfile`. A box too short for its fields is `j2BadBox`, and gives no colour.
   var reader: Cursor
-  var meth = 0'u8
+  spec = ColourSpec()
   discard initCursor(data, content.offset, content.len, reader)
-  result = reader.readU8(data, meth)
-  if result == j2Ok:
-    case meth
-    of EnumeratedMethod:
+  result = reader.readU8(data, spec.meth)
+  if result == j2Ok and (
+    spec.meth in [EnumeratedMethod, ProfileMethod] or
+    (anyProfile and spec.meth == AnyProfileMethod)
+  ):
+    var precedence = 0'u8
+    result = reader.readU8(data, precedence)
+    spec.precedence = cast[int8](precedence) # Two's complement.
+    if result == j2Ok:
+      result = reader.readU8(data, spec.approximation)
+    if result == j2Ok and spec.meth == EnumeratedMethod:
       var number = 0'u32
-      result = reader.skip(ColourFieldsLen - 1)
+      result = reader.readU32(data, number)
       if result == j2Ok:
-        result = reader.readU32(data, number)
-      if result == j2Ok:
-        colour = Colour(kind: ckEnumerated, number: number)
-    of ProfileMethod:
-      if content.len > ColourFieldsLen:
-        let profile = Span(
-          offset: content.offset + ColourFieldsLen, len: content.len - ColourFieldsLen
-        )
-        colour = Colour(kind: ckProfile, profile: profile)
-      else:
-        result = j2BadBox
+        spec.colour = Colour(kind: ckEnumerated, number: number)
+    elif result == j2Ok and reader.remaining > 0:
+      spec.colour = Colour(kind: ckProfile)
+      result = reader.take(reader.remaining, spec.colour.profile)
     else:
-      discard
+      result = j2BadBox
   if result == j2CutData:
     result = j2BadBox # The box is whole, so its own length is too small for its fields.
 
 proc chooseColour(
-    data: openArray[byte], content: Span, colour: var Colour
+    data: openArray[byte], content: Span, wrapper: var Wrapper
 ): J2kStatus {.raises: [].} =
   ## Keeps the first colour we understand, or else the first enumerated number. T.800
   ## I.5.3.3 has a reader ignore all colour boxes after the first; a JPX file read as JP2
   ## may put a colour of Part 2 there, before one that we understand.
   result = j2Ok
-  if not colour.understood:
-    var candidate: Colour
-    result = readColour(data, content, candidate)
-    if candidate.understood or colour.kind == ckNone:
-      colour = candidate
+  if not wrapper.colour.understood:
+    var candidate: ColourSpec
+    result = readColour(data, content, wrapper.form == j2wJpx, candidate)
+    if candidate.colour.understood or wrapper.colour.kind == ckNone:
+      wrapper.colour = candidate.colour
 
 func recordOnce(span: var Span, content: Span) =
   if not span.recorded:
@@ -245,7 +268,7 @@ proc recordChild(
   else:
     case box.kind
     of ColourBox:
-      result = chooseColour(data, box.content, wrapper.colour)
+      result = chooseColour(data, box.content, wrapper)
     of BitDepthsBox:
       wrapper.bitDepths.recordOnce(box.content)
     of PaletteBox:
@@ -291,6 +314,8 @@ proc readHeaderBoxes(
         result = readImageHeader(data, box, wrapper.header)
         if jpx and result == j2Ok and wrapper.header.compression != Jpeg2000Compression:
           plain = false
+      if result == j2Ok and not imageHeaderRead:
+        wrapper.headerBox = parent
       imageHeaderRead = true
   if result == j2CutData and parent.missing == 0:
     # Nothing is cut inside a whole parent: its children have simply ended. One that runs to
@@ -460,3 +485,57 @@ proc unwrap*(
     result = readBoxes(data, budget, wrapper) # A cut signature is a cut box there.
   else:
     result = j2NotJpeg2000
+
+proc initColourCursor*(
+    data: openArray[byte], wrapper: Wrapper, cursor: var ColourCursor
+): J2kStatus {.raises: [].} =
+  ## Starts a walk over the colour boxes of the jp2h box that `unwrap` found in the same
+  ## `data`, whatever status it gave. Without such a box the walk is over at once.
+  ## `j2InvalidRequest` and `j2CutData` are for a `wrapper` that is not of this `data`.
+  cursor =
+    ColourCursor(allMethods: wrapper.form == j2wJpx, cut: wrapper.headerBox.missing > 0)
+  result = initBoxCursor(data, wrapper.headerBox, cursor.boxes)
+
+proc next*(
+    cursor: var ColourCursor,
+    data: openArray[byte],
+    budget: var Budget,
+    spec: var ColourSpec,
+    done: var bool,
+): J2kStatus {.raises: [].} =
+  ## Gives the next colour box of the header, in the file's order. Pass the same `data`
+  ## throughout. Costs one unit of work for each box of the header on the way, and no memory.
+  ##
+  ## Boxes with the methods 1 to 3 are given for every file, others for a JPX file only (T.800
+  ## Table I.9 has a reader of JP2 ignore them). A box too short for its fields is passed over.
+  ##
+  ## - `j2Ok`: `spec` is a colour, or `done` is true and the walk is over.
+  ## - `j2CutData`: the data ends inside the header, so there may have been more colours. A
+  ##   box that is cut itself is not given.
+  ## - `j2BadBox`: a box length is not legal.
+  ## - `j2LimitReached`: `budget` refuses a box. The walk stands before that box and can go on
+  ##   with another budget.
+  ##
+  ## The faults end the walk: `done` is true, and a further call gives `j2Ok` and no colour.
+  ## `spec` changes only when a colour is given. No status of a walk is the picture's:
+  ## `unwrap` tells that.
+  var
+    box: Box
+    found = false
+  result = j2Ok
+  done = false
+  while result == j2Ok and not found and not done:
+    result = cursor.boxes.next(data, budget, box, done)
+    if result == j2Ok and not done and box.kind == ColourBox:
+      var candidate: ColourSpec
+      if readColour(data, box.content, anyProfile = true, candidate) == j2Ok:
+        found = cursor.allMethods or candidate.colour.kind != ckNone
+        if found:
+          spec = candidate
+      elif box.toEnd:
+        result = j2CutData # Nothing says that the file holds all of it.
+  if done and result == j2Ok and cursor.cut:
+    result = j2CutData
+  if result notin {j2Ok, j2LimitReached}:
+    cursor = ColourCursor()
+    done = true

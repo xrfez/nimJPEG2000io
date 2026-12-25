@@ -339,3 +339,56 @@ block workLimit:
   doAssert (Start & Header & long & Stream).unwrapped(wrapper, 1000) == j2LimitReached
   doAssert (Start & Header & long & Stream & box("jpch", "")).unwrapped(wrapper, 1100) ==
     j2Ok
+
+block everyColour:
+  # Three colours with their precedence, one of them by any ICC profile (T.801 M.11.7.2), and
+  # methods that only have a number for us.
+  let
+    colours =
+      box("colr", "\x03\x00\x02any profile") & box("colr", "\x04\x05\x01vendor") &
+      box("colr", "\x01\x02\x03" & be(12, 4)) & box("colr", "\x07") &
+      box("colr", "\x02\xFF\x01restricted")
+    data = Start & box("jp2h", imageHeader() & colours) & Stream
+  var
+    wrapper: Wrapper
+    cursor: ColourCursor
+    budget: Budget
+    specs: seq[ColourSpec] = @[]
+    done = false
+  doAssert data.unwrapped(wrapper) == j2Ok
+  doAssert wrapper.colour.kind == ckProfile
+  doAssert data.text(wrapper.colour.profile) == "any profile", "the first understood"
+  doAssert initBudget(0, AmpleWork, 0, budget) == j2Ok
+  doAssert initColourCursor(data.toOpenArrayByte(0, data.high), wrapper, cursor) == j2Ok
+  while not done:
+    var spec: ColourSpec
+    doAssert cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done) == j2Ok
+    if not done:
+      specs.add spec
+  doAssert specs.len == 5
+  doAssert specs[0].meth == 3 and specs[0].colour == wrapper.colour
+  doAssert specs[0].precedence == 0 and specs[0].approximation == 2
+  doAssert specs[1] == ColourSpec(meth: 4) and specs[3] == ColourSpec(meth: 7)
+  doAssert specs[2] ==
+    ColourSpec(
+      meth: 1,
+      precedence: 2,
+      approximation: 3,
+      colour: Colour(kind: ckEnumerated, number: 12),
+    )
+  doAssert specs[4].meth == 2 and specs[4].precedence == -1
+  doAssert data.text(specs[4].colour.profile) == "restricted"
+
+  # A file that is refused gives them too, also without ihdr.
+  for header in [imageHeader(11) & colours, colours]:
+    let other = Start & box("jp2h", header) & Stream
+    doAssert other.unwrapped(wrapper) == j2UnsupportedFeature
+    doAssert initColourCursor(other.toOpenArrayByte(0, other.high), wrapper, cursor) ==
+      j2Ok
+    var spec: ColourSpec
+    doAssert cursor.next(other.toOpenArrayByte(0, other.high), budget, spec, done) ==
+      j2Ok
+    doAssert not done and other.text(spec.colour.profile) == "any profile"
+
+  let short = box("jp2h", imageHeader() & box("colr", "\x03\x00\x00"))
+  discard stopped(Start & short & Stream, j2BadBox, "a profile of no bytes")

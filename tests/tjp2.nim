@@ -5,6 +5,8 @@
 ## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
 ## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
 ## A jp2h that runs to the end of the file and lacks ihdr, and an ihdr and a colr that do so.
+## Of the walk over the colours: the methods given, the sign of the precedence, a short box passed
+## over or cut, the header it starts from, the end after a fault and none after a limit.
 ## Also the brand word, the walk of a file of another brand, its limit and its dropped codestream.
 ## With the check for the end of the file removed the walk never ends, so this file runs out of
 ## time.
@@ -300,6 +302,127 @@ block colours:
     doAssert got.header.height == 9 and got.colour == Colour(), "what was read stays"
     doAssert colour(Grey & bad).number == 17,
       "colour boxes after the chosen one are ignored"
+
+type Walked = object ## What a walk over the colours gave, and how it ended.
+  specs: seq[ColourSpec]
+  status: J2kStatus
+
+proc walkColours(data: string, wrapper: Wrapper, work = int64(AmpleWork)): Walked =
+  const Untouched = ColourSpec(meth: 99)
+  result = Walked(specs: @[], status: j2Ok)
+  var
+    budget: Budget
+    cursor: ColourCursor
+    done = false
+  doAssert initBudget(0, work, 0, budget) == j2Ok
+  doAssert initColourCursor(data.toOpenArrayByte(0, data.high), wrapper, cursor) == j2Ok
+  while result.status == j2Ok and not done:
+    var spec = Untouched
+    result.status = cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done)
+    if result.status == j2Ok and not done:
+      result.specs.add spec
+    else:
+      doAssert spec == Untouched, "no colour beside an end or a fault"
+  doAssert done == (result.status != j2LimitReached)
+  if done:
+    var spec = Untouched
+    doAssert cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done) == j2Ok
+    doAssert done and spec == Untouched, "the end is the end, after a fault too"
+
+func numbered(number: uint32, precedence = 0'i8, approximation = 0'u8): ColourSpec =
+  ColourSpec(
+    meth: 1,
+    precedence: precedence,
+    approximation: approximation,
+    colour: Colour(kind: ckEnumerated, number: number),
+  )
+
+block everyColour:
+  let
+    boxes =
+      enumerated(17) & box("abcd", Grey[8 .. ^1]) & box("colr", "\x02\xFF\x03ICC") &
+      box("colr", "\x01\x02\x01" & be(12, 4) & "more") & box("cdef", "\0\0") &
+      box("colr", "\x03\x80\x04any")
+    data = file(ImageHeader & boxes)
+    wrapper = sound(data)
+    got = data.walkColours(wrapper)
+  doAssert got.status == j2Ok and got.specs.len == 4
+  doAssert wrapper.colour == Colour(kind: ckEnumerated, number: 17), "the one kept"
+  doAssert got.specs[0] == numbered(17)
+  doAssert got.specs[2] == numbered(12, 2, 1)
+  for (i, meth, precedence, approximation, icc) in [
+    (1, 2'u8, -1'i8, 3'u8, "ICC"), (3, 3'u8, -128'i8, 4'u8, "any")
+  ]:
+    let spec = got.specs[i]
+    doAssert spec.meth == meth and spec.precedence == precedence
+    doAssert spec.approximation == approximation and spec.colour.kind == ckProfile
+    doAssert data.text(spec.colour.profile) == icc
+
+  # A JP2 file has no other methods, and a box too short for its fields says nothing.
+  let odd =
+    box("colr", "\x04\x00\x00vendor") & box("colr", "\x00") & box("colr", "") &
+    box("colr", "\x01\x00\x00\x00\x00\x00") & profile("") & box("colr", "\x03\x00\x00")
+  let oddFile = file(ImageHeader & Grey & odd & enumerated(16))
+  doAssert oddFile.walkColours(sound(oddFile)) ==
+    Walked(specs: @[numbered(17), numbered(16)], status: j2Ok)
+  doAssert sound(file(ImageHeader & box("colr", "\x03\x00\x00any"))).colour.kind ==
+    ckNone, "method 3 is not for a reader of JP2"
+
+  # Without a header there is nothing to walk, and no work.
+  for none in [Example, ""]:
+    var nothing: Wrapper
+    discard none.unwrapped(nothing)
+    doAssert none.walkColours(nothing, work = 0) == Walked(specs: @[], status: j2Ok)
+
+block coloursOfADamagedHeader:
+  let
+    before = Signature & FileType
+    first = ImageHeader & Grey
+    whole = before & box("jp2h", first & enumerated(16) & enumerated(18))
+    second = before.len + 8 + first.len
+  # The colours before the cut stay.
+  for len in second .. whole.len:
+    let
+      data = whole[0 ..< len]
+      got = data.walkColours(refused(data, j2CutData))
+      count = 1 + (len - second) div Grey.len
+    doAssert got.specs == @[numbered(17), numbered(16), numbered(18)][0 ..< count], $len
+    doAssert got.status == (if len == whole.len: j2Ok else: j2CutData), $len
+  # So do those before a bad length.
+  let bad = file(first & be(7, 4) & "colr")
+  doAssert bad.walkColours(refused(bad, j2BadBox)) ==
+    Walked(specs: @[numbered(17)], status: j2BadBox)
+  # One that runs to the end of the file is cut when it is too short.
+  let last = before & lastBox("jp2h", first & lastBox("colr", Grey[8 .. ^2]))
+  doAssert last.walkColours(refused(last, j2CutData)) ==
+    Walked(specs: @[numbered(17)], status: j2CutData)
+
+block workOfTheColours:
+  # One unit a box, and a walk that a limit stops can go on.
+  let data = file(ImageHeader & Grey & box("cdef", "") & enumerated(16))
+  let wrapper = sound(data)
+  doAssert data.walkColours(wrapper, work = 4).specs.len == 2
+  doAssert data.walkColours(wrapper, work = 3) ==
+    Walked(specs: @[numbered(17)], status: j2LimitReached)
+  var
+    cursor: ColourCursor
+    spec: ColourSpec
+    done = false
+    numbers: seq[uint32] = @[]
+  doAssert initColourCursor(data.toOpenArrayByte(0, data.high), wrapper, cursor) == j2Ok
+  while not done:
+    var budget: Budget
+    doAssert initBudget(0, 1, 0, budget) == j2Ok
+    if cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done) == j2Ok and
+        not done:
+      numbers.add spec.colour.number
+  doAssert numbers == @[17'u32, 16]
+  # A walk that was never started is over.
+  var
+    unstarted: ColourCursor
+    budget: Budget
+  doAssert initBudget(0, 0, 0, budget) == j2Ok
+  doAssert unstarted.next([1'u8, 2], budget, spec, done) == j2Ok and done
 
 block recordedBoxes:
   const Kinds = ["bpcc", "pclr", "cmap", "cdef", "res "]
