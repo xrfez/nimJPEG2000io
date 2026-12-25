@@ -1,5 +1,9 @@
 ## Exercises MQ decoding with libFuzzer. The leading bytes select a subspan.
 ## The remaining bytes supply both the backing buffer and context/reset choices.
+## Build and run from the root of the repository:
+##   nim c --cc:clang --noMain:on --panics:on --debugger:native -d:noSignalHandler -d:useMalloc \
+##     --passC:-fsanitize=fuzzer,address,undefined --passL:-fsanitize=fuzzer,address,undefined \
+##     --path:src -o:bin/fmq tests/fuzz/fmq.nim && bin/fmq -max_len=4096 -max_total_time=60
 
 import nimJPEG2000io/[mq, types]
 

@@ -1,0 +1,154 @@
+## Decodes two code-blocks one after the other with the same scratch: ten bytes of options for
+## each, then the bytes both share. The second must come out as it does with fresh scratch.
+## The reused scratch and coefficients live on from input to input and are released every few
+## hundred: a failure that depends on an earlier block may not show with its input alone.
+## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11.
+## Build and run from the root of the repository:
+##   nim c -d:release --cc:clang --noMain:on --panics:on --debugger:native \
+##     -d:noSignalHandler -d:useMalloc \
+##     --passC:-fsanitize=fuzzer,address,undefined --passL:-fsanitize=fuzzer,address,undefined \
+##     --path:src -o:bin/fpasses tests/fuzz/fpasses.nim &&
+##     mkdir -p bin/corpus-fpasses &&
+##     bin/fpasses -max_len=4096 -max_total_time=60 bin/corpus-fpasses tests/fuzz/seeds/fpasses
+
+import std/assertions
+import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
+
+proc NimMain() {.importc, cdecl, raises: [].}
+
+const
+  Options = 10
+  Rounds = 500 ## Inputs between two releases of the reused storage.
+
+type
+  Request = object
+    spec: BlockSpec
+    style: Style
+    joined: BlockBytes
+
+  Storage = object ## What decoding a block uses again, and the budget it is charged to.
+    scratch: BlockScratch
+    coeff: Coeff
+    budget: Budget
+
+var
+  reused: Storage # libFuzzer hands no state to its calls.
+  inputs = 0
+
+proc initialize(
+    argc: ptr cint, argv: ptr cstringArray
+): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
+  NimMain()
+  doAssert initBudget(high(int64), high(int64), 0, reused.budget) == j2Ok
+  result = 0
+
+proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
+  ## False when the options do not make a block.
+  var feature: J2kFeature
+  let
+    # Most blocks are small, so that more inputs run in the same time.
+    large = (options[7] and 0x70) == 0x70
+    width =
+      if large:
+        1 + (int64(options[0]) or (int64(options[1] and 0x0F) shl 8))
+      else:
+        1 + int64(options[0] mod 12)
+    height =
+      if large:
+        1 + (int64(options[2]) or (int64(options[1] shr 4) shl 8))
+      else:
+        1 + int64(options[2] mod 12)
+    planes = int(options[3] mod 40)
+  result =
+    initBlock(width, height, SubBand(options[4] and 3), planes, request.spec, feature) ==
+    j2Ok
+  if result:
+    discard request.spec.setZeroPlanes(int(options[5] mod 40))
+    # Up to 127 passes: also more than any block has planes for.
+    request.spec.passes = int16(options[6] and 0x7F)
+    for flag in BlockFlag:
+      # Styles that are refused are rare, so that most inputs reach the passes.
+      if options[7] >= 0xF0 and (options[8] and (1'u8 shl ord(flag))) != 0:
+        request.style.coding.blockFlags.incl flag
+    if options[7] == 0xEF:
+      request.style.coding.blockCoder = BlockCoder(options[8] mod 3)
+    request.joined.copied = (options[4] and 0x80) != 0
+    if request.joined.copied:
+      request.joined.storage = @bytes
+    # Mostly inside the bytes, at times past them.
+    request.joined.span =
+      Span(offset: int64(options[8] and 0x0F), len: bytes.len - int64(options[9]))
+
+proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kStatus =
+  var feature: J2kFeature
+  let spec = request.spec
+  result = decodeBlock(
+    spec, request.style, bytes, request.joined, storage.scratch, storage.coeff,
+    storage.budget, feature,
+  )
+  if result == j2UnsupportedFeature:
+    doAssert feature in PassesUnsupportedFeatures
+  if result == j2Ok:
+    template coeff(): untyped =
+      storage.coeff
+
+    let coded = spec.planes - spec.zeroPlanes
+    for i in 0 ..< coeff.width * coeff.height:
+      let
+        known = int(coeff.known[i])
+        missing = spec.planes - known
+      doAssert known >= spec.zeroPlanes and missing >= 0
+      doAssert coeff.magnitude[i] >= 0 and coeff.magnitude[i] < 1'i64 shl coded
+      doAssert (coeff.magnitude[i] and ((1'i64 shl missing) - 1)) == 0
+      doAssert not coeff.negative[i] or coeff.magnitude[i] != 0
+
+func sameBlock(a, b: Coeff): bool =
+  ## Compares what belongs to the block: the rest of the arrays may hold anything.
+  result = a.width == b.width and a.height == b.height
+  if result:
+    for i in 0 ..< a.width * a.height:
+      if a.negative[i] != b.negative[i] or a.magnitude[i] != b.magnitude[i] or
+          a.known[i] != b.known[i]:
+        return false
+
+proc release(storage: var Storage) =
+  doAssert storage.scratch.release(storage.budget) == j2Ok
+  doAssert storage.coeff.release(storage.budget) == j2Ok
+
+proc fuzz(data: openArray[byte]) =
+  if data.len >= 2 * Options:
+    var
+      fresh: Storage
+      first, second: Request
+    template bytes(): untyped =
+      data.toOpenArray(2 * Options, data.high)
+
+    # Fresh storage has a limit in one input of sixteen: too little memory or too little work.
+    let limited = (data[7] and 0x0F) == 0
+    discard initBudget(
+      (if limited: int64(data[8]) * 1024 else: high(int64)),
+      (if limited: int64(data[9]) * 1024 else: high(int64)),
+      0,
+      fresh.budget,
+    )
+    if readRequest(data.toOpenArray(0, Options - 1), bytes, first):
+      discard run(first, bytes, reused)
+    if readRequest(data.toOpenArray(Options, 2 * Options - 1), bytes, second):
+      let
+        status = run(second, bytes, reused)
+        freshStatus = run(second, bytes, fresh)
+      if freshStatus != j2LimitReached:
+        doAssert freshStatus == status
+        if status == j2Ok:
+          doAssert sameBlock(reused.coeff, fresh.coeff)
+    release(fresh)
+    inc inputs
+    if inputs mod Rounds == 0:
+      release(reused)
+
+proc testOneInput(
+    data: ptr UncheckedArray[byte], size: csize_t
+): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
+  if size > 0 and size <= csize_t(high(int)):
+    fuzz(data.toOpenArray(0, int(size) - 1))
+  result = 0
