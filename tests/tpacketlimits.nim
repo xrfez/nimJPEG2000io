@@ -13,8 +13,8 @@
 ## of such a root not charged; and each of the three checks on the number of blocks that are
 ## wanted.
 ## And of when `stop` is asked, each alone: the question while the trees are made, while the
-## states of the blocks or of the precincts are, after a block, after a packet and in its body;
-## after each 65,536 packets, with none for few precincts; a question due by work asked once
+## states of the blocks or of the precincts are, with none for few precincts, after a block,
+## after a packet and in its body; after each 65,536 packets; a question due by work asked once
 ## when the packets make one due too; the end of the clearing after a stop; the work that is
 ## postponed; the memory of a tree or of the precincts given back after a stop, and those
 ## dropped; and the callback forgotten after the call.

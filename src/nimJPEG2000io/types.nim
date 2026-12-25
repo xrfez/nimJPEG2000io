@@ -110,10 +110,14 @@ type
       ## with `j2Stopped`, decodes no more and does not call it again. It is not called after the
       ## pixels are written, so a whole picture is never `j2Stopped`. A peek never calls it.
       ##
-      ## Between two calls a program can expect a few milliseconds, usually, and it should choose
-      ## its deadline with the longest that was measured once, in a release build: 0.6 seconds,
-      ## in the headers of a file with the most components and levels there can be. The headers
-      ## are read before the first call, so `stop` is not called during them.
+      ## A step that has begun is finished, so a decode can end later than a deadline by the time
+      ## of one step. `stop` is not called
+      ## - until the headers are read and the packets counted, which takes longest with very many
+      ##   components and levels;
+      ## - while the memory for the samples is made, before the first code-block;
+      ## - during the wavelet of a component;
+      ## - while the pixels are written, after the last call.
+      ## The last three take longer the more samples are asked for, which `maxSamples` bounds.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
       ## A negative value is an invalid request. Judged from the headers: a picture past it is

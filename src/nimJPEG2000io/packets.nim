@@ -676,10 +676,11 @@ proc readPackets*(
   ## read whole, because in LRCP order the packets of all resolutions lie between two layers.
   ##
   ## `stop` is asked, unless it is nil, each time that `WorkPerQuestion` more units of work are
-  ## done: between two packets, and inside one that has many blocks. It is asked more often while
-  ## a packet brings the bytes of more than 65,536 blocks and while the states of 2^20 precincts
-  ## or more are made, which take longer than their work tells. It is not asked again after it
-  ## said true, and not kept after the call. Reading that takes less work asks nothing.
+  ## done, between two packets and inside one that has many blocks, and after each 65,536
+  ## packets. It is asked more often while a packet brings the bytes of more than 65,536 blocks
+  ## and while the states of 2^20 precincts or more are made, which take longer than their work
+  ## tells. It is not asked again after it said true, and not kept after the call. A tile with
+  ## less work and fewer packets asks nothing, nor does the count before the first packet.
   ##
   ## `past` is the offset after the last packet that was read as a whole. It is not the end of
   ## the tile when packets were left unread: the length of the tile-part gives that. The bytes
