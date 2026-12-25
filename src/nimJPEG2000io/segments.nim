@@ -140,24 +140,28 @@ proc add*(
 ): J2kStatus {.raises: [].} =
   ## Adds the next coding passes of a block, at least one, and the bytes that carry them. An
   ## empty span adds the passes alone. Returns `j2BadPacket` for more passes than the block's
-  ## planes have, `j2InvalidRequest` for less than one pass, a negative offset or length, or a
-  ## block that links past the end of the list, and `j2LimitReached` when the list cannot grow:
-  ## memory is charged before it does, and no list holds more than 2^32 - 1 spans.
+  ## planes have, `j2InvalidRequest` for less than one pass or more than `MaxPacketPasses`, a
+  ## negative offset or length, or a block that links past the end of the list, and
+  ## `j2LimitReached` when the list cannot grow: memory is charged before it does, and no list
+  ## holds more than 2^32 - 1 spans.
   ##
   ## Each span takes 24 bytes. A style that ends a segment after every pass has a span for each
-  ## pass with bytes, others one for each packet: 2,743 such passes in a picture of 30 kB hold
-  ## 66 kB. The list doubles when it is full, so it can hold twice that, and the old and the
-  ## new storage are both charged while the entries move.
+  ## pass with bytes, others one for each block of each packet: 2,743 such passes in a picture
+  ## of 30 kB hold 66 kB. The list doubles when it is full, so it can hold twice that, and the
+  ## old and the new storage are both charged while the entries move.
   ##
   ## A block from before `clear` or `release` that still lies inside the list is not
   ## recognised: it reads and extends the spans of other blocks. Start it anew with `initBlock`.
   ## A block has one `BlockSpec`: do not add to a copy of it. Both would extend the same chain,
   ## and one of them loses spans without an error.
-  if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
+  if passes < 1 or passes > MaxPacketPasses or span.offset < 0 or span.len < 0 or
+      spec.last > list.used:
     result = j2InvalidRequest
   elif span.len > 0 and list.used >= MaxLinks:
     result = j2LimitReached
-  elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
+  elif passes >
+      min(maxPasses(int(spec.planes) - spec.zeroPlanes), high(int16)) - spec.passes:
+    # Only a block that `initBlock` did not make has planes for more than `passes` can count.
     result = j2BadPacket
   else:
     result = j2Ok

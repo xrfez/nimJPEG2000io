@@ -30,6 +30,7 @@ type
     style: Style
     joined: BlockBytes
     damaged: bool ## A segment was moved after `join`, so the request may be refused.
+    foreign: bool ## The default style with segments, which must be refused.
 
   Storage = object ## What decoding a block uses again, and the budget it is charged to.
     scratch: BlockScratch
@@ -118,6 +119,12 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
       # Mostly inside the bytes, at times past them.
       request.joined.span =
         Span(offset: int64(options[8] and 0x0F), len: bytes.len - int64(options[9]))
+      # At times with segments, as `join` lists them for another style only.
+      request.foreign = (options[4] and 0x30) == 0x30
+      if request.foreign:
+        request.joined.segmentCount = 1 + int(options[9]) mod MaxPasses
+        for segment in request.joined.segments.mitems:
+          segment = request.joined.span
 
 proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kStatus =
   var feature: J2kFeature
@@ -130,6 +137,11 @@ proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kSta
     doAssert feature in PassesUnsupportedFeatures
   elif flagTerminateAll in request.style.coding.blockFlags and not request.damaged:
     doAssert result in {j2Ok, j2LimitReached}
+  elif request.foreign:
+    # A span outside the bytes or too little work is refused before the segments are looked at.
+    doAssert result in {j2InvalidRequest, j2CutData, j2LimitReached}
+    if result == j2CutData:
+      doAssert request.joined.span.len > bytes.len - request.joined.span.offset
   if result == j2Ok:
     template coeff(): untyped =
       storage.coeff

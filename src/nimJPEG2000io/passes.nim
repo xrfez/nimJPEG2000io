@@ -358,9 +358,10 @@ proc decodeBlock*(
   ## budget they are given: `release` both before you use another budget.
   ##
   ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
-  ## for a span that does not lie in its bytes. Also returns `j2InvalidRequest` when `joined` was
-  ## made for another style: it lacks a segment for a pass that needs one, or has segments when
-  ## the style does not end one after every pass. So it does for a segment outside the span.
+  ## for a span that does not lie in its bytes. Returns `j2InvalidRequest` when the segment of a
+  ## pass to decode does not lie inside `joined.span`, and when `joined` was made for another
+  ## style: it lacks a segment for a pass that needs one, or has segments when the style does
+  ## not end one after every pass.
   ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
   ## After a failure `coeff` still holds what it held before.
   if unbuilt(style.coding, feature):

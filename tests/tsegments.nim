@@ -11,6 +11,8 @@
 ## keeps an old count. Without its bounds, on the count and on the pass of a span,
 ## `more_passes_than_a_block_can_have` writes past the list. `full_list` fails without the
 ## refusal of more spans than a link can name, and with one more or one less.
+## `more_passes_than_a_packet_can_bring` ends in a RangeDefect without the bound on the passes of
+## one call, and in an overflow without the bound on their sum or with planes counted in int16.
 
 import std/[assertions, importutils, sequtils]
 import nimJPEG2000io/[budget, coding, segments, tables, types]
@@ -199,7 +201,7 @@ block most_passes:
       if most > 0:
         doAssert list.add(spec, most, Span(len: 1), budget) == j2Ok
       doAssert list.add(spec, 1, Span(len: 1), budget) == j2BadPacket
-      doAssert list.add(spec, high(int), Span(len: 1), budget) == j2BadPacket
+      doAssert list.add(spec, high(int), Span(len: 1), budget) == j2InvalidRequest
       doAssert spec.passes == most
 
 block block_bounds:
@@ -490,6 +492,28 @@ block segments_of_a_single_span:
   let before = joint
   doAssert list.join(spec, EachPass, data.toOpenArray(0, 32), joint, budget) == j2CutData
   doAssert joint == before, "a refusal leaves the segments alone"
+
+block more_passes_than_a_packet_can_bring:
+  # A hand-made block with room for 98,299 passes: neither one call nor many overflow its count.
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    spec = makeBlock(4, 4, 37)
+  spec.planes = high(int16)
+  for passes in [165, 40_000, high(int)]:
+    doAssert list.add(spec, passes, Span(len: 1), budget) == j2InvalidRequest, $passes
+  doAssert spec.passes == 0 and list.spansOf(spec).len == 0
+  for _ in 0 ..< high(int16) div 164:
+    doAssert list.add(spec, 164, Span(), budget) == j2Ok
+  doAssert list.add(spec, 164, Span(), budget) == j2BadPacket
+  doAssert list.add(spec, high(int16) mod 164, Span(), budget) == j2Ok
+  doAssert spec.passes == high(int16)
+  doAssert list.add(spec, 1, Span(), budget) == j2BadPacket
+  # Nor does the count of its planes.
+  spec = makeBlock(4, 4, 37)
+  spec.planes = high(int16)
+  spec.zeroPlanes = low(int16)
+  doAssert list.add(spec, 1, Span(), budget) == j2Ok
 
 block more_passes_than_a_block_can_have:
   # `passes` is the caller's to write: the list ends at the most any block has.
