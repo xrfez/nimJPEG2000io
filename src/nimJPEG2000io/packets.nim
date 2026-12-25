@@ -9,13 +9,12 @@ import
 
 const
   PacketsUnsupportedFeatures* = {
-    j2fMultipleLayers, j2fPrecinctSizes, j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll,
-    j2fBypass, j2fHighThroughput,
+    j2fMultipleLayers, j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll, j2fBypass,
+    j2fHighThroughput,
   }
-    ## The features this module refuses. `j2fPrecinctSizes` only for a resolution of more than
-    ## one precinct. `j2fPart2AnnexA` for a quantiser whose bit-planes T.800 does not give.
-    ## `j2fTermAll`, `j2fBypass` and `j2fHighThroughput` because a packet can then give a block
-    ## several lengths, and only one is stored.
+    ## The features this module refuses. `j2fPart2AnnexA` for a quantiser whose bit-planes
+    ## T.800 does not give. `j2fTermAll`, `j2fBypass` and `j2fHighThroughput` because a packet
+    ## can then give a block several lengths, and only one is stored.
 
   FirstLengthBits = 3 # T.800 B.10.7.1.
   MaxLengthBits = 48
@@ -41,22 +40,32 @@ type
   BandShape = object ## The part of a precinct that lies in one band.
     band: SubBand
     planes: int ## Mb (T.800 E-2).
+    nodes: int64 ## Of both tag trees.
     blocks: CodeBlockGrid
     wanted: Rect ## Columns and rows of the blocks to keep.
 
   PrecinctShape = object
     count: int
     bands: array[3, BandShape] ## The first `count` entries, in codestream order.
-    nodes, blocks: int64 ## Tag tree nodes and code-blocks of all bands.
-
-  BandTrees = object ## No trees for a band without blocks.
-    inclusion, zeroPlanes: Tree
 
   BlockState = object ## What the headers of a precinct say of one block.
     length: int64 ## Bytes in the packet at hand.
     lengthBits: uint8 ## Lblock (T.800 B.10.7.1).
     zeroPlanes: uint8
     passes: uint8 ## Passes in the packet at hand, zero when it leaves the block out.
+
+  BandState = object
+    ## What the headers of a precinct say of the blocks in one band. There is no storage until
+    ## a packet includes one of them.
+    size: GridSize ## What the storage is for. Zeroed while there is none.
+    charged: int64 ## The bytes of the storage.
+    inclusion, zeroPlanes: Tree
+    blocks: seq[BlockState]
+    included: bool ## The packet at hand may bring some of the blocks.
+
+  PrecinctState = object
+    ## Lives from the first packet of a precinct to its last (T.800 B.10.2 to B.10.7).
+    bands: array[3, BandState]
 
   PacketCounts = object
     ## The memory of a tile's packets that its headers give, in bytes.
@@ -65,12 +74,21 @@ type
     table: int64 ## The precinct counts that the packet order takes.
 
   PacketScratch* = object
-    ## Tag trees and block states of the precinct at hand. Keep one owner for the budgeted
-    ## storage and use it for every tile.
-    shape: PrecinctShape ## What the storage is for. Zeroed while there is none.
-    trees: array[3, BandTrees]
-    states: seq[BlockState] ## The blocks of all bands, one band after another.
+    ## The state of the precinct at hand: tag trees and block states. Keep one owner for the
+    ## budgeted storage and use it for every tile.
+    ## One precinct at a time is enough because one layer is read, so that the first packet of
+    ## a precinct is its last. Several layers take a state for each precinct of the tile.
+    precinct: PrecinctState
     runs: Runs
+
+const MaxListed = high(int) div (2 * sizeof(TileBlock))
+  # A longer list cannot be allocated, and up to it the counts of a tile add up within int64.
+
+func bandsOf(r: int): set[SubBand] =
+  if r == 0:
+    {LL}
+  else:
+    {HL, LH, HH}
 
 func bandPlanes(
     style: Style, r: int, band: SubBand, planes: var int, feature: var J2kFeature
@@ -95,19 +113,23 @@ func bandPlanes(
       planes = max(sum, 0)
       result = j2Ok
 
-func add(shape: var PrecinctShape, part: BandShape): J2kStatus =
+func bytes(part: BandShape): int64 =
+  ## The storage of one band. No sum overflows: a precinct is at most 2^15 samples a side, so a
+  ## band of it has at most 2^30 blocks.
+  part.nodes * NodeBytes + part.blocks.size.count * sizeof(BlockState)
+
+func bytes(shape: PrecinctShape): int64 =
+  result = 0
+  for i in 0 ..< shape.count:
+    result += shape.bands[i].bytes
+
+func countNodes(part: var BandShape): J2kStatus =
   let size = part.blocks.size
-  var nodes = 0'i64
-  result =
-    if size.count > 0:
-      treeNodes(size.columns, size.rows, nodes)
-    else:
-      j2Ok
-  if result == j2Ok:
-    shape.bands[shape.count] = part
-    shape.nodes += 2 * nodes
-    shape.blocks += size.count
-    inc shape.count
+  if size.count > 0:
+    result = treeNodes(size.columns, size.rows, part.nodes)
+    part.nodes *= 2
+  else:
+    result = j2Ok
 
 func measure(
     tc: TileComponent,
@@ -121,30 +143,17 @@ func measure(
   shape = PrecinctShape()
   result = tc.precinctGrid(r, precincts)
   if result == j2Ok:
-    let bands =
-      if r == 0:
-        {LL}
-      else:
-        {HL, LH, HH}
-    for band in bands:
+    for band in bandsOf(r):
       var part = BandShape(band: band)
       result = bandPlanes(tc.style, r, band, part.planes, feature)
       if result == j2Ok:
         result = tc.codeBlocksTouched(precincts, r, band, k, part.blocks, part.wanted)
       if result == j2Ok:
-        result = shape.add(part)
+        result = part.countNodes
       if result != j2Ok:
         return
-
-func bytes(shape: PrecinctShape): int64 =
-  shape.nodes * NodeBytes + shape.blocks * sizeof(BlockState)
-
-func sameSizes(a, b: PrecinctShape): bool =
-  ## Whether the storage made for one shape serves the other.
-  result = a.count == b.count
-  for i in 0 ..< a.count:
-    if a.bands[i].blocks.size != b.bands[i].blocks.size:
-      result = false
+      shape.bands[shape.count] = part
+      inc shape.count
 
 func levelsOf(components: openArray[TileComponent]): int =
   result = 0
@@ -158,9 +167,7 @@ func highestWanted(components: openArray[TileComponent]): int =
   for tc in components:
     result = max(result, tc.resolution)
 
-func precinctCount(
-    tc: TileComponent, r: int, count: var int64, feature: var J2kFeature
-): J2kStatus =
+func precinctCount(tc: TileComponent, r: int, count: var int64): J2kStatus =
   ## Gives the precincts of one resolution, zero when the component has no such resolution.
   var precincts: PrecinctGrid
   if r > tc.style.coding.levels:
@@ -169,17 +176,55 @@ func precinctCount(
   else:
     result = tc.precinctGrid(r, precincts)
     if result == j2Ok:
-      if precincts.size.count > 1:
-        feature = j2fPrecinctSizes
-        result = j2UnsupportedFeature
-      else:
-        count = precincts.size.count
+      count = precincts.size.count
 
-func wantedCount(shape: PrecinctShape): int64 =
-  result = 0
-  for i in 0 ..< shape.count:
-    let wanted = shape.bands[i].wanted
-    result += max(wanted.x1 - wanted.x0, 0) * max(wanted.y1 - wanted.y0, 0)
+func largestPrecinct(
+    tc: TileComponent, r: int, bytes: var int64, feature: var J2kFeature
+): J2kStatus =
+  ## Gives the storage of the largest precinct of a resolution, zero when it has none.
+  ## The first two columns and rows are enough to look at: where there is a third, the second
+  ## lies whole within the resolution, and no other holds more blocks in any band.
+  var precincts: PrecinctGrid
+  bytes = 0
+  result = tc.precinctGrid(r, precincts)
+  if result == j2Ok:
+    let size = precincts.size
+    for y in 0 ..< min(size.rows, 2):
+      for x in 0 ..< min(size.columns, 2):
+        var shape: PrecinctShape
+        result = tc.measure(r, y * size.columns + x, shape, feature)
+        if result != j2Ok:
+          return
+        bytes = max(bytes, shape.bytes)
+
+func cellsTouched(first, past: int64, shift: int): int64 =
+  ## Counts the cells of 2^shift that a half-open range touches.
+  if first < past:
+    ((past - 1) shr shift) - (first shr shift) + 1
+  else:
+    0
+
+func addWanted(tc: TileComponent, r: int, wanted: var int64): J2kStatus =
+  ## Adds the blocks to keep of one resolution, without a look at each precinct: the blocks of
+  ## a band lie on one lattice, which the edges of precincts do not cut (T.800 B.7).
+  let
+    coding = tc.style.coding
+    halved = int(r > 0)
+    # T.800 B-17 and B-18.
+    shiftX = min(int(coding.blockWidth), int(coding.precincts[r].x) - halved)
+    shiftY = min(int(coding.blockHeight), int(coding.precincts[r].y) - halved)
+  for band in bandsOf(r):
+    let window = tc.windowOf(r, band)
+    var blocks = 0'i64
+    result = checkedMul(
+      cellsTouched(window.x0, window.x1, shiftX),
+      cellsTouched(window.y0, window.y1, shiftY),
+      blocks,
+    )
+    if result == j2Ok:
+      result = checkedAdd(wanted, blocks, wanted)
+    if result != j2Ok:
+      return
 
 func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
   ## Whether a packet can give a block more than one length (T.800 B.10.7.2), and the feature
@@ -224,8 +269,7 @@ func countPackets(
     counts: var PacketCounts,
     feature: var J2kFeature,
 ): J2kStatus =
-  # No sum overflows: the one precinct of a resolution is at most 2^15 samples a side, so a
-  # band of it has at most 2^26 blocks.
+  ## The work is the same for any number of precincts.
   var largest, wanted = 0'i64
   let highest = highestWanted(components)
   result = if components.len == 0: j2InvalidRequest else: j2Ok
@@ -233,16 +277,15 @@ func countPackets(
     if result == j2Ok:
       result = checkStyle(tc.style, feature)
     for r in 0 .. int(tc.style.coding.levels):
-      var
-        count = 0'i64
-        shape: PrecinctShape
+      var bytes = 0'i64
       if result == j2Ok:
-        result = tc.precinctCount(r, count, feature)
-      if result == j2Ok and count > 0:
-        result = tc.measure(r, 0, shape, feature)
-        if r <= highest:
-          largest = max(largest, shape.bytes)
-          wanted += shape.wantedCount
+        result = tc.largestPrecinct(r, bytes, feature)
+      if result == j2Ok:
+        result = tc.addWanted(r, wanted)
+      if r <= highest:
+        largest = max(largest, bytes)
+  if result == j2Ok and wanted > MaxListed:
+    result = j2LimitReached
   if result == j2Ok:
     counts = PacketCounts(
       precinct: largest, list: wanted * sizeof(TileBlock), table: tableBytes(components)
@@ -255,11 +298,15 @@ func packetMemory*(
   ## and block states of the largest precinct that is read, one of a resolution up to the
   ## highest that a component wants; the list, `sizeof(TileBlock)` for each block that the
   ## request wants; and the table of the packet order.
+  ## One precinct counts, not all, because only one layer is read. The state of a precinct has
+  ## to be kept from its first layer to its last, so with several layers the largest precinct
+  ## becomes the sum over the precincts of the resolutions that are read.
   ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
   ## the packets and are not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
-  ## `PacketsUnsupportedFeatures` and for what `split` refuses, and `j2InvalidRequest`
-  ## without components or for a style that is not from `resolve`. `bytes` is then unchanged.
+  ## `PacketsUnsupportedFeatures` and for what `split` refuses, `j2InvalidRequest` without
+  ## components or for a style that is not from `resolve`, and `j2LimitReached` for precincts
+  ## or blocks beyond what can be counted or listed. `bytes` is then unchanged.
   ## A packet order that is not built is refused by `readPackets` alone.
   var counts: PacketCounts
   result = countPackets(components, counts, feature)
@@ -272,58 +319,68 @@ func holds(budget: Budget, bytes: int64): J2kStatus =
   var probe = budget
   probe.releaseMemory(bytes)
 
+func charged(precinct: PrecinctState): int64 =
+  result = 0
+  for state in precinct.bands:
+    result += state.charged
+
+proc release(state: var BandState, budget: var Budget): J2kStatus =
+  # Each piece gives back its own size, so that a storage half built can go too.
+  result = releaseTree(state.inclusion, budget)
+  if result == j2Ok:
+    result = releaseTree(state.zeroPlanes, budget)
+  if result == j2Ok:
+    result = budget.releaseMemory(int64(state.blocks.len) * sizeof(BlockState))
+  if result == j2Ok:
+    state = BandState()
+
 proc release*(
     scratch: var PacketScratch, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Drops the storage and returns its charge to the budget that `readPackets` was given.
-  result = budget.holds(scratch.shape.bytes)
-  for trees in scratch.trees.mitems:
+  result = budget.holds(scratch.precinct.charged)
+  for state in scratch.precinct.bands.mitems:
     if result == j2Ok:
-      result = releaseTree(trees.inclusion, budget)
-    if result == j2Ok:
-      result = releaseTree(trees.zeroPlanes, budget)
-  if result == j2Ok:
-    result = budget.releaseMemory(int64(scratch.states.len) * sizeof(BlockState))
-  if result == j2Ok:
-    scratch.states = @[]
-    scratch.shape = PrecinctShape()
+      result = state.release(budget)
 
-proc build(
-    scratch: var PacketScratch, shape: PrecinctShape, budget: var Budget
+proc keepFitting(
+    precinct: var PrecinctState, shape: PrecinctShape, budget: var Budget
 ): J2kStatus =
-  ## Replaces the storage. The old one goes first, so that only one precinct's is ever alive.
-  result = scratch.release(budget)
-  for i in 0 ..< shape.count:
-    let size = shape.bands[i].blocks.size
-    if result == j2Ok and size.count > 0:
-      result = initTree(size.columns, size.rows, budget, scratch.trees[i].inclusion)
-      if result == j2Ok:
-        result = initTree(size.columns, size.rows, budget, scratch.trees[i].zeroPlanes)
+  ## Drops the storage that is not for a band of this shape, before any is built, so that never
+  ## more than one precinct's is alive.
+  result = j2Ok
+  for i, state in precinct.bands.mpairs:
+    if result == j2Ok and state.size != shape.bands[i].blocks.size:
+      result = state.release(budget)
+
+proc build(state: var BandState, part: BandShape, budget: var Budget): J2kStatus =
+  ## Makes the storage of a band that has none.
+  let size = part.blocks.size
+  result = initTree(size.columns, size.rows, budget, state.inclusion)
   if result == j2Ok:
-    result = budget.charge(costMemory, shape.blocks * sizeof(BlockState))
+    result = initTree(size.columns, size.rows, budget, state.zeroPlanes)
   if result == j2Ok:
-    scratch.states = newSeq[BlockState](int(shape.blocks))
+    result = budget.charge(costMemory, size.count * sizeof(BlockState))
+  if result == j2Ok:
+    state.blocks = newSeq[BlockState](int(size.count))
+    state.size = size
+    state.charged = part.bytes
   else:
-    # `shape` still says there is no storage, so what was built of it has to go.
-    discard scratch.release(budget)
+    discard state.release(budget)
 
-proc prepare(
-    scratch: var PacketScratch, shape: PrecinctShape, budget: var Budget
-): J2kStatus =
-  ## Makes trees and states ready for the first packet of a precinct. Charges one work unit for
+proc prepare(state: var BandState, part: BandShape, budget: var Budget): J2kStatus =
+  ## Makes trees and blocks ready for the first packet of a precinct. Charges one work unit for
   ## each node and block: every one is written, whether the storage is new or used again.
-  result = budget.charge(costWork, shape.nodes + shape.blocks)
+  result = budget.charge(costWork, part.nodes + part.blocks.size.count)
   if result == j2Ok:
-    if sameSizes(scratch.shape, shape):
-      for i in 0 ..< shape.count:
-        clear(scratch.trees[i].inclusion)
-        clear(scratch.trees[i].zeroPlanes)
+    if state.size == part.blocks.size:
+      clear(state.inclusion)
+      clear(state.zeroPlanes)
     else:
-      result = scratch.build(shape, budget)
+      result = state.build(part, budget)
   if result == j2Ok:
-    scratch.shape = shape
-    for state in scratch.states.mitems:
-      state = BlockState(lengthBits: FirstLengthBits)
+    for entry in state.blocks.mitems:
+      entry = BlockState(lengthBits: FirstLengthBits)
 
 proc readPasses(
     bits: var Bits, data: openArray[byte], budget: var Budget, passes: var int
@@ -385,65 +442,91 @@ proc readBlock(
     data: openArray[byte],
     style: Style,
     leaf, layer, planes: int,
-    trees: var BandTrees,
+    band: var BandState,
     runs: var Runs,
     budget: var Budget,
-    state: var BlockState,
     feature: var J2kFeature,
 ): J2kStatus =
   ## Reads what a header says of a block that no packet before has included (T.800 B.10.8).
   var
     included = false
     zeroPlanes, passes = 0
-  result = bits.below(trees.inclusion, data, leaf, layer + 1, budget, included)
+  result = bits.below(band.inclusion, data, leaf, layer + 1, budget, included)
   if result == j2Ok and included:
-    result =
-      bits.readValue(trees.zeroPlanes, data, leaf, planes + 1, budget, zeroPlanes)
+    result = bits.readValue(band.zeroPlanes, data, leaf, planes + 1, budget, zeroPlanes)
     if result == j2Ok:
       result = bits.readPasses(data, budget, passes)
     if result == j2Ok and passes > maxPasses(planes - zeroPlanes):
       # `segments.add` says the same, but only of the blocks that are kept.
       result = j2BadPacket
     if result == j2Ok:
-      result = bits.raiseLengthBits(data, budget, state.lengthBits)
+      result = bits.raiseLengthBits(data, budget, band.blocks[leaf].lengthBits)
     if result == j2Ok:
       result = bits.readLength(
-        data, style, passes, state.lengthBits, runs, budget, state.length, feature
+        data,
+        style,
+        passes,
+        band.blocks[leaf].lengthBits,
+        runs,
+        budget,
+        band.blocks[leaf].length,
+        feature,
       )
     if result == j2Ok:
-      state.zeroPlanes = uint8(zeroPlanes)
-      state.passes = uint8(passes)
+      band.blocks[leaf].zeroPlanes = uint8(zeroPlanes)
+      band.blocks[leaf].passes = uint8(passes)
+
+proc readRoot(
+    bits: var Bits, data: openArray[byte], budget: var Budget, included: var bool
+): J2kStatus =
+  ## Reads what the root of an inclusion tree says to the first layer. A zero bit leaves out
+  ## every block below it, which is the whole band (T.800 B.10.2 and B.10.4): the tree is then
+  ## not needed. A one bit is left for the tree to read.
+  var
+    ahead = bits
+    probe = budget
+  result = ahead.bit(data, probe, included)
+  if result == j2Ok and not included:
+    bits = ahead
+    budget = probe
 
 proc readBlocks(
-    scratch: var PacketScratch,
+    precinct: var PrecinctState,
+    shape: PrecinctShape,
     bits: var Bits,
     data: openArray[byte],
     style: Style,
     layer: int,
+    runs: var Runs,
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Reads the header of a packet that is not empty, after its first bit, into the states.
-  var index = 0
-  result = j2Ok
-  for i in 0 ..< scratch.shape.count:
-    let planes = scratch.shape.bands[i].planes
-    for leaf in 0 ..< int(scratch.shape.bands[i].blocks.size.count):
-      result = bits.readBlock(
-        data,
-        style,
-        leaf,
-        layer,
-        planes,
-        scratch.trees[i],
-        scratch.runs,
-        budget,
-        scratch.states[index],
-        feature,
-      )
-      if result != j2Ok:
-        return
-      inc index
+  ## Reads the header of a packet that is not empty, after its first bit, into the state of its
+  ## precinct. Only bands of which the packet includes a block cost more than a bit.
+  result = precinct.keepFitting(shape, budget)
+  for i in 0 ..< shape.count:
+    let part = shape.bands[i]
+    var included = false
+    if result == j2Ok and part.blocks.size.count > 0:
+      result = bits.readRoot(data, budget, included)
+    precinct.bands[i].included = included
+    if result == j2Ok and included:
+      result = precinct.bands[i].prepare(part, budget)
+      if result == j2Ok:
+        for leaf in 0 ..< int(part.blocks.size.count):
+          result = bits.readBlock(
+            data,
+            style,
+            leaf,
+            layer,
+            part.planes,
+            precinct.bands[i],
+            runs,
+            budget,
+            feature,
+          )
+          if result != j2Ok:
+            return
 
 func wants(part: BandShape, leaf: int64): bool =
   let
@@ -478,7 +561,8 @@ proc keep(
     blocks.list.add kept
 
 proc readBody(
-    scratch: PacketScratch,
+    precinct: PrecinctState,
+    shape: PrecinctShape,
     cursor: var Cursor,
     key: PacketKey,
     budget: var Budget,
@@ -487,24 +571,23 @@ proc readBody(
 ): J2kStatus =
   ## Steps over the body of a packet and keeps the blocks that are wanted. Where the data end
   ## inside a block, the bytes that are there are kept, and the blocks after it are left out.
-  var index = 0
   result = j2Ok
-  for i in 0 ..< scratch.shape.count:
-    let part = scratch.shape.bands[i]
-    for leaf in 0 ..< part.blocks.size.count:
-      let state = scratch.states[index]
-      inc index
-      if state.passes > 0:
-        var bytes: Span
-        let taken = cursor.take(state.length, bytes)
-        if taken != j2Ok:
-          discard cursor.take(cursor.remaining, bytes)
-        if part.wants(leaf) and (taken == j2Ok or bytes.len > 0):
-          result = blocks.keep(key, part, leaf, state, bytes, budget, feature)
-        if result == j2Ok:
-          result = taken
-        if result != j2Ok:
-          return
+  for i in 0 ..< shape.count:
+    if precinct.bands[i].included:
+      let part = shape.bands[i]
+      for leaf in 0 ..< int(part.blocks.size.count):
+        let state = precinct.bands[i].blocks[leaf]
+        if state.passes > 0:
+          var bytes: Span
+          let taken = cursor.take(state.length, bytes)
+          if taken != j2Ok:
+            discard cursor.take(cursor.remaining, bytes)
+          if part.wants(leaf) and (taken == j2Ok or bytes.len > 0):
+            result = blocks.keep(key, part, leaf, state, bytes, budget, feature)
+          if result == j2Ok:
+            result = taken
+          if result != j2Ok:
+            return
 
 proc readPacket(
     data: openArray[byte],
@@ -520,25 +603,25 @@ proc readPacket(
   ## Reads the packet at the start of `span`, and gives the offset after it in `past`.
   var
     bits: Bits
+    shape: PrecinctShape
     filled = false
     body = 0'i64
   result = initBits(data, span, bits)
   if result == j2Ok:
     result = bits.bit(data, budget, filled) # T.800 B.10.3.
   if result == j2Ok and filled:
-    var shape: PrecinctShape
     result = tc.measure(int(key.resolution), key.precinct, shape, feature)
     if result == j2Ok:
-      result = scratch.prepare(shape, budget)
-    if result == j2Ok:
-      result = scratch.readBlocks(bits, data, tc.style, int(key.layer), budget, feature)
+      result = scratch.precinct.readBlocks(
+        shape, bits, data, tc.style, int(key.layer), scratch.runs, budget, feature
+      )
   if result == j2Ok:
     result = bits.finish(data, budget, body)
   if result == j2Ok:
     var cursor: Cursor
     result = initCursor(data, body, span.offset + span.len - body, cursor)
     if result == j2Ok and filled:
-      result = scratch.readBody(cursor, key, budget, blocks, feature)
+      result = scratch.precinct.readBody(shape, cursor, key, budget, blocks, feature)
     if result == j2Ok:
       past = cursor.position
 
@@ -557,7 +640,7 @@ proc startWalk(
     for tc in components:
       var count = 0'i64
       if result == j2Ok:
-        result = tc.precinctCount(r, count, feature)
+        result = tc.precinctCount(r, count)
       table.add count
   if result == j2Ok:
     let packets = components[0].style.packets
@@ -629,8 +712,8 @@ proc fit(
   ## Drops what the storage of the tile before has beyond this tile's counts, and makes its
   ## list. Refuses, before anything is touched, a budget that the storage is not charged to.
   let wanted = int(counts.list div sizeof(TileBlock))
-  result = budget.holds(scratch.shape.bytes + blocks.charged)
-  if result == j2Ok and scratch.shape.bytes > counts.precinct:
+  result = budget.holds(scratch.precinct.charged + blocks.charged)
+  if result == j2Ok and scratch.precinct.charged > counts.precinct:
     result = scratch.release(budget)
   if result == j2Ok and blocks.capacity != wanted:
     result = blocks.release(budget)
@@ -664,8 +747,9 @@ proc readPackets*(
   ## most what `packetMemory` counts. The storage of `scratch` and `blocks` stays charged until
   ## its `release`: give every call the same budget. A call with storage of an earlier one
   ## uses it again where it is as large as this tile needs, and drops it first where it is
-  ## larger. Charges work for each packet, header byte, step in a tag tree and block, and
-  ## once a precinct for each tree node.
+  ## larger. Charges work for each packet and header byte. A band of a precinct costs work and
+  ## storage only when the packet includes one of its blocks: then for each block and tree node
+  ## once, and for each step in a tag tree.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
   ## - `j2CutData` when the span ends before the last packet to be read does. A block whose

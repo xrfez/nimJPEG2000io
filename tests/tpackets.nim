@@ -1,15 +1,15 @@
 ## Checks the packets of a tile: T.800 B.9, B.10 and the worked example J.10.3.
 ## Without packets.nim the import fails. Each of these was taken out of packets.nim alone, and a
-## test here failed: every refusal of `checkStyle`, of a quantiser of Part 2 and of a second
-## precinct; the checks for no components, too few steps, too many planes and a span outside
-## the data; the lower end of Mb, the count of a component's levels, the care for bands without
+## test here failed: every refusal of `checkStyle` and of a quantiser of Part 2; the checks for no
+## components, too few steps, too many planes and a span outside the data; the lower end of Mb, the count of a component's levels, the care for bands without
 ## blocks; the bounds on Lblock, on empty bit-planes and on passes; the comparison of shapes;
 ## the cut of a body, the rest of a cut block, the end of a block with no bytes left, the choice
 ## of wanted blocks, the body of an empty packet; the emptying of the list and of the spans; and
 ## the highest wanted resolution taken from one component alone. So did: a block's inclusion
 ## asked of the wrong layer, every packet read with the first component's geometry or checked
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
-## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
+## out of `readPackets`. What reading costs is checked in tpacketlimits.nim, resolutions of
+## several precincts in tprecincts.nim.
 ## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
 ## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
 ## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
@@ -572,11 +572,6 @@ proc testRefusals() =
     proc(s: var Style) =
       s.quant.kind = quantPart2
   )
-  # Rows 0 to 4 of the low band in precincts of 4 rows.
-  names.incl refused(
-    proc(s: var Style) =
-      s.coding.precincts[0] = Precinct(x: 2, y: 2)
-  )
   names.incl refused(
     proc(s: var Style) =
       s.coding.blockFlags = {flagTerminateAll}
@@ -597,11 +592,6 @@ proc testRefusals() =
       s.packets.progression = progRlcp,
     component = 0,
   ) == j2fRlcp
-
-  # Small precincts are no reason to refuse while each resolution has one.
-  var small = sound
-  small.components[0].style.coding.precincts[0] = Precinct(x: 3, y: 3)
-  doAssert small.read().status == j2Ok
 
 proc testSeveralLengths() =
   # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
