@@ -46,7 +46,8 @@ type
     ctIrreversible
 
   BlockCoder* = enum
-    ## The block coder, from the bits T.814 assigns in the style of T.800 Table A.19.
+    ## The block coder, from the bits T.814 assigns in the style of T.800 Table A.19. A file can
+    ## have them set without a CAP that signals `extHt`.
     blockMq
     blockHt
     blockHtMixed

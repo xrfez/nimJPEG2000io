@@ -14,6 +14,7 @@
 ## list charged twice by the entry module, and with no memory for the layout in `outputSize`.
 ## The regions of interest: seen to fail with the refusal of a shift taken out of
 ## `layout.tileComponent`, and with a shift of 0 refused there too.
+## The High-throughput styles: seen to fail with their bit read only behind a CAP.
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 ## And with one of the block styles that are read refused by the passes, or one of the others let
 ## through by the packets.
@@ -785,6 +786,41 @@ proc regionsOfInterest() =
       else:
         data.expect(j2UnsupportedFeature, j2fRgn)
 
+proc highThroughputStyles() =
+  ## A block style with the bit of High-throughput blocks is refused also when no CAP announces
+  ## them, wherever it stands, for all three components or for one.
+  const
+    StyleAt = 12 # Behind the marker and in COD.
+    Cap = "\xFF\x50\x00\x08\x00\x02\x00\x00\x00\x00" ## Part 15 and its one Ccap.
+  let start = siz(1, 9, @[Grey8, Grey8, Grey8])
+
+  func cod(style: int): string =
+    result = Coding
+    result[StyleAt] = char(style)
+
+  func coc(style: int): string =
+    "\xFF\x53\x00\x09\x01\x00\x01\x04\x04" & char(style) & "\x01"
+
+  # 0x80 alone has no meaning in T.800, and the decoder passes over it.
+  for (style, refused) in {0x00: false, 0x40: true, 0xC0: true, 0x80: false}:
+    for place, headers in [
+      cod(style) & Quantisation & Tile,
+      Quantisation & Coding & coc(style) & Tile,
+      Quantisation & Coding & tileWith(cod(style)),
+      Quantisation & Coding & tileWith(coc(style)),
+    ]:
+      if refused:
+        let r = (start & headers).expect(j2UnsupportedFeature, j2fHighThroughput)
+        doAssert r.marker == 0, "place " & $place
+        # With CAP the main header refuses it under the same name, and knows the marker.
+        let told =
+          (start & Cap & headers).expect(j2UnsupportedFeature, j2fHighThroughput)
+        doAssert told.marker == 0xFF50, "place " & $place
+      else:
+        (start & headers).expect(j2Ok)
+  # What counts is the style that a component ends up with.
+  (start & cod(0x40) & Quantisation & tileWith(Coding)).expect(j2Ok)
+
 proc inventedInfo() =
   ## `outputSize` takes what a program hands it.
   let info = file().peek.info
@@ -830,6 +866,7 @@ proc main*() =
   shortStreams()
   orderOfFaults()
   regionsOfInterest()
+  highThroughputStyles()
   inventedInfo()
 
 when isMainModule:

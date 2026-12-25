@@ -161,6 +161,10 @@ block overrideFields:
   doAssert header.codings[0].coding.precincts[32] == Precinct(x: 15, y: 15)
   doAssert coc(4, 0x3f) == j2Ok
   doAssert header.codings[0].coding.blockFlags == {low(BlockFlag) .. high(BlockFlag)}
+  doAssert header.codings[0].coding.blockCoder == blockMq
+  for (style, coder) in {0x40'u8: blockHt, 0x80'u8: blockMq, 0xc0'u8: blockHtMixed}:
+    doAssert coc(4, style) == j2Ok
+    doAssert header.codings[0].coding.blockCoder == coder, "style " & $style
   # What other parts add is read as in COD.
   doAssert coc(5, 2, {extPart2}) == j2Ok
   doAssert header.codings[0].coding.wavelet == wavePart2

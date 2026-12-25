@@ -141,8 +141,12 @@ block codFields:
   doAssert header.cod.packets.sop and header.cod.packets.eph
   doAssert header.cod.coding.blockWidth == 10 and header.cod.coding.blockHeight == 2
   doAssert header.cod.coding.blockFlags == {low(BlockFlag) .. high(BlockFlag)}
-  doAssert header.cod.coding.blockCoder == blockMq,
-    "extension bits read without the extension"
+  doAssert header.cod.coding.blockCoder == blockHtMixed,
+    "High-throughput blocks taken for plain ones without the extension"
+  for (style, coder) in {0x3f'u8: blockMq, 0x40'u8: blockHt, 0x80'u8: blockMq}:
+    data[10] = style
+    doAssert cod(data, header) == j2Ok
+    doAssert header.cod.coding.blockCoder == coder, "style " & $style
   # T.800 Table A.19, from the least significant bit.
   for bit, flag in [
     flagBypass, flagReset, flagTerminateAll, flagCausal, flagPredictable,

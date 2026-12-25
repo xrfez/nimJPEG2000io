@@ -3,6 +3,8 @@
 ## Every value the standard allows is read, including ones no decoder here handles yet. A value
 ## T.800 reserves returns `j2BadHeader`, unless the file signals the extension it belongs to:
 ## then it is kept under an enum value of its own, with the number as signalled beside it.
+## The bit of High-throughput blocks is kept whether or not the file signals them, for whoever
+## decodes to refuse.
 
 import ./[budget, coding, source, types]
 
@@ -117,7 +119,8 @@ proc readCoding(
       wavelet: Wavelet(min(wavelet, uint8(wavePart2))),
       waveletId: wavelet,
     )
-    if extHt in extensions and (flags and 0x40) != 0:
+    if (flags and 0x40) != 0:
+      # Also without CAP: read as plain blocks they would give a wrong picture without a word.
       coding.blockCoder = if (flags and 0x80) != 0: blockHtMixed else: blockHt
     result = readPrecincts(cursor, data, precincts, coding)
 
