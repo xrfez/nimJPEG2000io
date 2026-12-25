@@ -1,6 +1,6 @@
 """The pictures whose wrapper changes what the samples mean: palettes (T.800 I.5.3.4, I.5.3.5),
-channel definitions (I.5.3.6) and JPX files (T.801 Annex M). Their codestreams are compressed by OpenJPEG; the boxes round
-them are written here, byte by byte. Made by tools/fixtures_opj.py.
+channel definitions (I.5.3.6) and JPX files (T.801 Annex M). Their codestreams are compressed by
+OpenJPEG; the boxes round them are written here, byte by byte. Made by tools/fixtures_opj.py.
 
 The reference samples are those of the channels in channel order, after palette and mapping: a
 definition says what a channel means and changes no sample. Each codestream alone has to give its
@@ -133,9 +133,10 @@ def reader_requirements(used):
 
 
 def file_type(want):
-    """ftyp; a JPX file has MinV 1 (T.801 M.8)."""
+    """ftyp; a JPX file has MinV 1 (T.801 M.8) and lists 'jpxb', the brand of a JPX baseline
+    reader, which must open it (M.9.2)."""
     brand, version = (b"jpx ", 1) if want.jpx else (b"jp2 ", 0)
-    listed = [brand] + ([b"jp2 "] if want.jp2_compatible else [])
+    listed = [brand] + ([b"jpxb"] if want.jpx else []) + ([b"jp2 "] if want.jp2_compatible else [])
     return box(b"ftyp", brand, struct.pack(">I", version), *listed)
 
 

@@ -19,6 +19,8 @@
 ## Seen failing with each file of a palette, of channel definitions or of JPX copied over each
 ## other one, and with the manifest's field of meanings ignored in refpics.nim; with a feature
 ## left out of the rreq of jpx53opacity.jpf, with one too many there, and with no rreq at all.
+## Seen failing with the JPX pictures as they were before 'jpxb' was in their brands, and with
+## C, UnkC or IPR of ihdr, or METH or PREC of colr, changed alone in rgb53alpha.jp2.
 
 import std/[assertions, os, sequtils, sets, strutils]
 import refpics
@@ -261,6 +263,13 @@ proc checkWrapped(want: Wrapped) =
   doAssert (header.number(0, 4), header.number(4, 4)) == (r.height, r.width), want.name
   doAssert (header.number(8, 2), header[10].int + 1) == (want.components, want.depth),
     want.name
+  # T.800 I.5.3.1: C is 7, UnkC is 0 (no unknown colour space) and IPR is 0 (no IPR box)
+  doAssert header.number(11, 1) == 7, want.name
+  doAssert header.number(12, 1) == 0, want.name
+  doAssert header.number(13, 1) == 0, want.name
+  # T.800 I.5.3.3: METH 1 (an enumerated colour space) and PREC 0
+  doAssert found.body("colr").number(0, 1) == 1, want.name
+  doAssert found.body("colr").number(1, 1) == 0, want.name
   doAssert found.body("colr").number(3, 4) == want.colourSpace, want.name
   # SIZ, the first segment of the codestream: Csiz, and Ssiz of each component
   let siz = found.body("jp2c").segments(AfterSoc, Sot).bodies(Siz)[0]
@@ -790,7 +799,8 @@ block jpx_files:
   const
     Start = @["jP  ", "ftyp"]
     Header = @["rreq", "jp2h", "jp2h/ihdr", "jp2h/colr"]
-    Plain = @["jpx ", "jpx "]
+    # BR, then the compatibility list: 'jpxb' is in every JPX baseline file (T.801 M.9.2)
+    Plain = @["jpx ", "jpx ", "jpxb"]
   for want in [
     Wrapped(
       name: "jpx53colour.jpf",
@@ -850,7 +860,7 @@ block jpx_files:
     ),
     Wrapped(
       name: "jpx53reader.jpf",
-      brands: @["jpx ", "jpx ", "jp2 "],
+      brands: @["jpx ", "jpx ", "jpxb", "jp2 "],
       boxes: Start & Header & @["jp2c"],
       components: 3,
       depth: 8,

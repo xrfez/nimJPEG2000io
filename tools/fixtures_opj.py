@@ -624,6 +624,10 @@ def write_manifest(out, lines):
         "# the association of T.800 I.5.3.6: the number of a colour, 0 for the whole picture or",
         "# 65535 for none. The samples are those of the channels, after palette and component",
         "# mapping, in channel order: a meaning moves and changes no sample.",
+        "# Not OpenJPEG's output: the samples of jpx53palette.jpf and the third channel of",
+        "# pal53direct.jp2 are computed by tools/fixtures_jp2.py from the palette and the mapping.",
+        "# OpenJPEG passes over the palette in jpch, and gives only as many channels of a mapping as",
+        "# the palette has columns; pal53direct's third channel is mapped directly, so it is left out.",
     ]
     with open(path, "w", newline="\n") as f:
         f.write("\n".join(head + others + lines) + "\n")
