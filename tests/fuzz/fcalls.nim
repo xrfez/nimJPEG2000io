@@ -12,7 +12,7 @@
 ##   bin/fcalls -max_len=4096 -max_total_time=60 corpus
 ## 24 zero bytes are the default options.
 
-import ../../src/nimJPEG2000io
+import nimJPEG2000io
 
 const
   OptionBytes = 24
@@ -70,8 +70,17 @@ proc checkLists(r: J2kResult) {.raises: [].} =
   doAssert info.pixelStride == stride
   doAssert info.output.width >= 0 and info.output.height >= 0
 
-proc check(r: J2kResult, options: J2kOptions) {.raises: [].} =
+proc checkPlaces(info: J2kInfo, fileLen: int64) {.raises: [].} =
+  ## A profile is told by its place, which lies in the bytes given to the call.
+  for space in info.colourSpaces:
+    let place = space.iccProfile
+    doAssert place.offset >= 0 and place.len >= 0
+    doAssert place.offset <= fileLen and place.len <= fileLen - place.offset
+    doAssert place.len == 0 or space.kind == j2cIcc
+
+proc check(r: J2kResult, options: J2kOptions, fileLen: int) {.raises: [].} =
   r.checkLists
+  r.info.checkPlaces(fileLen)
   let info = r.info
   doAssert r.written == 0 and r.describe.len > 0
   doAssert r.status notin
@@ -89,15 +98,16 @@ proc exercise(data: openArray[byte]) {.raises: [].} =
     let options = optionsOf(data)
     let file = @(data.toOpenArray(OptionBytes, data.high))
     let r = peekJ2k(file, options)
-    check(r, options)
+    check(r, options, file.len)
     # Little memory only ever stops at the limit: the same answer, or that one.
     var little = options
     little.maxBytes = Room
     if options.maxBytes == 0 and r.ok:
       doAssert peekJ2k(file, little).status in {j2Ok, j2LimitReached}
     # A shorter file never tells more of the picture's own header than the whole one.
-    let half = peekJ2k(file.toOpenArray(0, file.len div 2 - 1), options)
-    check(half, options)
+    let halfLen = file.len div 2
+    let half = peekJ2k(file.toOpenArray(0, halfLen - 1), options)
+    check(half, options, halfLen)
     if half.info.components.len > 0:
       doAssert half.info.image == r.info.image
 
