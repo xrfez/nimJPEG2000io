@@ -2,6 +2,7 @@
 ## against what the stages charge for the same tile, and what it refuses.
 ## Without tile.nim the import fails. Seen to fail with each of these taken out of tile.nim alone:
 ## the planes of all components but the first, the flags of a block, the rows of the output, that
+## these hold one byte a sample whatever the depth, or a row for each channel of any widths, that
 ## an empty window has no row, the charge of the component list, the trial of the sum, either
 ## release, the refusal of several tile-parts, found or only announced, those of the packet order,
 ## the passes and the output, and the checks for a tile without a part and a canvas without
@@ -129,16 +130,10 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     feature,
   ) == j2Ok
   for tile in blocks.list:
-    doAssert join(blocks.spans, tile.spec, picture.data, joined, budget) == j2Ok
+    let style = components[tile.component].style
+    doAssert join(blocks.spans, tile.spec, style, picture.data, joined, budget) == j2Ok
     doAssert decodeBlock(
-      tile.spec,
-      components[tile.component].style,
-      picture.data,
-      joined,
-      flags,
-      coeff,
-      budget,
-      feature,
+      tile.spec, style, picture.data, joined, flags, coeff, budget, feature
     ) == j2Ok
   for c, tc in components:
     let levels = int(tc.style.coding.levels)
@@ -180,6 +175,43 @@ proc sumIsWhatIsHeld() =
       let picture = opened(file, options)
       let own = picture.canvas.components.len * sizeof(TileComponent)
       doAssert picture.counted == picture.held(float64) + own + picture.orderTable, file
+
+proc withDepths(picture: Picture, depths: openArray[int64]): Picture =
+  ## The same packets under a header with other depths. A negative one is a signed channel.
+  result = picture
+  for c, depth in depths:
+    result.canvas.components[c].precision = abs(depth)
+    result.canvas.components[c].signed = depth < 0
+  result.planned(J2kOptions())
+
+proc sumOfOtherDepths() =
+  ## The rows of the output have the bytes of their samples, and none when the widths differ.
+  template expectHeld(picture: Picture, T: typedesc, name: string) =
+    let own = picture.canvas.components.len * sizeof(TileComponent)
+    doAssert picture.counted == picture.held(T) + own + picture.orderTable, name
+
+  for depth in ["u1", "s1", "u12", "s12", "u16", "s16"]:
+    for options in [J2kOptions(), J2kOptions(reduce: 1)]:
+      opened("grey53" & depth & ".j2k", options).expectHeld(int64, "5/3 " & depth)
+      opened("grey97" & depth & ".j2k", options).expectHeld(float64, "9/7 " & depth)
+  for depths in [
+    [1'i64, 1, 1],
+    [-12'i64, -12, -12],
+    [16'i64, 16, 16],
+    [1'i64, -8, 5], # All in one byte.
+    [9'i64, -16, 12], # All in two.
+    [8'i64, -12, 5],
+    [16'i64, 1, -16],
+  ]:
+    let name = $depths
+    opened("rgb53.jp2").withDepths(depths).expectHeld(int64, name)
+    opened("rgb97.jp2").withDepths(depths).expectHeld(float64, name)
+    if depths[0] == depths[1] and depths[1] == depths[2]:
+      opened("rgb53mct.jp2").withDepths(depths).expectHeld(int64, name)
+      opened("rgb97mct.jp2").withDepths(depths).expectHeld(float64, name)
+  let bytes = opened("rgb53.jp2")
+  doAssert bytes.withDepths([16'i64, 16, 16]).counted - bytes.counted == 3 * 61
+  doAssert bytes.counted - bytes.withDepths([8'i64, 12, 8]).counted == 3 * 61
 
 proc handMade(width: int64, tileWidth: int64, levels = 1): Picture =
   ## A picture of tiles in a row, without a file, 64 samples high.
@@ -290,6 +322,7 @@ proc badTransform() =
 
 proc main*() =
   sumIsWhatIsHeld()
+  sumOfOtherDepths()
   largestTileCounts()
   workIsLimited()
   refusals()

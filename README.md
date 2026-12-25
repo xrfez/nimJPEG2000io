@@ -4,7 +4,8 @@ A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be
 
 This version tells what a picture is, from its headers. It does not give pixels yet.
 
-- Reads JP2 files and bare codestreams from memory, with the standard library only.
+- Reads JP2 files, bare codestreams, and JPX files whose first picture is given as in a JP2 file. All from
+  memory, with the standard library only.
 - No call raises. A result has a status, and `describe` puts it into a sentence.
 - A file cannot claim its way to a large allocation: size, memory and work have limits, which you can set.
 

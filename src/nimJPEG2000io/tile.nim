@@ -43,9 +43,7 @@ func addRows(
     else:
       window.x1 - window.x0
   var bytes = 0'i64
-  result = scratchBytes(
-    width, int64(format.channels.len), components[0].style.transform, bytes
-  )
+  result = scratchBytes(width, format.channels, components[0].style.transform, bytes)
   if result == j2Ok:
     result = checkedAdd(total, bytes, total)
 

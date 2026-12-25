@@ -27,7 +27,7 @@ type
     j2fMultipleTiles = "images with multiple tiles"
     j2fMultipleTileParts = "tiles split into multiple parts"
     j2fComponentCount = "component counts other than one or three"
-    j2fSampleDepth = "sample depths other than eight bits"
+    j2fSampleDepth = "sample depths of more than 16 bits"
     j2fSignedSamples = "signed samples"
     j2fMixedDepths = "mixed component bit depths"
     j2fSubsampling = "subsampled components"
@@ -164,9 +164,9 @@ type
       ## Original EnumCS for an enumerated specification, including unknown codes.
       ## Zero for an ICC specification.
     precedence*: int8
-      ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says.
-    approximation*: uint8
-      ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says.
+      ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says, and what a JPX
+      ## file says is not told.
+    approximation*: uint8 ## Zero, as precedence is.
     iccProfile*: seq[byte]
       ## A copy of the embedded profile, unchecked. Empty for another kind.
 
@@ -217,7 +217,8 @@ type
     wrapper*: J2kWrapper ## What stands around the codestream.
     colourSpaces*: seq[J2kColourSpace]
       ## The one colour that a JP2 reader goes by: the first that T.800 defines, or else the
-      ## first number. Empty for a bare codestream and for a file that names none.
+      ## first number. In a JPX file any ICC profile counts as defined. Empty for a bare
+      ## codestream and for a file that names none.
     channels*: seq[J2kChannel]
       ## Never empty once the main header and the channel boxes were read. With no
       ## channel definition box in a JP2, one entry per channel: colour 1, 2, 3 in order

@@ -119,6 +119,7 @@ proc featureNames() =
       doAssert outcome.describe == "This decoder does not support " & name & "."
 
 proc part2Subjects() =
+  doAssert $j2fSampleDepth == "sample depths of more than 16 bits"
   doAssert $j2fPpt == "packed packet headers in a tile-part (PPT)"
   doAssert $j2fHighThroughput == "High-throughput JPEG 2000 (Part 15)"
   doAssert $j2fJpx == "the JPX file format"

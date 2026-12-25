@@ -6,8 +6,9 @@
 ## list; the depth and the sign of a palette's column; the refusals of the pixels, the channels and
 ## the tiles, and that the layout's comes before the channels'; the status of a bad channel box, of
 ## the plan, of a negative limit, of cut tile-parts and of a cut box; that cut and bad tile-parts
-## wait for the others; the brand of a motion file; and in `outputSize` the sample limit, the
-## bound on the levels, either sum of the image's edges and the status of the plan.
+## wait for the others; the brand of a motion file and the name of a JPX one; and in `outputSize`
+## the sample limit, the bound on the levels, either sum of the image's edges and the status of
+## the plan.
 
 import std/[assertions, strutils, tables]
 import nimJPEG2000io
@@ -49,6 +50,7 @@ func siz(
 
 const
   Grey8 = "\x07\x01\x01"
+  Deep = "\x10\x01\x01" ## 17 bits, which are refused.
   Header = box("ihdr", be(9, 4) & be(1, 4) & "\x00\x01\x07\x07\x00\x00")
   GreyColour = box("colr", "\x01\x00\x00" & be(17, 4))
   Tile = Example[SotAt .. ^1] ## The one tile-part of J.10, and EOC.
@@ -101,8 +103,7 @@ proc workedExample() =
         @[J2kChannel(kind: j2chUnspecified, association: Unspecified)]
 
 const Refused = {
-  # What stands in the way of each reference picture that cannot be decoded, beside those of
-  # other depths: grey53u1 to grey97s16.
+  # What stands in the way of each reference picture that cannot be decoded.
   "rgb53thin": j2fMultipleTiles,
   "rgb97thin": j2fMultipleTiles,
   "rgb53tiles": j2fMultipleTiles,
@@ -123,7 +124,6 @@ const Refused = {
   "rgb97cprl": j2fMultipleTiles,
   "greyalpha53": j2fOpacity,
   "rgba53": j2fOpacity,
-  "grey16bit53": j2fSampleDepth,
   "rgb53sub2x2": j2fSubsampling,
   "rgb53sub2x1": j2fSubsampling,
   "rgb53sub1x2": j2fSubsampling,
@@ -138,6 +138,35 @@ const Refused = {
   "grey53prectiny": j2fPrecinctSizes,
   "rgb53poc2": j2fPoc,
   "rgb53poc3": j2fPoc,
+  "rgb53pocmain": j2fPoc,
+  "grey53bypass": j2fBypass,
+  "grey53bypass64": j2fBypass,
+  "grey53bypasslayers": j2fBypass,
+  "grey53bypasstermall": j2fBypass,
+  "grey53allstyles": j2fBypass,
+  "grey53allstyles64": j2fBypass,
+  "grey53reset": j2fReset,
+  "grey53termall": j2fTermAll,
+  "grey53termalllayers": j2fTermAll,
+  "grey53termallcausal": j2fTermAll,
+  "grey53termallpterm": j2fTermAll,
+  "grey53resettermall": j2fTermAll,
+  "grey53causal": j2fVerticallyCausal,
+  "grey53causal64": j2fVerticallyCausal,
+  "grey53segsym": j2fSegmentationSymbols,
+  "grey53sop": j2fSop,
+  "grey53eph": j2fEph,
+  "grey53sopeph": j2fMultipleLayers,
+  "grey53sopephtiles": j2fMultipleTiles,
+  "grey53ppm": j2fPpm,
+  "grey53ppt": j2fPpt,
+  "grey53pptsplit": j2fPpt,
+  "grey53pptparts": j2fPpt,
+  "grey53pptsop": j2fPpt,
+  "grey53roi": j2fRgn,
+  "grey53roitile": j2fRgn,
+  "grey53roiwholecomponent": j2fRgn,
+  "rgb53roi": j2fRgn,
 }.toTable
 
 func has(name: string, parts: openArray[string]): bool =
@@ -148,7 +177,7 @@ func has(name: string, parts: openArray[string]): bool =
 func levelsOf(r: Reference): int64 =
   ## The levels that tools/fixtures.py and tools/fixtures_opj.py ask for. Pillow gives a tiny
   ## picture fewer than the five it gives the others.
-  if r.file.has(["level0", "size1x1", "size1x9", "size17x1"]):
+  if r.file.has(["level0", "size1x1", "size1x9", "size17x1", "allstyles64"]):
     0
   elif r.file.has(["size2x2"]):
     1
@@ -159,9 +188,14 @@ func levelsOf(r: Reference): int64 =
     5
 
 func layersOf(r: Reference): int64 =
-  if r.file.has(["layers"]):
+  if r.file.has(["rgb53layers", "rgb97layers"]):
     3
-  elif r.file.has(["lrcp", "rlcp", "rpcl", "pcrl", "cprl", "mixed", "tpl", "poc"]):
+  elif r.file.has(
+    [
+      "lrcp", "rlcp", "rpcl", "pcrl", "cprl", "mixed", "tpl", "poc", "layers", "ppm",
+      "ppt", "sopeph",
+    ]
+  ):
     2
   else:
     1
@@ -176,11 +210,7 @@ func colourOf(r: Reference): seq[J2kColourKind] =
 
 func refusalOf(name: string): J2kFeature =
   ## `j2fUnspecified` for a picture that can be decoded.
-  if name.len > 7 and name[0 .. 5] in ["grey53", "grey97"] and name[6] in {'s', 'u'} and
-      name[7] in Digits:
-    j2fSampleDepth
-  else:
-    Refused.getOrDefault(name, j2fUnspecified)
+  Refused.getOrDefault(name, j2fUnspecified)
 
 proc checkComponents(info: J2kInfo, r: Reference) =
   ## Depths, signs and spacings, and that the output has them too.
@@ -230,7 +260,7 @@ proc referencePictures() =
       # Those have other bytes in the manifest: planes of their own size, or 16 bits for all.
       doAssert size == r.byteLen, r.file
   doAssert unseen.len == 0, "not in the manifest: " & $unseen
-  doAssert whole > 30
+  doAssert whole > 60
 
 proc offsets() =
   ## The picture lies at 5, 3 on the reference grid and its tiles start at 2, 1.
@@ -364,18 +394,19 @@ proc hugeClaims() =
   # All there, they are told and refused.
   var components: seq[string]
   for _ in 0 ..< 16384:
-    components.add Grey8
+    components.add Deep
   let whole = siz(1, 9, components).stream
-  doAssert whole.expect(j2UnsupportedFeature, j2fComponentCount).info.pixelStride ==
-    16384
+  doAssert whole.expect(j2UnsupportedFeature, j2fSampleDepth).info.pixelStride ==
+    4 * 16384
   whole.expect(j2LimitReached, options = little)
 
 proc listsAreCharged() =
-  ## The least memory for a peek at many components is what its lists take.
+  ## The least memory for a peek at many components is what its lists take, where a refusal
+  ## keeps the memory of a decode out of it.
   const Count = 2000
   var components: seq[string]
   for _ in 0 ..< Count:
-    components.add Grey8
+    components.add Deep
   let data = siz(1, 9, components).stream
   var
     short = 0'i64
@@ -386,7 +417,7 @@ proc listsAreCharged() =
     if r.status == j2LimitReached:
       short = middle
     else:
-      doAssert r.feature == j2fComponentCount
+      doAssert r.feature == j2fSampleDepth
       enough = middle
   # Kept: the canvas, the sources and the layout. Copied for the caller: the components, the
   # channels and the output's channels. And a list to make the layout from.
@@ -445,7 +476,6 @@ proc paletteColumns() =
 
 proc brands() =
   for (brand, feature, wrapper) in [
-    ("jpx ", j2fJpx, j2wJpx),
     ("mjp2", j2fMotionJpeg2000, j2wUnknown),
     ("jph ", j2fHighThroughput, j2wUnknown),
     ("abcd", j2fUnspecified, j2wUnknown),
@@ -457,6 +487,18 @@ proc brands() =
     doAssert outputSize(info) == 0, "without the channels no size can be said"
     # Cut behind the brand, it is cut, not refused.
     file(brand = brand)[0 .. 25].expect(j2CutData)
+
+proc jpxFiles() =
+  let plain = file(brand = "jpx ")
+  let info = plain.expect(j2Ok).info
+  doAssert info.wrapper == j2wJpx and info.image == J2kRect(width: 1, height: 9)
+  # A layer with a colour of its own is not what the header box shows.
+  let layered = plain & box("jplh", box("cgrp", GreyColour))
+  let refused = layered.expect(j2UnsupportedFeature, j2fJpx).info
+  doAssert refused.wrapper == j2wJpx and refused.components.len == 0
+  doAssert refused.image == J2kRect(width: 1, height: 9), "the wrapper tells the size"
+  doAssert outputSize(refused) == 0
+  plain[0 .. 25].expect(j2CutData)
 
 proc codestreamWins() =
   let other = box("ihdr", be(77, 4) & be(55, 4) & "\x00\x03\x0F\x07\x00\x00")
@@ -473,20 +515,19 @@ proc shortStreams() =
 
 proc orderOfFaults() =
   let tiled = siz(2, 9, @[Grey8], tileWidth = 1)
-  let deep = "\x0B\x01\x01"
   let opacity = box("cdef", be(1, 2) & be(0, 2) & be(1, 2) & be(0, 2))
   # A marker that is refused comes before all that is found out later, and is named.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
-  let refusedMarker = siz(1, 9, @[deep, deep]) & coc & Quantisation & Coding & Tile
+  let refusedMarker = siz(1, 9, @[Deep, Deep]) & coc & Quantisation & Coding & Tile
   let r =
     refusedMarker.expect(j2UnsupportedFeature, j2fCoc, options = J2kOptions(reduce: 9))
   doAssert r.marker == 0xFF53
   # Layout, channels, pixels, output, tiles.
-  let two = siz(2, 9, @[deep], tileWidth = 1).stream
+  let two = siz(2, 9, @[Deep], tileWidth = 1).stream
   file(opacity, two).expect(j2UnsupportedFeature, j2fMultipleTiles)
-  file(opacity, siz(1, 9, @[deep]).stream).expect(j2UnsupportedFeature, j2fOpacity)
+  file(opacity, siz(1, 9, @[Deep]).stream).expect(j2UnsupportedFeature, j2fOpacity)
   let transformed = Coding[0 .. 7] & "\x01" & Coding[9 .. ^1]
-  (siz(1, 9, @[deep]) & Quantisation & transformed & Tile).expect(
+  (siz(1, 9, @[Deep]) & Quantisation & transformed & Tile).expect(
     j2UnsupportedFeature, j2fSampleDepth
   )
   let layered = Coding[0 .. 6] & "\x02" & transformed[8 .. ^1]
@@ -549,6 +590,7 @@ proc main*() =
   colours()
   paletteColumns()
   brands()
+  jpxFiles()
   codestreamWins()
   shortStreams()
   orderOfFaults()

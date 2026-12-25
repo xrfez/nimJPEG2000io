@@ -1,5 +1,6 @@
 ## Tells what a JPEG 2000 picture is, from its headers: size, components, channels and colour, and
-## whether this version decodes it. Reads a bare codestream or a JP2 file from memory.
+## whether this version decodes it. Reads from memory: a bare codestream, a JP2 file, or a JPX file
+## whose first picture is given as in a JP2 file.
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
