@@ -5,9 +5,13 @@ import ./[budget, grid, jp2, source, types]
 
 const
   NoColumn* = -1 ## The column of a channel that is a component as it stands.
-  ChannelsUnsupportedFeatures* = {j2fPalette, j2fComponentMapping, j2fChannelDefinition}
+  ChannelsUnsupportedFeatures* = {
+    j2fPalette, j2fComponentMapping, j2fChannelDefinition, j2fOpacity,
+    j2fPremultipliedOpacity,
+  }
     ## What `readChannels` tells and no stage decodes yet: a channel from a palette,
-    ## channels that are not the components in their order, and colours in another order.
+    ## channels that are not the components in their order, colours in another order, and
+    ## opacity of either sort.
 
   MaxEntries = 1024'u16 # T.800 Table I.12.
   MaxColumns = 255
@@ -343,6 +347,12 @@ func inColourOrder(definitions: seq[J2kChannel]): bool =
       if int64(row.association) != row.index + 1:
         return false
 
+func has(definitions: seq[J2kChannel], kind: J2kChannelKind): bool =
+  result = false
+  for row in definitions:
+    if row.kind == kind:
+      return true
+
 func checkBuilt(
     channels: Channels, components: int, feature: var J2kFeature
 ): J2kStatus =
@@ -353,6 +363,10 @@ func checkBuilt(
     feature = j2fComponentMapping
   elif not channels.definitions.inColourOrder:
     feature = j2fChannelDefinition
+  elif channels.definitions.has(j2chOpacity):
+    feature = j2fOpacity
+  elif channels.definitions.has(j2chPremultipliedOpacity):
+    feature = j2fPremultipliedOpacity
   else:
     result = j2Ok
 
@@ -383,7 +397,9 @@ proc readChannels*(
   ## the two lists. Both are charged once a box is known to hold what it claims.
   ##
   ## - `j2UnsupportedFeature`: `channels` is complete, but decoding it takes `feature`, one of
-  ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused.
+  ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several
+  ##   apply, `feature` is the first of: a palette, a mapping, another order of the colours,
+  ##   opacity, premultiplied opacity.
   ## - `j2BadBox`: a pclr, cmap or cdef box is too short for what it claims, holds a value that
   ##   is not legal, names a component, column or channel that is not there, or gives one
   ##   colour or its opacity twice. Also a palette without a cmap box to say who uses it.

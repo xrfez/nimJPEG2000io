@@ -2,7 +2,8 @@
 ## here: the least and most entries of a palette, its columns, their depths and its length, a
 ## palette without cmap, the length of cmap, the component, the column and the way of an entry,
 ## the rows of cdef, their number against the box and their channel, one channel a colour, one
-## opacity of either sort, what those two rules leave out, channels and colours past the last
+## opacity of either sort, what those two rules leave out, each of the two opacity refusals
+## and their place after the others, channels and colours past the last
 ## number, the number of colours of each colour space and the least length of a profile, a
 ## bare codestream, each charge, each refused feature, and the reset of the list.
 
@@ -126,6 +127,11 @@ func colour(channel, number: int): J2kChannel =
 func unspecified(channel: int): J2kChannel =
   row(channel, j2chUnspecified, None)
 
+const
+  # Three entries of three columns: 8 bits, 10 bits in two bytes, and 1 bit, signed.
+  Mixed = "\x00\x03" & "\x03" & "\x07\x09\x80" & "abbcdeefghhi"
+  Mapped = cmap([(0, 1, 0), (0, 1, 1), (0, 1, 2)])
+
 block withoutBoxes:
   let grey = sound(Boxes(), canvas(8))
   doAssert grey.sources == @[direct(0, 8)]
@@ -211,25 +217,31 @@ block definitions:
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1)])), grey) == sound(Boxes(), grey)
   doAssert sound(Boxes(cdef: cdef(Colours)), rgb) == sound(Boxes(), rgb)
 
-  for (kind, want) in [(1, j2chOpacity), (2, j2chPremultipliedOpacity)]:
+  for (kind, want, feature) in [
+    (1, j2chOpacity, j2fOpacity), (2, j2chPremultipliedOpacity, j2fPremultipliedOpacity)
+  ]:
     for association in [0, 1, 3, None]: # The picture, one colour, no colour.
-      let got = sound(Boxes(cdef: cdef(@Colours & (3, kind, association))), rgba)
+      let got =
+        refused(Boxes(cdef: cdef(@Colours & (3, kind, association))), rgba, feature)
       doAssert got.sources[3] == direct(3, 1)
       doAssert got.definitions ==
         @[colour(0, 1), colour(1, 2), colour(2, 3), row(3, want, association)]
-    let greyAlpha = sound(Boxes(cdef: cdef([(0, 0, 1), (1, kind, 0)])), canvas(8, 8))
+    let greyAlpha =
+      refused(Boxes(cdef: cdef([(0, 0, 1), (1, kind, 0)])), canvas(8, 8), feature)
     doAssert greyAlpha.definitions == @[colour(0, 1), row(1, want, 0)]
 
   # The rows keep the file's order, which says nothing about the channels' order.
-  let shuffled =
-    sound(Boxes(cdef: cdef([(3, 1, 0), (2, 0, 3), (0, 0, 1), (1, 0, 2)])), rgba)
+  let shuffled = refused(
+    Boxes(cdef: cdef([(3, 1, 0), (2, 0, 3), (0, 0, 1), (1, 0, 2)])), rgba, j2fOpacity
+  )
   doAssert shuffled.definitions ==
     @[row(3, j2chOpacity, 0), colour(2, 3), colour(0, 1), colour(1, 2)]
 
   # T.800 I.5.3.6 has this example: one opacity for red and green, another for blue.
-  let two = sound(
+  let two = refused(
     Boxes(cdef: cdef(@Colours & @[(3, 1, 1), (3, 1, 2), (4, 1, 3)])),
     canvas(8, 8, 8, 8, 8),
+    j2fOpacity,
   )
   doAssert two.definitions[3 .. ^1] ==
     @[row(3, j2chOpacity, 1), row(3, j2chOpacity, 2), row(4, j2chOpacity, 3)]
@@ -244,10 +256,26 @@ block unspecifiedChannels:
   for kind in [3, 65534, Unspecified]:
     let got = sound(Boxes(cdef: cdef([(0, 0, 1), (1, kind, 7)])), two)
     doAssert got.definitions == @[colour(0, 1), row(1, j2chUnspecified, 7)]
-  let leftOut = sound(Boxes(cdef: cdef([(1, 1, 0)])), canvas(8, 8, 8))
+  let leftOut = refused(Boxes(cdef: cdef([(1, 1, 0)])), canvas(8, 8, 8), j2fOpacity)
   doAssert leftOut.definitions ==
     @[row(1, j2chOpacity, 0), unspecified(0), unspecified(2)],
     "a channel without a row gets one"
+
+block opacityNamedLast:
+  # What the module refuses otherwise wins over opacity, and opacity over premultiplied.
+  let
+    opaque = cdef([(0, 0, 1), (1, 1, 0)])
+    swapped = cdef([(0, 1, 0), (1, 0, 1)])
+    both = cdef([(0, 0, 1), (1, 2, 1), (2, 1, None)])
+  discard refused(Boxes(pclr: Mixed, cmap: Mapped, cdef: opaque), canvas(8), j2fPalette)
+  discard refused(
+    Boxes(cmap: cmap([(0, 0, 0), (0, 0, 0)]), cdef: opaque),
+    canvas(8),
+    j2fComponentMapping,
+  )
+  discard refused(Boxes(cdef: swapped), canvas(8, 8), j2fChannelDefinition)
+  let got = refused(Boxes(cdef: both), canvas(8, 8, 8), j2fOpacity)
+  doAssert got.definitions.len == 3, "the list stays whole"
 
 block changedOrder:
   let rgb = canvas(8, 9, 10)
@@ -263,11 +291,6 @@ block changedOrder:
   )
   discard
     refused(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 2)])), canvas(8), j2fChannelDefinition)
-
-const
-  # Three entries of three columns: 8 bits, 10 bits in two bytes, and 1 bit, signed.
-  Mixed = "\x00\x03" & "\x03" & "\x07\x09\x80" & "abbcdeefghhi"
-  Mapped = cmap([(0, 1, 0), (0, 1, 1), (0, 1, 2)])
 
 block palettes:
   let got = refused(Boxes(pclr: Mixed, cmap: Mapped), canvas(4), j2fPalette)
@@ -395,7 +418,9 @@ block badDefinitions:
     @[(0, Unspecified, 1), (1, Unspecified, 1)],
     @[(0, 0, 1), (1, 1, 1)], # A colour and its opacity.
   ]:
-    doAssert sound(Boxes(cdef: cdef(rows)), two).definitions.len == 2
+    let got = read(Boxes(cdef: cdef(rows)), two)
+    doAssert got.status in {j2Ok, j2UnsupportedFeature}, $rows
+    doAssert got.channels.definitions.len == 2
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1)]) & "more"), canvas(8)).definitions ==
     @[colour(0, 1)], "bytes after the rows are left out"
 
@@ -533,7 +558,10 @@ block referencePictures:
       channels,
       feature,
     )
-    doAssert status == j2Ok, name
+    if j2chOpacity in kinds:
+      doAssert status == j2UnsupportedFeature and feature == j2fOpacity, name
+    else:
+      doAssert status == j2Ok, name
     doAssert channels.sources.len == depths.len, name
     for i, definition in channels.definitions:
       doAssert definition.kind == kinds[i], name
