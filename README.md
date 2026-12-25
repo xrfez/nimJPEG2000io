@@ -32,6 +32,9 @@ echo outputSize(info, J2kOptions(reduce: 2))      # 528
 `peek.describe` says why, for example "This decoder does not support images with multiple tiles.", and
 `peek.info` still holds what the headers told: check that a list has entries before you index it.
 
+An embedded ICC profile (`space.kind` is `j2cIcc`) is not copied: `space.iccProfile` tells its `offset` and
+`len` in the bytes you gave to the call.
+
 `J2kOptions` also chooses a region, and the limits: `maxWidth`, `maxHeight`, `maxSamples`, `maxBytes` and
 `maxWork`. Zero stands for the default of each.
 

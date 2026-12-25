@@ -10,10 +10,11 @@ import
 
 export
   types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kWrapper,
-  types.J2kColourKind, types.J2kColourSpace, types.J2kComponent, types.J2kChannelKind,
-  types.J2kChannel, types.J2kOutputChannel, types.J2kInfo, types.J2kResult,
-  types.DefaultMaxWidth, types.DefaultMaxHeight, types.DefaultMaxSamples,
-  types.DefaultMaxBytes, types.DefaultMaxWork, types.ok, types.describe
+  types.J2kColourKind, types.J2kSpan, types.J2kColourSpace, types.J2kComponent,
+  types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel, types.J2kInfo,
+  types.J2kResult, types.DefaultMaxWidth, types.DefaultMaxHeight,
+  types.DefaultMaxSamples, types.DefaultMaxBytes, types.DefaultMaxWork, types.ok,
+  types.describe
 
 const
   # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
@@ -63,28 +64,24 @@ func brandFeature(wrapper: Wrapper): J2kFeature =
     else:
       result = j2fUnspecified
 
-proc tellColour(
-    data: openArray[byte], colour: Colour, budget: var Budget, info: var J2kInfo
-): J2kStatus =
-  ## Copies the one colour that the wrapper keeps.
+proc tellColour(colour: Colour, budget: var Budget, info: var J2kInfo): J2kStatus =
+  ## Copies the one colour that the wrapper keeps, but of a profile only its place.
   result = j2Ok
   if colour.kind != ckNone:
-    let profile = colour.profile # Empty for an enumerated colour.
-    result = budget.chargeList(1, sizeof(J2kColourSpace) + profile.len)
+    result = budget.chargeList(1, sizeof(J2kColourSpace))
     if result == j2Ok:
-      var space = J2kColourSpace(enumCs: colour.number)
-      if colour.kind == ckProfile:
-        let first = int(profile.offset)
-        space.kind = j2cIcc
-        space.iccProfile = @(data.toOpenArray(first, first + int(profile.len) - 1))
-      else:
-        space.kind =
+      let kind =
+        if colour.kind == ckProfile:
+          j2cIcc
+        else:
           case colour.number
           of 16: j2cSrgb
           of 17: j2cGrey
           of 18: j2cSycc
           else: j2cUnknown
-      info.colourSpaces = @[space]
+      # The profile is an empty span for a number, and the number zero for a profile.
+      info.colourSpaces =
+        @[J2kColourSpace(kind: kind, enumCs: colour.number, iccProfile: colour.profile)]
 
 proc readWrapper(made: var Prepared, data: openArray[byte], r: var J2kResult) =
   let status = unwrap(data, made.budget, made.wrapper)
@@ -92,7 +89,7 @@ proc readWrapper(made: var Prepared, data: openArray[byte], r: var J2kResult) =
   r.info.wrapper = made.wrapper.form
   r.info.image =
     J2kRect(width: made.wrapper.header.width, height: made.wrapper.header.height)
-  r.note tellColour(data, made.wrapper.colour, made.budget, r.info)
+  r.note tellColour(made.wrapper.colour, made.budget, r.info)
 
 proc tellCanvas(canvas: Canvas, budget: var Budget, info: var J2kInfo): J2kStatus =
   ## Copies what SIZ says. `canvas` is valid.

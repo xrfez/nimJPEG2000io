@@ -42,7 +42,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 ## The order of the stages
 `peekJ2k` runs these, each on the records the ones before it filled:
 1. `types.nim`: the limits in force. A negative one ends the call.
-2. `jp2.nim`: the wrapper, where the codestream lies, and the colour.
+2. `jp2.nim`: the wrapper, where the codestream lies, and the colour. A colour profile is told by its place in
+   the caller's bytes and never copied.
 3. `markers.nim` with `coding.nim`: the main header.
 4. `parts.nim`: the tile-parts, and the coding styles of single tiles.
 5. `channels.nim`: what each channel is and where it comes from.

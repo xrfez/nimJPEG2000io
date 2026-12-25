@@ -3,7 +3,8 @@
 ## told when there are several.
 ## Without the calls it does not compile. Seen to fail with each of these taken out of the entry
 ## module alone: that the first failure stays; a feature told only with a refusal; each charge of a
-## list; the depth and the sign of a palette's column; the refusals of the pixels, the channels and
+## list; the place of a profile, and that no byte of it is charged; the depth and the sign of a
+## palette's column; the refusals of the pixels, the channels and
 ## the tiles, and that the layout's comes before the channels'; the status of a bad channel box, of
 ## the plan, of a negative limit, of cut tile-parts and of a cut box; that cut and bad tile-parts
 ## wait for the others; the brand of a motion file and the name of a JPX one; and in `outputSize`
@@ -76,6 +77,17 @@ proc expect(
   result = data.peek(options)
   doAssert result.status == status and result.feature == feature,
     $result.status & " (" & $result.feature & ") instead of " & $status
+
+proc leastMemory(data: string): int64 =
+  ## The smallest `maxBytes` that is no limit for a peek at `data`.
+  var short = 0'i64
+  result = 1'i64 shl 24
+  while result - short > 1:
+    let middle = (short + result) div 2
+    if data.peek(J2kOptions(maxBytes: middle)).status == j2LimitReached:
+      short = middle
+    else:
+      result = middle
 
 proc workedExample() =
   for (data, wrapper) in {Example: j2wCodestream, file(): j2wJp2}:
@@ -327,7 +339,7 @@ proc badRequests() =
 
 proc told(info: J2kInfo): array[10, int64] =
   ## How much of each thing is known.
-  var profile = 0
+  var profile = 0'i64
   for space in info.colourSpaces:
     profile += space.iccProfile.len
   [
@@ -408,17 +420,10 @@ proc listsAreCharged() =
   for _ in 0 ..< Count:
     components.add Deep
   let data = siz(1, 9, components).stream
-  var
-    short = 0'i64
-    enough = 1'i64 shl 24
-  while enough - short > 1:
-    let middle = (short + enough) div 2
-    let r = data.peek(J2kOptions(maxBytes: middle))
-    if r.status == j2LimitReached:
-      short = middle
-    else:
-      doAssert r.feature == j2fSampleDepth
-      enough = middle
+  let enough = data.leastMemory
+  data.expect(
+    j2UnsupportedFeature, j2fSampleDepth, options = J2kOptions(maxBytes: enough)
+  )
   # Kept: the canvas, the sources and the layout. Copied for the caller: the components, the
   # channels and the output's channels. And a list to make the layout from.
   let lists =
@@ -445,15 +450,32 @@ proc limits() =
   doAssert r.info.outputChannels.len == 1
   file().expect(j2Ok, options = J2kOptions(maxBytes: 150_000))
 
-proc colours() =
-  let icc = "\x00\x01\x02" & repeat('\x07', 300)
-  let profiled = file(box("colr", "\x02\x00\x00" & icc))
-  let space = profiled.expect(j2Ok).info.colourSpaces[0]
+func profiled(icc: string): string =
+  file(box("colr", "\x02\x00\x00" & icc))
+
+proc profiles() =
+  let
+    icc = "\x00\x01\x02" & repeat('\x07', 300)
+    small = icc.profiled
+    space = small.expect(j2Ok).info.colourSpaces[0]
+    place = space.iccProfile
   doAssert space.kind == j2cIcc and space.enumCs == 0
-  doAssert space.iccProfile == @(icc.toOpenArrayByte(0, icc.high))
-  # The copy is charged before it is made: there is no room for it.
-  let r = profiled.expect(j2LimitReached, options = J2kOptions(maxBytes: 300))
-  doAssert r.info.colourSpaces.len == 0
+  doAssert small[int(place.offset) ..< int(place.offset + place.len)] == icc
+  # A file cut inside the profile has none, as its place would lie outside the bytes.
+  for length in 0 .. small.len:
+    for told in small[0 ..< length].peek.info.colourSpaces:
+      doAssert told.iccProfile == place and place.offset + place.len <= length
+  # The place takes no more memory for a long profile: only its record is charged.
+  let least = small.leastMemory
+  let long = repeat('\x07', 1 shl 20).profiled
+  let r = long.expect(j2Ok, options = J2kOptions(maxBytes: least))
+  doAssert r.info.colourSpaces[0].iccProfile.len == 1 shl 20
+  doAssert least - file("").leastMemory == sizeof(J2kColourSpace)
+  # Without room for the record there is no colour.
+  let none = small.expect(j2LimitReached, options = J2kOptions(maxBytes: 1))
+  doAssert none.info.colourSpaces.len == 0
+
+proc colours() =
   for (number, kind) in {16: j2cSrgb, 17: j2cGrey, 18: j2cSycc, 12: j2cUnknown}:
     let info = file(box("colr", "\x01\x00\x00" & be(number, 4))).peek.info
     doAssert info.colourSpaces == @[J2kColourSpace(kind: kind, enumCs: uint32(number))]
@@ -587,6 +609,7 @@ proc main*() =
   hugeClaims()
   listsAreCharged()
   limits()
+  profiles()
   colours()
   paletteColumns()
   brands()

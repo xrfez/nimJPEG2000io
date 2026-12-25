@@ -156,7 +156,12 @@ type
     j2cSrgb ## sRGB, EnumCS 16.
     j2cGrey ## Greyscale with the tone curve of sRGB, EnumCS 17.
     j2cSycc ## sYCC, EnumCS 18: luminance and two colour differences from sRGB.
-    j2cIcc ## What iccProfile describes.
+    j2cIcc ## What iccProfile points to.
+
+  J2kSpan* = object ## A run of bytes in the caller's input, told by its place.
+    offset*, len*: int64
+
+  Span* = J2kSpan ## The name that the modules inside use for it.
 
   J2kColourSpace* = object ## One declared colour specification (T.800 I.5.3.3).
     kind*: J2kColourKind ## Which colour space, or that a profile tells it.
@@ -167,8 +172,10 @@ type
       ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says, and what a JPX
       ## file says is not told.
     approximation*: uint8 ## Zero, as precedence is.
-    iccProfile*: seq[byte]
-      ## A copy of the embedded profile, unchecked. Empty for another kind.
+    iccProfile*: J2kSpan
+      ## Where the embedded profile stands in the bytes given to the call: `offset` from their
+      ## first byte and `len` bytes, always wholly inside them. Nothing is copied or checked as
+      ## a profile: cut it out of the same bytes. Zero length for another kind.
 
   J2kComponent* = object
     ## Sample format and spacing of one codestream component (T.800 A.5.1).
@@ -249,9 +256,6 @@ type
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.
     box*: uint32 ## JP2 box type code at the failure, or zero when it is not known.
-
-  Span* = object ## A byte range in the caller's buffer, expressed as offset and length.
-    offset*, len*: int64
 
 func limitInForce*(value, defaultLimit: int64): int64 {.inline, raises: [].} =
   ## The limit in force for one options field. Zero means `defaultLimit`.
