@@ -43,11 +43,11 @@ proc check(data: openArray[byte], work: int64): J2kStatus {.raises: [].} =
     doAssert span.inside(data.len)
   case result
   of j2Ok:
-    doAssert wrapper.form in {ffCodestream, ffJp2}
+    doAssert wrapper.form in {j2wCodestream, j2wJp2}
     doAssert not wrapper.cut or
       wrapper.codestream.offset + wrapper.codestream.len == data.len
   of j2UnsupportedFeature:
-    doAssert wrapper.form in {ffUnknown, ffJpx}
+    doAssert wrapper.form in {j2wUnknown, j2wJpx}
   of j2NotJpeg2000:
     doAssert wrapper == Wrapper()
   else:

@@ -30,13 +30,6 @@ const
   ColourFieldsLen = 3'i64 # METH, PREC and APPROX.
 
 type
-  FileForm* = enum
-    ## How the codestream is wrapped.
-    ffUnknown ## Not read yet, or a brand other than those below.
-    ffCodestream ## No wrapper.
-    ffJp2 ## 'jp2 ' is the brand or in the compatibility list.
-    ffJpx ## 'jpx ' is, and 'jp2 ' is not.
-
   ImageHeader* = object
     ## The fields of ihdr as the file gives them, unchecked. All zero until it is read.
     ## Its last field, IPR, is not kept.
@@ -64,12 +57,14 @@ type
   Wrapper* = object
     ## What stands around the codestream. A recorded box has its content as a span. Its
     ## offset is 0 when the box is missing.
-    form*: FileForm
+    form*: J2kWrapper
     brand*: uint32
       ## The file type box's own brand, its four bytes as a number: 'jp2 ' is 0x6A703220.
       ## 0 for a bare codestream and when the box was not read.
     codestream*: Span
-    cut*: bool ## The data ends before the jp2c box does.
+    cut*: bool
+      ## The data ends before the jp2c box does. Always false for a bare codestream and for
+      ## a box that runs to the end of the file: there only the codestream's reader can tell.
     header*: ImageHeader
     colour*: Colour
     bitDepths*: Span ## bpcc
@@ -77,6 +72,11 @@ type
     componentMap*: Span ## cmap
     channelDefinitions*: Span ## cdef
     resolution*: Span ## res, a box that holds others
+
+func recorded*(span: Span): bool {.inline, raises: [].} =
+  ## Whether a box's content was recorded. No content starts at offset 0, where the
+  ## signature box stands.
+  span.offset > 0
 
 func declaredLen(box: Box): uint64 =
   ## The length of the content by the box's header, also where the data ends before it.
@@ -132,13 +132,13 @@ proc readFileType(
           jp2 = jp2 or word == Jp2Brand
           jpx = jpx or word == JpxBrand
       if jp2:
-        wrapper.form = ffJp2
+        wrapper.form = j2wJp2
       if box.missing > 0:
         result = j2CutData
       elif not jp2:
         result = j2UnsupportedFeature
         if jpx:
-          wrapper.form = ffJpx
+          wrapper.form = j2wJpx
 
 proc readImageHeader(
     data: openArray[byte], box: Box, header: var ImageHeader
@@ -216,8 +216,7 @@ proc chooseColour(
       colour = candidate
 
 func recordOnce(span: var Span, content: Span) =
-  # No content starts at 0, where the signature box stands.
-  if span.offset == 0:
+  if not span.recorded:
     span = content
 
 proc recordChild(
@@ -320,17 +319,20 @@ proc unwrap*(
     data: openArray[byte], budget: var Budget, wrapper: var Wrapper
 ): J2kStatus {.raises: [].} =
   ## Finds the codestream in `data` and fills `wrapper` anew. Costs one unit of work a box
-  ## and one for each four bytes of the file type box. A bare codestream costs nothing.
+  ## and one for each four bytes of the content of the file type box. A bare codestream costs
+  ## nothing.
   ##
   ## - `j2Ok`: `wrapper.codestream` is set, and `wrapper.cut` if the data ends inside its box.
-  ##   Its markers are not checked, nor whether it agrees with the header boxes.
+  ##   The codestream may be short or empty. Its markers are not checked, nor whether it
+  ##   agrees with the header boxes.
   ## - `j2NotJpeg2000`: `data` begins neither like a codestream nor like a JP2 file.
   ## - `j2CutData`: no codestream box before the data ends, or a bare codestream of fewer
   ##   than four bytes, or no data at all.
   ## - `j2LimitReached`: `budget` refuses a box or the brand list.
-  ## - `j2BadBox`: a box that is needed has a wrong length or stands in the wrong place.
+  ## - `j2BadBox`: a box length is not legal, or a box that is needed is too short or stands
+  ##   in the wrong place.
   ## - `j2UnsupportedFeature`: the file names no compatibility with JP2. `wrapper.brand` is
-  ##   its brand and `wrapper.form` is `ffJpx` if it names JPX. The header boxes are read
+  ##   its brand and `wrapper.form` is `j2wJpx` if it names JPX. The header boxes are read
   ##   as in a JP2 file, as far as they can be.
   ##
   ## On failure `wrapper` keeps what was read before it, without a codestream.
@@ -339,7 +341,7 @@ proc unwrap*(
     if data.len < StreamStart.len:
       result = j2CutData
     else:
-      wrapper.form = ffCodestream
+      wrapper.form = j2wCodestream
       wrapper.codestream = Span(offset: 0, len: data.len)
       result = j2Ok
   elif data.beginsLike(SignatureBox):

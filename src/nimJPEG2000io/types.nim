@@ -135,10 +135,10 @@ type
 
   J2kWrapper* = enum
     ## Container identified in the input.
-    j2wUnknown
-    j2wCodestream
-    j2wJp2
-    j2wJpx
+    j2wUnknown ## Not read yet, or a brand other than those below.
+    j2wCodestream ## No wrapper.
+    j2wJp2 ## 'jp2 ' is the brand or in the compatibility list.
+    j2wJpx ## 'jpx ' is, and 'jp2 ' is not.
 
   J2kColourKind* = enum
     ## Colour space identified from the file's declaration.
@@ -206,7 +206,9 @@ type
       ## In declaration order. Empty for a bare codestream.
     channels*: seq[J2kChannel]
       ## Never empty once the header was read. With no channel definition box
-      ## in a JP2, one row a channel (colour 1, 2, 3 in order, T.800 I.5.3.6).
+      ## in a JP2, one row a channel: colour 1, 2, 3 in order (T.800 I.5.3.6), as
+      ## many as the colour space has where that is known, and j2chUnspecified
+      ## with association 65535 past them.
       ## For a bare codestream, one row a channel of kind j2chUnspecified.
     output*: J2kRect ## Output rectangle on the reduced reference grid.
     outputChannels*: seq[J2kOutputChannel]
