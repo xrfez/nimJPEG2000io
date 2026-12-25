@@ -17,7 +17,7 @@ import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, ty
 import packetstreams, refpics
 
 const
-  PicturesRead = 94
+  PicturesRead = 96
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
