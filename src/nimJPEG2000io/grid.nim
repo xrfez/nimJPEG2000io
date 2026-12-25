@@ -185,10 +185,14 @@ func divideRect(r: Rect, dx, dy: int64): Rect =
     y1: ceilDiv(r.y1, dy),
   )
 
-func sampleRect(
+func sampleRect*(
     c: Canvas, component: int64, region: Rect, bounds: var Rect
-): J2kStatus =
-  if component < 0 or component >= int64(c.components.len):
+): J2kStatus {.raises: [].} =
+  ## Returns the samples of a component that stand on the reference-grid points of `region`.
+  ## An out-of-range component and reversed or negative region bounds return `j2InvalidRequest`,
+  ## a bad spacing or depth of the component `j2BadHeader`. On failure `bounds` is unchanged.
+  if component < 0 or component >= int64(c.components.len) or not region.ordered or
+      region.x0 < 0 or region.y0 < 0:
     result = j2InvalidRequest
   else:
     let sampling = c.components[int(component)]

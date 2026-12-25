@@ -5,6 +5,8 @@
 ## Precinct tests fail with full-size detail cells, skipped empty-grid handling,
 ## wrapped counts, or bypassed exponent, resolution, band, index or window checks.
 ## They also fail if a failed precinct lookup overwrites the caller's block grid.
+## The test of `sampleRect` was seen to fail with each of its index, ordered, negative and
+## component checks removed.
 ## The sample oracle also fails if the precinct or block lattice starts at the tile.
 
 import std/assertions
@@ -245,6 +247,25 @@ proc checkPartition(tc: Rect, levels: int) =
 func firstLatticeIndex(bound, spacing: int64): int64 =
   while result * spacing < bound:
     inc result
+
+block sampleRects:
+  var c = canvas(rect(0, 0, 9, 9), 0, 0, 9, 9)
+  c.components = @[component(2, 3)]
+  var bounds: Rect
+  doAssert sampleRect(c, 0, rect(1, 4, 5, 7), bounds) == j2Ok and
+    bounds == rect(1, 2, 3, 3), "T.800 B-12 for any region"
+  let sentinel = bounds
+  for index in [-1'i64, 1, high(int64)]:
+    doAssert sampleRect(c, index, c.image, bounds) == j2InvalidRequest and
+      bounds == sentinel, "component index " & $index
+  for region in [
+    rect(2, 0, 1, 1), rect(0, 2, 1, 1), rect(-1, 0, 1, 1), rect(0, low(int64), 1, 1)
+  ]:
+    doAssert sampleRect(c, 0, region, bounds) == j2InvalidRequest and bounds == sentinel,
+      "reversed or negative region " & $region
+  c.components[0].dx = 0
+  doAssert sampleRect(c, 0, c.image, bounds) == j2BadHeader and bounds == sentinel,
+    "spacing that cannot be divided by"
 
 proc checkSampling(region: Rect, dx, dy: int64) =
   var c = canvas(region, region.x0, region.y0, 9, 9)
