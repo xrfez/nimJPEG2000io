@@ -127,11 +127,11 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
   It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).
-- **Time.** Set a deadline with `stop`. It is not asked while the headers and packets are read: see
-  [`J2kOptions.stop`](api.md). `maxWork` bounds the work as well, in units of the library's own, not in
-  seconds. A unit takes 5 to 11 nanoseconds, measured on 2026-12-25 with `-d:release` on one desktop
-  processor. With the default limit and no `stop`, a file of 80 kB made to be slow kept a decode busy for 23
-  seconds.
+- **Time.** Set a deadline with `stop`. It is asked again and again while a picture is decoded; how long it
+  can take between two questions stands at [`J2kOptions.stop`](api.md). `maxWork` bounds the work as well, in
+  units of the library's own, not in seconds. A unit takes 5 to 11 nanoseconds, measured on 2026-12-25 with
+  `-d:release` on one desktop processor. With the default limit and no `stop`, a file of 80 kB made to be slow
+  kept a decode busy for 23 seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
 times channels, after `reduce` and `region`. `maxWidth` and `maxHeight` bound the size the file claims, also
