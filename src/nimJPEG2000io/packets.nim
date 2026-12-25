@@ -76,6 +76,10 @@ type
   PacketScratch* = object
     ## The state of the precinct at hand: tag trees and block states. Keep one owner for the
     ## budgeted storage and use it for every tile.
+    ## Storage is built as the packets ask for it, a band when a packet includes one of its
+    ## blocks, and charged by its real size: at most what `packetMemory` counts for the largest
+    ## precinct, less when no packet needs that much. It is used again for a band of as many
+    ## rows and columns of blocks, and else dropped before the new one is built.
     ## One precinct at a time is enough because one layer is read, so that the first packet of
     ## a precinct is its last. Several layers take a state for each precinct of the tile.
     precinct: PrecinctState
@@ -179,13 +183,13 @@ func precinctCount(tc: TileComponent, r: int, count: var int64): J2kStatus =
       count = precincts.size.count
 
 func largestPrecinct(
-    tc: TileComponent, r: int, bytes: var int64, feature: var J2kFeature
+    tc: TileComponent, r: int, largest: var int64, feature: var J2kFeature
 ): J2kStatus =
   ## Gives the storage of the largest precinct of a resolution, zero when it has none.
   ## The first two columns and rows are enough to look at: where there is a third, the second
   ## lies whole within the resolution, and no other holds more blocks in any band.
   var precincts: PrecinctGrid
-  bytes = 0
+  largest = 0
   result = tc.precinctGrid(r, precincts)
   if result == j2Ok:
     let size = precincts.size
@@ -195,7 +199,7 @@ func largestPrecinct(
         result = tc.measure(r, y * size.columns + x, shape, feature)
         if result != j2Ok:
           return
-        bytes = max(bytes, shape.bytes)
+        largest = max(largest, shape.bytes)
 
 func cellsTouched(first, past: int64, shift: int): int64 =
   ## Counts the cells of 2^shift that a half-open range touches.
@@ -750,6 +754,13 @@ proc readPackets*(
   ## larger. Charges work for each packet and header byte. A band of a precinct costs work and
   ## storage only when the packet includes one of its blocks: then for each block and tree node
   ## once, and for each step in a tag tree.
+  ##
+  ## Give a `budget` with limits on memory and work that you can afford when you do not trust
+  ## the file: the size of the data bounds neither. One header byte can say that a packet
+  ## includes some block of a band, and that takes about 80 bytes of memory and 17 units of work
+  ## for every block that its precinct has in the band. With 10000 by 10000 samples in one
+  ## precinct of blocks of 4 by 4, the byte C0 takes 500 MB and 10^8 units. The work is taken
+  ## again by every such packet.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
   ## - `j2CutData` when the span ends before the last packet to be read does. A block whose

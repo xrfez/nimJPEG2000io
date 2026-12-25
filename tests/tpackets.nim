@@ -10,7 +10,7 @@
 ## asked of the wrong layer, every packet read with the first component's geometry or checked
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim, resolutions of
-## several precincts in tprecincts.nim.
+## several precincts in tpacketprecincts.nim.
 ## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
 ## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
 ## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
