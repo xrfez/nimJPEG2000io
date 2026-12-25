@@ -273,7 +273,8 @@ proc hasChanges(h: var Headers, tile: int): bool =
 proc refusal(h: var Headers, tile: int): J2kFeature =
   ## What refuses the tile on the way to its packets, `j2fUnspecified` for nothing.
   var tc: TileComponent
-  let wanted = Plan(region: h.canvas.image)
+  let whole = h.canvas.image
+  let wanted = Plan(region: whole, output: whole, pixelSpacing: 1)
   let status = wanted.tileComponent(h.canvas, h.styles, tile, 0, h.budget, tc, result)
   doAssert status == (if result == j2fUnspecified: j2Ok else: j2UnsupportedFeature),
     $status

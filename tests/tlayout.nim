@@ -7,9 +7,9 @@
 ## region's height clipped by the image's spare width, with the side limits checked before the
 ## region or after the features, with the side limits held against the region instead of the
 ## image, with the plan left unfilled on a side limit, with components of any spacing refused,
-## with a region taken in reference-grid points for a component's samples, with its spacings
-## swapped or rounded down, with the region left unclipped to the tile, with several tiles
-## let through, and with a bad spacing let through by `tileComponent`. The test of spacings across
+## with the output's pixels taken for a component's samples, with its spacings swapped, with the
+## window left unclipped to the tile, with several tiles let through, and with a bad spacing let
+## through by `tileComponent`. The test of spacings across
 ## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
 ## `testAllSpaced` and `testPixels` were seen to fail with the output left on the reference grid,
 ## and `testPixels` also with its reduction left out.
@@ -17,10 +17,16 @@
 ## a style of Part 2, and with a region without a shift refused. That of the other refusals was
 ## seen to fail without the one of a change of the packet order.
 ## The test of a hand-built reduction was seen to fail with that check of `tileComponent` removed.
+## `testBetweenSamples`, `testSpacings` and `testRandomWindows` were seen to fail with the window cut
+## from the samples that stand in the region, which lacks the one before it, and the last also with
+## the samples of a component counted at full size when the request is reduced. `testNoSample` was
+## seen to fail with a component without samples given one by sampling.nim and the window left
+## unclipped, and `testHandBuiltSpacing` without any one part of the check of the plan's spacing
+## in `sampleWindow`.
 ## `testTransformWavelets` was seen to fail with the comparison of the three components'
 ## transforms taken out of `checkComponents`, and with the fourth component compared too.
 
-import std/assertions
+import std/[assertions, random]
 import
   nimJPEG2000io/
     [budget, channels, coding, grid, layout, markers, parts, pixels, tables, types]
@@ -135,7 +141,7 @@ proc testFewestLevels() =
   doAssert status(canvas, styles, J2kOptions(reduce: 1)) == j2InvalidRequest,
     "The component with the fewest levels bounds the reduction"
 
-type AxisPoints = set[0 .. 31]
+type AxisPoints = set[0 .. 2047]
 
 func mirror(point, first, stop: int64): int64 =
   result = point
@@ -169,6 +175,9 @@ func scaled(value, step: int64): int64 =
   while result * step < value:
     inc result
 
+func scaled(r: Rect, dx, dy: int64): Rect =
+  rect(scaled(r.x0, dx), scaled(r.y0, dy), scaled(r.x1, dx), scaled(r.y1, dy))
+
 proc checkBand(tc: TileComponent, r: int, band: SubBand, xs, ys: AxisPoints) =
   let window = tc.windowOf(r, band)
   if xs == {} or ys == {}:
@@ -177,12 +186,51 @@ proc checkBand(tc: TileComponent, r: int, band: SubBand, xs, ys: AxisPoints) =
     doAssert points(window.x0, window.x1) == xs, "Columns of a band window"
     doAssert points(window.y0, window.y1) == ys, "Rows of a band window"
 
-proc checkWindows(tc: TileComponent, image, region: Rect, reduce: int, reach: int64) =
-  # Follows each wanted sample down through the levels, with no use of the plan's own numbers.
+func shown(
+    pixels: tuple[first, past: int64], repeats: int64, image: tuple[first, past: int64]
+): AxisPoints =
+  ## The samples that the pixels show along one axis. A sample stands on each pixel that is a
+  ## multiple of `repeats`, and each pixel shows the last one that is not behind it, or else the
+  ## first. `image` holds the component's samples.
+  result = {}
+  if image.first < image.past:
+    for pixel in pixels.first ..< pixels.past:
+      var sample = image.first
+      while sample + 1 < image.past and (sample + 1) * repeats <= pixel:
+        inc sample
+      result.incl sample
+
+func samplesShown(
+    output, image: Rect, dx, dy: int64, reduce: int
+): tuple[xs, ys: AxisPoints] =
+  ## The columns and rows of a component that the output's pixels show, one pixel on each point of
+  ## the reference grid at full size. Each level that is skipped doubles the spacing of the
+  ## samples that are left.
+  let
+    x = (scaled(image.x0, dx shl reduce), scaled(image.x1, dx shl reduce))
+    y = (scaled(image.y0, dy shl reduce), scaled(image.y1, dy shl reduce))
+  (shown((output.x0, output.x1), dx, x), shown((output.y0, output.y1), dy, y))
+
+func holds(window: Rect, wanted: tuple[xs, ys: AxisPoints]): bool =
+  ## A window without samples may stand anywhere.
+  if wanted.xs == {} or wanted.ys == {}:
+    window.area == 0
+  else:
+    points(window.x0, window.x1) == wanted.xs and
+      points(window.y0, window.y1) == wanted.ys
+
+proc checkWindows(
+    tc: TileComponent,
+    image: Rect,
+    wanted: tuple[xs, ys: AxisPoints],
+    reduce: int,
+    reach: int64,
+) =
+  ## Follows each wanted sample down through the levels, with no use of the plan's own numbers.
+  ## `image` holds the samples of the component at full size.
   let levels = int(tc.style.coding.levels)
   var step = 1'i64 shl reduce
-  var xs = points(scaled(region.x0, step), scaled(region.x1, step))
-  var ys = points(scaled(region.y0, step), scaled(region.y1, step))
+  var (xs, ys) = wanted
   for r in countdown(levels - reduce, 1):
     let x = dependencies(xs, scaled(image.x0, step), scaled(image.x1, step), reach)
     let y = dependencies(ys, scaled(image.y0, step), scaled(image.y1, step), reach)
@@ -264,7 +312,8 @@ proc testCorners() =
         doAssert made.tiles == TileRange(indices: rect(0, 0, 1, 1), stride: 1)
         let tc = made.component(canvas, styles)
         doAssert tc.window == made.output, "One tile makes the whole output"
-        checkWindows(tc, image, made.region, reduce, reach)
+        let wanted = samplesShown(made.output, image, 1, 1, reduce)
+        checkWindows(tc, image, wanted, reduce, reach)
         discard countBlocks(tc)
 
 const
@@ -317,14 +366,89 @@ proc testSpacings() =
       let made = planned(canvas, styles, request(Offset, region, reduce))
       for i, (dx, dy) in Spacings:
         let tc = made.component(canvas, styles, i)
-        # Each level that is skipped doubles the spacing of the samples that are left.
-        let samples = samplesUnder(region, dx shl reduce, dy shl reduce)
         doAssert tc.bounds.holds(samplesUnder(Offset, dx, dy)), "The whole component"
-        doAssert tc.window.holds(samples),
-          "Component " & $i & " at reduction " & $reduce & " of " & $region
+        doAssert tc.window.holds(samplesShown(made.output, Offset, dx, dy, reduce)),
+          "Component " & $i & " at reduction " & $reduce & " of " & $region & ": " &
+            $tc.window
 
-func scaled(r: Rect, dx, dy: int64): Rect =
-  rect(scaled(r.x0, dx), scaled(r.y0, dy), scaled(r.x1, dx), scaled(r.y1, dy))
+proc testBetweenSamples() =
+  # A dense component, one spaced 2 by 2, and regions of one or two pixels.
+  let styles = styled(coding(1, wave53))
+  proc window(image, region: Rect, index = 1'i64): Rect =
+    let canvas = spaced(image, [(1'i64, 1'i64), (2'i64, 2'i64)])
+    planned(canvas, styles, request(image, region))
+      .component(canvas, styles, index).window
+
+  const image = Rect(x0: 0, y0: 0, x1: 8, y1: 8)
+  let odd = window(image, rect(1, 1, 2, 2))
+  doAssert odd == rect(0, 0, 1, 1), "Pixel 1 shows sample 0: " & $odd
+  doAssert window(image, rect(1, 1, 2, 2), 0) == rect(1, 1, 2, 2), "The dense component"
+  doAssert window(image, rect(2, 3, 3, 4)) == rect(1, 1, 2, 2)
+  doAssert window(image, rect(3, 2, 5, 3)) == rect(1, 1, 3, 2)
+  doAssert window(image, rect(7, 7, 8, 8)) == rect(3, 3, 4, 4), "The last sample"
+
+  # The first sample stands on pixel 2, and pixel 1 repeats it.
+  const offset = Rect(x0: 1, y0: 1, x1: 8, y1: 8)
+  doAssert window(offset, rect(1, 1, 2, 2)) == rect(1, 1, 2, 2),
+    "Before the first sample"
+  doAssert window(offset, rect(1, 1, 3, 3)) == rect(1, 1, 2, 2)
+  doAssert window(offset, offset) == rect(1, 1, 4, 4)
+
+func before(canvas: Canvas, component, levels, reduce: int, region: Rect): Rect =
+  ## The samples of a component that stand on points of the region (T.800 B-12 and B-14).
+  var samples: Rect
+  doAssert sampleRect(canvas, component, region, samples) == j2Ok
+  doAssert resolutionRect(samples, levels, levels - reduce, result) == j2Ok
+
+func inside(a, b: Rect): bool =
+  a.area == 0 or overlap(a, b) == a.area
+
+proc testRandomWindows() =
+  const Levels = 5
+  let styles = styled(coding(Levels, wave53))
+  var random = initRand(24)
+  var widened, unmoved, bare = 0
+  for turn in 1 .. 4200:
+    func some(random: var Rand, first, last: int64): int64 =
+      random.rand(first .. last)
+
+    let (x, y) = (random.some(0, 40), random.some(0, 40))
+    let image = rect(x, y, x + random.some(1, 100), y + random.some(1, 100))
+    var spacings: seq[(int64, int64)]
+    let common = random.some(1, 3)
+    for _ in 1 .. random.some(1, 3):
+      spacings.add (common * random.some(1, 4), common * random.some(1, 4))
+    let (x0, y0) =
+      (random.some(image.x0, image.x1 - 1), random.some(image.y0, image.y1 - 1))
+    let region =
+      rect(x0, y0, random.some(x0 + 1, image.x1), random.some(y0 + 1, image.y1))
+    let reduce = turn mod (Levels + 1)
+
+    let canvas = spaced(image, spacings)
+    let pixel = canvas.pixelSpacing
+    let part = planned(canvas, styles, request(image, region, reduce))
+    let whole = planned(canvas, styles, J2kOptions(reduce: reduce))
+    for i, (dx, dy) in spacings:
+      let message =
+        $spacings & " of " & $image & ", component " & $i & " at reduction " & $reduce &
+        " of " & $region
+      # On the grid of the full-size pixels the picture is one with a pixel on each point.
+      let grid = scaled(image, pixel, pixel)
+      let wanted = samplesShown(part.output, grid, dx div pixel, dy div pixel, reduce)
+      let window = part.component(canvas, styles, i).window
+      doAssert window.holds(wanted), message & ": " & $window
+      doAssert window.inside(whole.component(canvas, styles, i).window),
+        message & ": outside the window of the whole"
+      let standing = before(canvas, i, Levels, reduce, region)
+      if (dx, dy) == (pixel, pixel):
+        inc unmoved
+        doAssert window == standing, message & ": moved, though each pixel has a sample"
+      elif window.area > standing.area:
+        inc widened
+      if window.area == 0:
+        inc bare
+  doAssert widened > 1000 and unmoved > 500 and bare > 100,
+    "The walk misses a case: " & $(widened, unmoved, bare)
 
 proc testSpacedBands() =
   # What the wavelet reaches from the samples of a component is counted on its own samples.
@@ -336,24 +460,25 @@ proc testSpacedBands() =
         let made = planned(canvas, styles, request(Offset, region, reduce))
         for i, (dx, dy) in Spacings:
           let tc = made.component(canvas, styles, i)
-          checkWindows(
-            tc, scaled(Offset, dx, dy), scaled(region, dx, dy), reduce, reach
-          )
+          let wanted = samplesShown(made.output, Offset, dx, dy, reduce)
+          checkWindows(tc, scaled(Offset, dx, dy), wanted, reduce, reach)
           discard countBlocks(tc)
 
 proc testNoSample() =
-  # The point (7, 4) holds a sample of the dense component only.
+  # A picture of the one point (7, 4) holds a sample of the dense component only.
   let styles = styled(coding(1, wave97))
-  let point = request(Offset, rect(7, 4, 8, 5))
+  const image = Rect(x0: 7, y0: 4, x1: 8, y1: 5)
   for (dense, sparse) in [(0, 1), (1, 0)]:
-    var spacings = [(1'i64, 1'i64), (1'i64, 1'i64)]
-    spacings[sparse] = (3'i64, 5'i64)
-    let canvas = spaced(Offset, spacings)
-    let made = planned(canvas, styles, point)
-    doAssert made.component(canvas, styles, dense).window == rect(7, 4, 8, 5)
-    let none = made.component(canvas, styles, sparse)
-    doAssert none.window.area == 0 and none.countBlocks == 0,
-      "A component without a sample in the region needs nothing"
+    # Without a sample along both axes, along one, and along the other.
+    for spacing in [(3'i64, 5'i64), (3'i64, 1'i64), (1'i64, 5'i64)]:
+      var spacings = [(1'i64, 1'i64), (1'i64, 1'i64)]
+      spacings[sparse] = spacing
+      let canvas = spaced(image, spacings)
+      let made = planned(canvas, styles)
+      doAssert made.component(canvas, styles, dense).window == image
+      let none = made.component(canvas, styles, sparse)
+      doAssert none.window.area == 0 and none.countBlocks == 0,
+        "A component without any sample needs nothing"
 
 proc testAllSpaced() =
   # A picture spaced 2 by 2 throughout is a dense one of half the size, in samples and pixels.
@@ -442,7 +567,9 @@ proc testWidestSpacing() =
   doAssert window(image, 2) == rect(250, 1, 520, 3)
   doAssert window(image, 0, reduce = 1) == rect(1, 1, 2, 2)
   doAssert window(rect(255, 255, 256, 256), 0) == rect(1, 1, 2, 2)
-  doAssert window(rect(256, 256, 510, 510), 0).area == 0, "Between two samples"
+  doAssert window(rect(256, 256, 510, 510), 0) == rect(1, 1, 2, 2),
+    "Between two samples"
+  doAssert window(rect(250, 250, 251, 251), 0) == rect(1, 1, 2, 2), "Before the first"
 
   let bare = spaced(rect(1, 1, 255, 255), [(255'i64, 255'i64)])
   doAssert planned(bare, styles).component(bare, styles).bounds.area == 0,
@@ -483,8 +610,9 @@ proc testTiledExample() =
           "Tile " & $tile & " of component " & $i
         doAssert overlap(tc.window, tc.bounds) == tc.window.area
         covered += tc.window.area
-      doAssert covered == samplesUnder(region, spacing, spacing).count,
-        "The tiles share out the samples under the region"
+      let wanted = samplesShown(made.output, image, spacing, spacing, 0)
+      doAssert covered == wanted.xs.card * wanted.ys.card,
+        "The tiles share out the samples that the output shows"
 
 func windowSizes(tc: TileComponent): seq[tuple[width, height: int64]] =
   for r in 0 .. tc.resolution:
@@ -586,6 +714,20 @@ proc testHandBuiltReduction() =
     doAssert made.tileComponent(canvas, styles, 0, 0, budget, tc, feature) ==
       j2InvalidRequest, "No resolution for a reduction of " & $reduce
 
+proc testHandBuiltSpacing() =
+  # The component is spaced 4 by 6, and a plan must hold a divisor of both.
+  let canvas = spaced(Offset, [(4'i64, 6'i64)])
+  let styles = styled(coding(1, wave53))
+  var made = planned(canvas, styles)
+  doAssert made.pixelSpacing == 2
+  for spacing in [low(int64), -2, -1, 0, 3, 4, 5, 6, 12, high(int64)]:
+    made.pixelSpacing = spacing
+    var budget = budgetOf(Unlimited)
+    var tc = TileComponent(resolution: 7)
+    var feature: J2kFeature
+    doAssert made.tileComponent(canvas, styles, 0, 0, budget, tc, feature) ==
+      j2InvalidRequest and tc.resolution == 7, "A pixel spacing of " & $spacing
+
 proc testSourceLimits() =
   let canvas = oneTile(rect(5, 3, 18, 14))
   let styles = styled(coding(1, wave53))
@@ -619,6 +761,10 @@ proc checkRefused(canvas: Canvas, styles: CodingSet, expected: J2kFeature) =
   doAssert feature == expected and feature in LayoutUnsupportedFeatures
   doAssert made.output == canvas.image, "A refused picture can still be described"
 
+func wholeOf(canvas: Canvas): Plan =
+  ## The request for a whole dense picture, also for one that `plan` refuses.
+  Plan(region: canvas.image, output: canvas.image, pixelSpacing: 1)
+
 proc testRefusals() =
   let image = rect(0, 0, 16, 16)
   let styles = styled(coding(1, wave53))
@@ -648,7 +794,7 @@ proc testRefusals() =
       tc: TileComponent
       feature: J2kFeature
     let got =
-      Plan(region: image).tileComponent(tiles, ofOneTile, tile, 0, budget, tc, feature)
+      wholeOf(tiles).tileComponent(tiles, ofOneTile, tile, 0, budget, tc, feature)
     if tile == 0:
       doAssert got == j2Ok, "another tile's change"
     else:
@@ -660,8 +806,7 @@ proc testRefusals() =
       budget = budgetOf(Unlimited)
       tc: TileComponent
       feature: J2kFeature
-    let got =
-      Plan(region: image).tileComponent(tiles, apart, tile, 0, budget, tc, feature)
+    let got = wholeOf(tiles).tileComponent(tiles, apart, tile, 0, budget, tc, feature)
     if tile == 0:
       doAssert got == j2Ok, "another tile's packet headers"
     else:
@@ -779,7 +924,7 @@ proc testRegionsOfInterest() =
     styles.tiles.add TileCoding(
       id: uint16(tile), header: CodingHeader(regions: @[region])
     )
-  let wanted = Plan(region: image)
+  let wanted = wholeOf(tiled)
   for tile in 0 .. 3:
     for component in 0 .. 2:
       var budget = budgetOf(Unlimited)
@@ -877,6 +1022,8 @@ testFewestLevels()
 testPartitionSizes()
 testCorners()
 testSpacings()
+testBetweenSamples()
+testRandomWindows()
 testSpacedBands()
 testNoSample()
 testAllSpaced()
@@ -890,6 +1037,7 @@ testLargestPicture()
 testRegions()
 testReductions()
 testHandBuiltReduction()
+testHandBuiltSpacing()
 testSourceLimits()
 testBadHeaders()
 testRefusals()

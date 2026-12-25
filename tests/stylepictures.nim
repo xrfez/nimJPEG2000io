@@ -188,7 +188,7 @@ proc open(r: Reference): seq[tuple[picture: Picture, stream: Stream]] =
     picture.shift = int(style.region.shift)
     # `plan` refuses several tiles, so the request is written here: the whole picture.
     doAssert tileComponent(
-      Plan(region: canvas.image),
+      Plan(region: canvas.image, output: canvas.image, pixelSpacing: 1),
       canvas,
       unshifted,
       int64(part.tile),

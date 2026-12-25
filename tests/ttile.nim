@@ -13,6 +13,7 @@
 ## from the first component in place of the first channel's, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
 ## bypass or TERMALL let through by the packets.
+## `widerSpacing` was seen to fail with a window that lacks the sample before the region.
 ## `ownSettings` was seen to fail with the planes of the first component counted for each,
 ## without the refusal of unlike wavelets, and without the records of the
 ## planes. `tileToPixels`, which runs `decodeTile` of decode.nim, was seen to fail with each of these
@@ -325,6 +326,24 @@ proc rowsOfTheFirstChannel() =
   # `checkTiles` refuses no spacing of a component that feeds no channel.
   let one = picture.through([source]).counted
   doAssert picture.through([source, source]).counted - one == 2 * 128
+
+proc widerSpacing() =
+  ## The planes of a component spaced 2 by 2 hold the samples that the pixels show, also the one
+  ## before a region that starts between two of them.
+  var picture = handMade(128, 128, levels = 0)
+  picture.canvas.components =
+    @[Component(dx: 1, dy: 1, precision: 8), Component(dx: 2, dy: 2, precision: 8)]
+  proc countedOf(x, y, width: int64): int64 =
+    picture.planned(J2kOptions(region: J2kRect(x: x, y: y, width: width, height: 1)))
+    # `checkTiles` refuses no spacing of a component that feeds no channel.
+    picture.through([direct(picture.canvas.components, 0)]).counted
+
+  let onSample = countedOf(2, 2, 1)
+  let between = countedOf(3, 3, 1)
+  doAssert between == onSample,
+    "One pixel shows one sample: " & $between & ", on a sample " & $onSample
+  # Pixels 2 and 3 show one sample, 3 and 4 two. Without levels a plane holds its window alone.
+  doAssert countedOf(3, 2, 2) - countedOf(2, 2, 2) == sizeof(int64)
 
 proc hostileSources() =
   ## Channels that no file gives are refused, or ignored where they do not matter here.
@@ -822,6 +841,7 @@ proc main*() =
   sumOfSeveralLayers()
   sumOfOtherChannels()
   rowsOfTheFirstChannel()
+  widerSpacing()
   hostileSources()
   largestTileCounts()
   workIsLimited()
