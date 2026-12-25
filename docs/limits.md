@@ -127,17 +127,21 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
   It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).
-- **Time.** `maxWork` bounds the work, in units of the library's own, not in seconds. A unit takes 5 to 11
-  nanoseconds, measured on 2026-12-25 with `-d:release` on one desktop processor. A picture of 8 bits takes
-  about 22 units a sample, one of 16 bits about 50. With the default limit, a file of 80 kB made to be slow
-  kept a decode busy for 23 seconds. For a deadline use `stop`. It is not asked while the headers and packets
-  are read: see [`J2kOptions.stop`](api.md).
+- **Time.** Set a deadline with `stop`. It is not asked while the headers and packets are read: see
+  [`J2kOptions.stop`](api.md). `maxWork` bounds the work as well, in units of the library's own, not in
+  seconds. A unit takes 5 to 11 nanoseconds, measured on 2026-12-25 with `-d:release` on one desktop
+  processor. With the default limit and no `stop`, a file of 80 kB made to be slow kept a decode busy for 23
+  seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
 times channels, after `reduce` and `region`. `maxWidth` and `maxHeight` bound the size the file claims, also
-when you ask for a small view of it. `maxWork` is the same samples times 33 for 8 bits or 75 for 16 bits:
-22 or 50 units a sample, and half as much again. [A file you do not trust](guide/untrusted.md) is a whole
-program.
+when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a whole program.
+
+Leave `maxWork` at its default, unless you raise `maxSamples` above its own: then set `maxWork` to 64 times
+your `maxSamples`, as the defaults are. Whole pictures took up to 28 units a sample at 8 bits and 52 at 16
+bits. Do not work out a lower limit from the size of a view: it refuses honest files. A small view can take
+hundreds of units a sample, because each code-block it touches is decoded whole, and packets outside it are
+read too.
 
 ## Lossy pictures on different processors
 

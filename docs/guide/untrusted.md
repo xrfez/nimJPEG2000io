@@ -13,8 +13,7 @@ proc load(data: openArray[byte], seconds: int): (J2kResult, seq[byte]) =
     maxWidth: 20_000,
     maxHeight: 20_000,
     maxSamples: 4_000_000 * 3,
-    maxBytes: 256 * 1024 * 1024,
-    maxWork: 4_000_000 * 3 * 75, # 75 units a sample: 16-bit samples, and half as much again
+    maxBytes: 384 * 1024 * 1024, # up to 28 bytes a sample
     stop: proc(): bool {.gcsafe, raises: [].} =
       getMonoTime() > deadline,
   )
@@ -73,6 +72,9 @@ of the picture:
 - `written` is the full size of the output. No byte of it is older than the call.
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
 - A file cut right behind the header of its tile gives one flat tone.
+
+The example leaves `maxWork` at its default and bounds the time with `stop`. A lower `maxWork` can refuse
+honest files, above all when you ask for a small part of a picture.
 
 `reduce`, `region` and the limits are described in [Preview or part](preview.md) and in
 [limits](../limits.md#what-a-hostile-file-can-cost).
