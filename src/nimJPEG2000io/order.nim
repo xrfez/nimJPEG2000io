@@ -81,8 +81,10 @@ proc initProgression*(
 ): J2kStatus {.raises: [].} =
   ## Starts a walk over the whole tile. `levels` is the largest level count of its components,
   ## and the table's length gives their number.
-  ## The walk keeps `precincts`: it is moved, or copied when the caller uses it again.
-  ## Its memory, 8 bytes an entry, is not charged here: whoever makes the table charges it.
+  ## The walk keeps `precincts`: hand the table over with `move` unless it is a local's last
+  ## use. Its memory, 8 bytes an entry, is not charged here: whoever makes the table charges it,
+  ## and a copy is not charged. A refused start drops the table. It is freed when the
+  ## progression is started again or destroyed.
   ## Charges one work unit for each entry.
   ## Returns `j2UnsupportedFeature` and names the order in `feature` when it is one of
   ## `OrderUnsupportedFeatures`, and `j2InvalidRequest` when `levels` is not in 0..32, the table

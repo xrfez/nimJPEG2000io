@@ -205,6 +205,9 @@ block byteBudget:
   doAssert value == 0xF0
   doAssert readBits(bits, data, 1, b, value) == j2LimitReached, "each byte needs work"
   doAssert value == 0xF0
+  doAssert readBits(bits, data, 1, b, value) == j2LimitReached,
+    "a refused byte is refused again"
+  doAssert value == 0xF0
   b = makeBudget()
   doAssert readBits(bits, data, 1, b, value) == j2Ok
   doAssert value == 0, "refused byte must remain unread"
@@ -412,11 +415,12 @@ block treeWork:
   var work = makeBudget(work = 1)
   doAssert below(bits, tree, data, 0, 0, work, found) == j2LimitReached,
     "tree path steps must be charged before reading"
-  work = makeBudget(work = 3)
+  work = makeBudget(work = 2)
   doAssert below(bits, tree, data, 0, 1, work, found) == j2LimitReached,
-    "tree bit work must be charged before reading"
-  work = makeBudget()
-  doAssert below(bits, tree, data, 0, 1, work, found) == j2Ok
+    "the byte of the tree bits must be charged beside the path"
+  work = makeBudget(work = 3)
+  doAssert below(bits, tree, data, 0, 1, work, found) == j2Ok,
+    "two nodes and a byte are all the work"
   doAssert not found, "refused tree query must leave its unread bits available"
 
 block treeMemory:

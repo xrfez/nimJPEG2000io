@@ -197,9 +197,6 @@ proc decodeNode(
   # T.800 B.10.2: a parent's minimum is the starting bound for each child.
   node.lower = max(node.lower, inherited)
   while not node.known and node.lower < threshold:
-    result = budget.charge(costWork, 1)
-    if result != j2Ok:
-      return
     result = bits.bit(data, budget, node.known)
     if result != j2Ok:
       return
@@ -214,8 +211,9 @@ proc below*(
     budget: var Budget,
     found: var bool,
 ): J2kStatus {.raises: [].} =
-  ## Reports whether the leaf value is strictly below `threshold`. Charges work for every node
-  ## on the path and every coded tree bit. Zero bits can raise a bound only up to the threshold.
+  ## Reports whether the leaf value is strictly below `threshold`. Charges one work unit for
+  ## every node on the path, and `bit` one for each byte of tree bits it fetches. Zero bits can
+  ## raise a bound only up to the threshold.
   ## On failure, the tree retains successfully read information and `found` is unchanged.
   if leaf < 0 or leaf >= tree.leaves or threshold < 0:
     result = j2InvalidRequest

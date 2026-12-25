@@ -4,7 +4,8 @@
 ## clipping of bounds, the case of bounds without an entry, the end after a layer without packets
 ## and its reset, the start and end of the component bounds, the links over empty entries, and
 ## the refusal of a negative count. With `initProgression` writing its links into the caller's
-## own table, the block on that table fails. It also fails when `next` sets `done` only at the
+## own table, the block on that table fails, and with the progression reset in a refusal the
+## block on refused starts. It also fails when `next` sets `done` only at the
 ## end, or writes `key` there.
 
 import std/assertions
@@ -233,32 +234,34 @@ block outputs:
   doAssert done and packet == untouched
 
 block refusedStart:
+  # A refusal leaves a walk that is under way where it was.
   let precincts = @[1'i64, 0, 0, 1]
   var
-    budget = workBudget(3)
-    progression: Progression
+    progression = start([2'i64, 3], 1, 2)
+    budget = workBudget(Ample)
+    packet: PacketKey
+    done: bool
     feature = j2fPalette
-  doAssert initProgression(progLrcp, precincts, 1, 1, budget, progression, feature) ==
-    j2LimitReached
-  doAssert progression == Progression(), "nothing was started"
-  doAssert initProgression(
-    progLrcp, @[1'i64, -3, 1, 1], 1, 1, budget, progression, feature
-  ) == j2LimitReached, "a table is not looked at before its work is paid for"
+  doAssert next(progression, budget, packet, done) == j2Ok
+  let before = progression
+
+  proc refusal(table: seq[int64], levels = 1, order = progLrcp): J2kStatus =
+    result = initProgression(order, table, levels, 1, budget, progression, feature)
+    doAssert progression == before, "a refused start changes nothing"
+
+  budget = workBudget(3)
+  doAssert refusal(precincts) == j2LimitReached
+  doAssert refusal(@[1'i64, -3, 1, 1]) == j2LimitReached,
+    "a table is not looked at before its work is paid for"
   budget = workBudget(Ample)
   for levels in [-1, 2, 33, high(int)]:
-    doAssert initProgression(
-      progLrcp, precincts, levels, 1, budget, progression, feature
-    ) == j2InvalidRequest, $levels
-  var wide = newSeq[int64](34)
-  doAssert initProgression(progLrcp, wide, 33, 1, budget, progression, feature) ==
-    j2InvalidRequest, "more levels than a tile-component can have"
-  doAssert initProgression(progLrcp, @[], 1, 1, budget, progression, feature) ==
-    j2InvalidRequest
-  doAssert initProgression(
-    progLrcp, @[1'i64, -3, 1, 1], 1, 1, budget, progression, feature
-  ) == j2InvalidRequest, "a negative count"
-  doAssert progression == Progression(), "nothing was started"
+    doAssert refusal(precincts, levels) == j2InvalidRequest, $levels
+  doAssert refusal(newSeq[int64](34), 33) == j2InvalidRequest,
+    "more levels than a tile-component can have"
+  doAssert refusal(@[]) == j2InvalidRequest
+  doAssert refusal(@[1'i64, -3, 1, 1]) == j2InvalidRequest, "a negative count"
   doAssert feature == j2fPalette, "only a refused order names a feature"
+  doAssert refusal(precincts, order = progRlcp) == j2UnsupportedFeature
 
 block unsupportedOrders:
   const Names =
