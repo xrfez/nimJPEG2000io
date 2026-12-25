@@ -42,6 +42,18 @@ func canvasOf(options: openArray[byte]): Canvas {.raises: [].} =
   for _ in 0 .. int(options[3] and 3):
     result.components.add Component(dx: 1, dy: 1, precision: 8)
 
+func precinctOf(code: uint8, r, below: int): Precinct {.raises: [].} =
+  ## The largest size for zero. Else four bits an axis for the highest resolution, halved for
+  ## each one `below` it as far as T.800 Table A.21 allows.
+  let
+    least = int(r > 0)
+    x = max(int(code and 0x0F) - below, least)
+    y = max(int(code shr 4) - below, least)
+  if code == 0:
+    Precinct(x: 15, y: 15)
+  else:
+    Precinct(x: uint8(x), y: uint8(y))
+
 func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].} =
   let flags = options[8]
   var
@@ -60,11 +72,7 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
   if flags >= 0xF8:
     coding.blockFlags = {BlockFlag((flags and 7) mod 6)}
   for r in 0 .. levels:
-    coding.precincts[r] =
-      if options[6] == 0xFF:
-        Precinct(x: 7, y: 7)
-      else:
-        Precinct(x: 15, y: 15)
+    coding.precincts[r] = precinctOf(options[6], r, levels - r)
   for i in 0 ..< int(quant.count):
     quant.steps[i].exponent = int16((int(options[7] shr 3) + i) and 31)
   CodingHeader(
@@ -171,7 +179,9 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
     doAssert initBudget(memory, work, 0, budget) == j2Ok
     # The second reading uses the storage of the first, whatever that one ended with.
     for _ in 0 .. int(data[15] and 1):
-      var past = -1'i64
+      var
+        past = -1'i64
+        counted = 0'i64
       let status =
         readPackets(data, span, components, budget, scratch, blocks, past, feature)
       if past >= 0:
@@ -179,6 +189,13 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
       else:
         doAssert status != j2Ok and blocks.list.len == 0
       check(span, components, blocks)
+      if status == j2Ok:
+        # What is held is within the count and the spans, whatever was read before.
+        doAssert packetMemory(components, counted, feature) == j2Ok
+        let rest = memory - counted - blocks.spans.charged
+        if rest > 0:
+          doAssert budget.charge(costMemory, rest) == j2Ok
+          doAssert budget.releaseMemory(rest) == j2Ok
     doAssert scratch.release(budget) == j2Ok
     doAssert blocks.release(budget) == j2Ok
     doAssert budget.charge(costMemory, memory) == j2Ok, "All memory is given back"
