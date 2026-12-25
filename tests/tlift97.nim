@@ -1,6 +1,7 @@
 ## Skipping the inverse filtering leaves the F.4.8.2 coefficients in place.
 ## Forcing the length, singleton parity, or reflection branches, or processing the
 ## last sample in the interior loop, fails the empty, singleton, or worked-example cases.
+## Lifting a strip's lanes with one another, or its unfinished last row, fails columns.
 
 import std/[assertions, math]
 import nimJPEG2000io/[lift97, types]
@@ -116,3 +117,24 @@ block reach:
     doAssert outside[center] == 0, "9/7 coefficient outside reach changed the sample"
     doAssert inside[center] != 0,
       "9/7 coefficient at maximum reach must change the sample"
+
+block columns:
+  # Every lane is lifted as a line of its own, and an unfinished row is not touched.
+  const lanes = 3
+  for origin in 0'i64 .. 1:
+    for rows in 0 .. 9:
+      var strip = newSeq[float64](rows * lanes + 2)
+      for i, sample in strip.mpairs:
+        sample = float64((i * i * 29 + 7 * i) mod 83 - 41)
+      let before = strip
+      columns97(strip, lanes, origin)
+      for lane in 0 ..< lanes:
+        var line = newSeq[float64](rows)
+        for i in 0 ..< rows:
+          line[i] = before[i * lanes + lane]
+        doAssert line97(line, origin) == j2Ok
+        for i, expected in line:
+          doAssert strip[i * lanes + lane] == expected,
+            "9/7 lane " & $lane & " of " & $rows & " rows, origin " & $origin
+      doAssert strip[rows * lanes .. ^1] == before[rows * lanes .. ^1],
+        "9/7 samples after the last row"

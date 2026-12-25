@@ -1,4 +1,5 @@
-## One-dimensional irreversible 9/7 synthesis (T.800 F.3.6–F.3.8.2).
+## One-dimensional irreversible 9/7 synthesis (T.800 F.3.6–F.3.8.2),
+## of one line or of several neighbouring columns at a time.
 
 import ./types
 
@@ -13,18 +14,61 @@ const
   Delta = 0.443506852043971
   K = 1.230174104914001
 
-proc undoStep[T: SomeFloat](line: var openArray[T], first: int, weight: T) =
-  let last = line.high
+proc undoStep[T: SomeFloat](
+    strip: var openArray[T], lanes: static int, first: int, weight: T
+) =
+  # Every index below is under rows * lanes, so the checks can stay out of the inner loop.
+  {.push boundChecks: off, overflowChecks: off.}
+  template lift(row, above, below: int) =
+    for lane in 0 ..< lanes:
+      strip[row * lanes + lane] -=
+        weight * (strip[above * lanes + lane] + strip[below * lanes + lane])
+
+  let last = strip.len div lanes - 1
   var i = first
   if i == 0:
     # Reflect about the first and last samples (F.3.7).
-    line[0] -= weight * (line[1] + line[1])
+    lift(0, 1, 1)
     i = 2
   while i < last:
-    line[i] -= weight * (line[i - 1] + line[i + 1])
+    lift(i, i - 1, i + 1)
     i += 2
   if i == last:
-    line[i] -= weight * (line[i - 1] + line[i - 1])
+    lift(i, i - 1, i - 1)
+  {.pop.}
+
+proc scaleRows[T: SomeFloat](
+    strip: var openArray[T], lanes: static int, first: int, factor: T
+) =
+  {.push boundChecks: off, overflowChecks: off.}
+  let rows = strip.len div lanes
+  var i = first
+  while i < rows:
+    for lane in 0 ..< lanes:
+      strip[i * lanes + lane] *= factor
+    i += 2
+  {.pop.}
+
+proc columns97*[T: SomeFloat](
+    strip: var openArray[T], lanes: static int, origin: int64
+) {.raises: [].} =
+  ## Rebuilds `lanes` neighbouring columns in place, each as `line97` rebuilds a line.
+  ## Sample `i` of column `c` is `strip[i * lanes + c]`, and `origin` is the grid position of
+  ## row zero. Samples after the last whole row are left alone.
+  let even = int(origin and 1)
+  let odd = 1 - even
+  let rows = strip.len div lanes
+  if rows > 1:
+    # F-7: Undo the low and high band scaling before undoing the lifting steps.
+    scaleRows(strip, lanes, even, T(K))
+    scaleRows(strip, lanes, odd, T(1.0 / K))
+    undoStep(strip, lanes, even, T(Delta))
+    undoStep(strip, lanes, odd, T(Gamma))
+    undoStep(strip, lanes, even, T(Beta))
+    undoStep(strip, lanes, odd, T(Alpha))
+  elif rows == 1 and even == 1:
+    for lane in 0 ..< lanes:
+      strip[lane] *= T(0.5)
 
 proc line97*[T: SomeFloat](
     line: var openArray[T], origin: int64
@@ -32,18 +76,5 @@ proc line97*[T: SomeFloat](
   ## Rebuilds one line in place. Even grid positions hold low coefficients.
   ## Empty lines and even singletons pass through. Odd singletons are halved.
   ## Returns j2Ok. The caller checks reconstructed values for finiteness before integer conversion.
-  let even = int(origin and 1)
-  let odd = 1 - even
-  if line.len > 1:
-    # F-7: Undo the low and high band scaling before undoing the lifting steps.
-    for j in 0 .. (line.high - even) div 2:
-      line[2 * j + even] *= T(K)
-    for j in 0 .. (line.high - odd) div 2:
-      line[2 * j + odd] *= T(1.0 / K)
-    undoStep(line, even, T(Delta))
-    undoStep(line, odd, T(Gamma))
-    undoStep(line, even, T(Beta))
-    undoStep(line, odd, T(Alpha))
-  elif line.len == 1 and even == 1:
-    line[0] *= T(0.5)
+  columns97(line, 1, origin)
   j2Ok
