@@ -16,6 +16,8 @@
 ## inside a header or behind the last one, a PPM cut between two runs, with another shift or
 ## component in RGN, and without the RGN of the tile that has its own; with another file in the
 ## place of the one with two tile-parts a tile or with SOP beside its packed headers.
+## Seen failing with each file of a palette, of channel definitions or of JPX copied over each
+## other one, and with the manifest's field of meanings ignored in refpics.nim.
 
 import std/[assertions, os, sequtils, sets, strutils]
 import refpics
@@ -45,13 +47,15 @@ type
 
   Wrapped = object ## What the boxes of one picture hold.
     name: string
+    brands: seq[string] ## BR and the compatibility list of ftyp; empty for a plain JP2
+    opacity: seq[byte] ## the content of opct; empty without the box
     boxes: seq[string] ## the paths, in the order of the file
     components, depth: int ## of the codestream
     columns: seq[int] ## the depth of each column of the palette
     entries: int ## of the palette
     mapping: seq[array[3, int]] ## CMP, MTYP and PCOL of each channel
     definitions: seq[array[3, int]] ## Cn, Typ and Asoc, as cdef has them
-    colourSpace: int ## EnumCS
+    colourSpace: int ## EnumCS of the only colr, wherever it is
     layout: seq[int] ## the depth of each channel
     meaning: string ## as the manifest writes it
 
@@ -157,6 +161,11 @@ proc places(data: seq[byte], marker: int): seq[int] =
     if data.number(i, 2) == marker:
       result.add i
 
+proc text(data: openArray[byte]): string =
+  result = ""
+  for b in data:
+    result.add char(b)
+
 proc boxes(data: openArray[byte], under = ""): seq[BoxFound] =
   ## The boxes in `data`, those of a superbox after it.
   result = @[]
@@ -164,9 +173,7 @@ proc boxes(data: openArray[byte], under = ""): seq[BoxFound] =
   while at < data.len:
     let len = data.number(at, 4)
     doAssert len >= 8 and at + len <= data.len, under
-    var kind = ""
-    for i in at + 4 ..< at + 8:
-      kind.add char(data[i])
+    let kind = text(data.toOpenArray(at + 4, at + 7))
     let found = BoxFound(path: under & kind, body: @(data[at + 8 ..< at + len]))
     result.add found
     if kind in ["jp2h", "jpch", "jplh", "cgrp"]:
@@ -233,6 +240,26 @@ proc checkWrapped(want: Wrapped) =
   doAssert r.layout.mapIt(it.depth) == want.layout, want.name
   doAssert r.meaning.meaningText == want.meaning,
     want.name & ": " & r.meaning.meaningText
+  let
+    fileType = found.body("ftyp")
+    brands =
+      if want.brands.len == 0:
+        @["jp2 ", "jp2 "]
+      else:
+        want.brands
+    jpx = brands[0] == "jpx "
+  var listed = @[text(fileType[0 ..< 4])]
+  for at in countup(8, fileType.len - 4, 4): # after BR and MinV
+    listed.add text(fileType[at ..< at + 4])
+  doAssert listed == brands, want.name & ": " & $listed
+  # MinV is 1 in a JPX file (T.801 M.8), and APPROX may not be 0 there (M.11.7.2)
+  doAssert fileType.number(4, 4) == ord(jpx), want.name
+  doAssert found.body("colr")[2].int == ord(jpx), want.name
+  doAssert found.body("opct") == want.opacity, want.name
+  let requirements = found.body("rreq")
+  if requirements.len > 0:
+    # ML, FUAM, DCM, NSF, a feature and its mask, NVF (T.801 M.11.1)
+    doAssert requirements == @[1'u8, 0x80, 0x80, 0, 1, 0, 1, 0x80, 0, 0], want.name
   let header = found.body("ihdr")
   doAssert (header.number(0, 4), header.number(4, 4)) == (r.height, r.width), want.name
   doAssert (header.number(8, 2), header[10].int + 1) == (want.components, want.depth),
@@ -711,6 +738,70 @@ block channel_definitions:
     for i, sample in got[c]:
       doAssert sample <= got[3][i], r.file
 
+block jpx_files:
+  const
+    Start = @["jP  ", "ftyp"]
+    Header = @["jp2h", "jp2h/ihdr", "jp2h/colr"]
+    Plain = @["jpx ", "jpx "]
+  for want in [
+    Wrapped(
+      name: "jpx53colour.jpf",
+      brands: Plain,
+      boxes: Start & Header & @["jp2c"],
+      components: 3,
+      depth: 8,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
+      name: "jpx53group.jpf",
+      brands: Plain,
+      boxes:
+        Start & @["jp2h", "jp2h/ihdr", "jplh", "jplh/cgrp", "jplh/cgrp/colr", "jp2c"],
+      components: 3,
+      depth: 8,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
+      name: "jpx53palette.jpf",
+      brands: Plain,
+      boxes: Start & Header & @["jpch", "jpch/pclr", "jpch/cmap", "jp2c"],
+      components: 1,
+      depth: 8,
+      columns: Rgb,
+      entries: 48,
+      mapping: FromOne,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
+      name: "jpx53opacity.jpf",
+      brands: Plain,
+      boxes: Start & Header & @["jplh", "jplh/opct", "jp2c"],
+      opacity: @[0'u8], # Otyp 0: the last channel is opacity (T.801 M.11.7.6)
+      components: 4,
+      depth: 8,
+      colourSpace: 16,
+      layout: @[8, 8, 8, 8],
+      meaning: RgbMeaning & ":o0",
+    ),
+    Wrapped(
+      name: "jpx53reader.jpf",
+      brands: @["jpx ", "jpx ", "jp2 "],
+      boxes: Start & @["rreq"] & Header & @["jp2c"],
+      components: 3,
+      depth: 8,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+  ]:
+    checkWrapped(want)
+
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
     let
@@ -789,7 +880,7 @@ block manifest_and_folder_name_the_same_files:
 block pictures_start_as_their_extension_says:
   for r in references():
     let data = r.fileBytes
-    if r.file.endsWith(".jp2"):
+    if r.file.endsWith(".jp2") or r.file.endsWith(".jpf"):
       doAssert data.len >= Jp2Start.len and data[0 ..< Jp2Start.len] == Jp2Start, r.file
     else:
       doAssert r.file.endsWith(".j2k"), r.file

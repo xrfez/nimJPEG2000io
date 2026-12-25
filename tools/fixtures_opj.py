@@ -1,8 +1,8 @@
 """Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
 of tile-parts, precincts, changes of progression order, code-block styles, resync markers, packed
-packet headers, regions of interest, palettes and channel definitions (tools/fixtures_jp2.py),
-with OpenJPEG's own programs (opj_compress,
-opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what is committed:
+packet headers, regions of interest, palettes, channel definitions and JPX files
+(tools/fixtures_jp2.py), with OpenJPEG's own programs (opj_compress, opj_decompress, opj_dump;
+library 2.5.0). Run by hand; the tests only read what is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
 

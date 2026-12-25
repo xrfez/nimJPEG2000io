@@ -1,5 +1,5 @@
-"""The pictures whose wrapper changes what the samples mean: palettes (T.800 I.5.3.4, I.5.3.5)
-and channel definitions (I.5.3.6). Their codestreams are compressed by OpenJPEG; the boxes round
+"""The pictures whose wrapper changes what the samples mean: palettes (T.800 I.5.3.4, I.5.3.5),
+channel definitions (I.5.3.6) and JPX files (T.801 Annex M). Their codestreams are compressed by OpenJPEG; the boxes round
 them are written here, byte by byte. Made by tools/fixtures_opj.py.
 
 The reference samples are those of the channels in channel order, after palette and mapping: a
@@ -8,7 +8,8 @@ components back. The boxes are read again by the reader below, which has to find
 channels and meanings in them. opj_decompress has to give the channels of the whole file: it
 applies a palette, and it puts the colours that a definition names in their order, which is undone
 before the comparison. Where a mapping has more rows than the palette has columns, as in
-pal53direct, it leaves the rows behind those out without a word."""
+pal53direct, it leaves the rows behind those out without a word. Of a JPX file it reads jp2h
+alone: it passes over the palette in jpch, and over cgrp and opct, which change no sample."""
 
 import os
 import struct
@@ -22,7 +23,7 @@ SRGB, GREYSCALE = 16, 17  # EnumCS, T.800 Table I.10
 COLOUR, OPACITY, PREMULTIPLIED, UNSPECIFIED = 0, 1, 2, 65535
 WHOLE_PICTURE, NO_COLOUR = 0, 65535
 LETTERS = {COLOUR: "c", OPACITY: "o", PREMULTIPLIED: "p", UNSPECIFIED: "u"}
-SUPERBOXES = {b"jp2h"}
+SUPERBOXES = {b"jp2h", b"jpch", b"jplh", b"cgrp"}
 
 
 class Wrapped(NamedTuple):
@@ -34,6 +35,12 @@ class Wrapped(NamedTuple):
     entries: tuple = ()  # the palette, a tuple of values for each entry
     mapping: tuple = ()  # (CMP, MTYP, PCOL) for each channel
     definitions: tuple = ()  # (Cn, Typ, Asoc), the rows of cdef
+    # the rest is of JPX (brand 'jpx ') alone, T.801 Annex M
+    jpx: bool = False
+    colour_in_layer: bool = False  # in cgrp of jplh (M.11.7.1), not in jp2h
+    palette_in_stream: bool = False  # in jpch (M.11.6), not in jp2h
+    opacity: bool = False  # opct in jplh: the last channel is opacity (M.11.7.6)
+    reader: bool = False  # rreq (M.11.1), and 'jp2 ' in the compatibility list
 
 
 def channels(want):
@@ -48,10 +55,13 @@ def channels(want):
     return found, depths
 
 
-def meaning(definitions, count):
+def meaning(definitions, count, opacity=False):
     """(Typ, Asoc) of each of `count` channels. Without definitions the channels are the colours
-    in their order (T.800 I.5.3.6)."""
+    in their order (T.800 I.5.3.6); with an opacity box of type 0 the last one is the opacity of
+    the whole picture."""
     rows = {channel: (kind, asoc) for channel, kind, asoc in definitions}
+    if opacity:
+        rows[count - 1] = (OPACITY, WHOLE_PICTURE)
     return [rows.get(c, (COLOUR, c + 1)) for c in range(count)]
 
 
@@ -89,13 +99,34 @@ def definitions(want):
     return box(b"cdef", struct.pack(">H", len(want.definitions)), *rows)
 
 
+def reader_requirements():
+    """rreq (T.801 M.11.1): one byte masks and one feature, 1, "codestream contains no
+    extensions", which is needed both to understand the file and to show it."""
+    return box(b"rreq", struct.pack(">BBBHHBH", 1, 0x80, 0x80, 1, 1, 0x80, 0))
+
+
+def file_type(want):
+    """ftyp; a JPX file has MinV 1 (T.801 M.8)."""
+    brand, version = (b"jpx ", 1) if want.jpx else (b"jp2 ", 0)
+    listed = [brand] + ([b"jp2 "] if want.reader else [])
+    return box(b"ftyp", brand, struct.pack(">I", version), *listed)
+
+
 def file_bytes(want, codestream):
-    """The file of the picture: T.800 I.2.2, the signature, ftyp, jp2h and jp2c."""
+    """The file of the picture: the signature, ftyp, rreq, jp2h, jpch, jplh and jp2c."""
     signature = box(b"jP  ", b"\r\n\x87\n")
-    file_type = box(b"ftyp", b"jp2 ", struct.pack(">I", 0), b"jp2 ")
-    header = box(b"jp2h", image_header(want), colour(want.colour_space, 0), palette(want),
-                 definitions(want))
-    return signature + file_type + header + box(b"jp2c", codestream)
+    # APPROX is 0 in a JP2 file and may not be 0 in a JPX file (T.801 M.11.7.2): 1, accurate
+    colr = colour(want.colour_space, 1 if want.jpx else 0)
+    header = box(b"jp2h", image_header(want), b"" if want.colour_in_layer else colr,
+                 b"" if want.palette_in_stream else palette(want), definitions(want))
+    found = [signature, file_type(want), reader_requirements() if want.reader else b"", header]
+    if want.palette_in_stream:
+        found.append(box(b"jpch", palette(want)))
+    if want.colour_in_layer:
+        found.append(box(b"jplh", box(b"cgrp", colr)))
+    if want.opacity:
+        found.append(box(b"jplh", box(b"opct", bytes([0]))))  # Otyp 0
+    return b"".join(found) + box(b"jp2c", codestream)
 
 
 def boxes(data, under=""):
@@ -157,7 +188,9 @@ def boxes_say(found, planes, depth):
         count, = struct.unpack_from(">H", definition)
         assert len(definition) == 2 + 6 * count, "cdef"
         rows = [struct.unpack_from(">HHH", definition, 2 + 6 * i) for i in range(count)]
-    return planes, depths, meaning(rows, len(planes))
+    opacity = only(found, "opct")
+    assert opacity in (None, b"\x00"), "opct"
+    return planes, depths, meaning(rows, len(planes), opacity is not None)
 
 
 def decompressed(folder, file, stem):
@@ -191,16 +224,20 @@ def make(out, folder, want):
     assert alone == [(want.depth, plane) for plane in want.planes], want.name
     with open(os.path.join(folder, stream), "rb") as f:
         data = file_bytes(want, f.read())
-    file = want.name + ".jp2"
+    file = want.name + (".jpf" if want.jpx else ".jp2")  # T.801 M.2.1
     save(folder, file, data)
     made, depths = channels(want)
-    meanings = meaning(want.definitions, len(made))
+    meanings = meaning(want.definitions, len(made), want.opacity)
     found = boxes(data)
     assert boxes_say(found, want.planes, want.depth) == (made, depths, meanings), want.name
-    # OpenJPEG takes as many rows of cmap as the palette has columns: of pal53direct, whose
-    # third channel is mapped directly, it gives the two from the palette
-    check_whole(folder, file, made, depths, meanings,
-                len(want.columns) if want.columns else len(made))
+    if want.palette_in_stream:
+        # OpenJPEG passes over jpch: it gives the indices, and says nothing
+        assert decompressed(folder, file, "whole") == alone, want.name
+    else:
+        # OpenJPEG takes as many rows of cmap as the palette has columns: of pal53direct, whose
+        # third channel is mapped directly, it gives the two from the palette
+        check_whole(folder, file, made, depths, meanings,
+                    len(want.columns) if want.columns else len(made))
     return written(out, want.name, file, data, made, depths, meanings)
 
 
@@ -291,5 +328,17 @@ def channel_definitions():
     ]
 
 
+def jpx_files():
+    three = [plane(8, c) for c in range(3)]
+    return [
+        Wrapped("jpx53colour", three, 8, jpx=True),
+        Wrapped("jpx53group", three, 8, jpx=True, colour_in_layer=True),
+        indexed("jpx53palette", 48, (8, 8, 8), jpx=True, palette_in_stream=True),
+        Wrapped("jpx53opacity", four_planes(), 8, jpx=True, opacity=True),
+        Wrapped("jpx53reader", three, 8, jpx=True, reader=True),
+    ]
+
+
 def pictures(out, folder):
-    return [make(out, folder, want) for want in palettes() + channel_definitions()]
+    made = palettes() + channel_definitions() + jpx_files()
+    return [make(out, folder, want) for want in made]
