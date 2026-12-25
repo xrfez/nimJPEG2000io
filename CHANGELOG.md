@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.1.0 - unreleased
+
+The first release: a JPEG 2000 decoder in plain Nim, with no C library and no package to add.
+
+What it does:
+
+- Reads JP2 files, bare codestreams and the first picture of many JPX files:
+  [what is decoded](README.md#what-is-decoded).
+- Tells size, channels, colour space and any refusal from the headers, before you allocate anything.
+- Decodes into your buffer: the whole picture, a region, or a size reduced by powers of two.
+- Raises nothing, on any input: a status says what happened, and `describe` puts it into a sentence.
+- Holds a file to limits on size, samples, memory and work, and can be stopped from outside.
+
+What it refuses, each by name: [the list](README.md#what-is-refused). It does not write JPEG 2000 and
+does not convert colours: [what to do instead](docs/limits.md#what-it-cannot-do).
+
+Pages: [decode a picture](docs/guide/decode.md), [a preview or a part](docs/guide/preview.md),
+[a file you do not trust](docs/guide/untrusted.md), [limits and statuses](docs/limits.md),
+[the API](docs/api.md).

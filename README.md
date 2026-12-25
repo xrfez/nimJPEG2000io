@@ -67,6 +67,17 @@ High-throughput (Part 15); the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 
+## How fast
+
+| 2048 x 2048 RGB, user time | 5/3: here | 5/3: OpenJPEG | 9/7: here | 9/7: OpenJPEG | memory here |
+|---|---|---|---|---|---|
+| whole picture | 1457 ms | 1100 ms | 482 ms | 466 ms | 235 MB |
+| 64 x 64 region | 131 ms | 49 ms | 95 ms | 27 ms | 0.5 MB |
+| `reduce` 3 (256 x 256) | 86 ms | 19 ms | 86 ms | 20 ms | 3.7 MB |
+
+OpenJPEG is faster: up to 1.3 times on the whole picture, 2.7 to 4.6 times on a small view. One thread, Ryzen 9
+3950X under load, 2026-12-25, Nim 2.4.4, GCC 12.2, OpenJPEG 2.5.0; pictures differ ([method](tools/bench.nim)).
+
 ## Documentation
 
 [Start here](docs/index.md): one page for each task, the statuses and limits, and the whole API.
