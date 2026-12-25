@@ -35,8 +35,8 @@ proc referencePictures() =
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 72, $decoded
-  doAssert refused == 63, $refused
+  doAssert decoded == 77, $decoded
+  doAssert refused == 74, $refused
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -100,7 +100,7 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 2200, $compared
+  doAssert compared == 2400, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =
