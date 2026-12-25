@@ -296,13 +296,14 @@ block pixelSpacings:
     doAssert spaced(image, [(2'i64, bad), (2'i64, 2'i64)]).pixelSpacing == 0
 
 block outputRects:
-  # T.800 I.5.3.1.1: one reference grid shown with four sets of spacings.
-  let image = rect(0, 0, 1019, 1021)
+  # The note in T.800 I.5.3.1.1: Xsiz = Ysiz = 1024, XOsiz = 3, YOsiz = 2, and its examples a to d.
+  let image = rect(3, 2, 1024, 1024)
   for (spacings, size) in {
-    @[(1'i64, 1'i64), (2'i64, 2'i64)]: rect(0, 0, 1019, 1021),
-    @[(2'i64, 2'i64), (2'i64, 2'i64)]: rect(0, 0, 510, 511),
-    @[(4'i64, 4'i64), (4'i64, 4'i64)]: rect(0, 0, 255, 256),
-    @[(2'i64, 1'i64), (2'i64, 1'i64)]: rect(0, 0, 1019, 1021),
+    @[(2'i64, 1'i64), (2'i64, 2'i64)]: image, # 1021 by 1022
+    @[(2'i64, 4'i64)]: rect(2, 1, 512, 512), # 510 by 511
+    @[(4'i64, 4'i64), (4'i64, 4'i64), (4'i64, 4'i64)]: rect(1, 1, 256, 256),
+      # 255 by 255
+    @[(2'i64, 2'i64), (3'i64, 3'i64), (2'i64, 2'i64)]: image,
   }:
     var bounds: Rect
     doAssert outputRect(spaced(image, spacings), image, 0, bounds) == j2Ok
