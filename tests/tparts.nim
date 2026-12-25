@@ -519,6 +519,11 @@ block ownStyles:
   ht[12] = 0x40
   let fast = read(part(0, 0, 1, header = ht) & Eoc, 1, extensions = {extHt})
   doAssert fast.styles.tiles[0].header.cod.coding.blockCoder == blockHt
+  # With High-throughput blocks this style is one that cannot be, without them it is legal.
+  ht[12] = 0x80
+  for (extensions, status) in {{}: j2Ok, {extHt}: j2BadHeader}:
+    let r = read(part(0, 0, 1, header = ht) & Eoc, 1, extensions = extensions)
+    doAssert r.status == status, "0x80 with " & $extensions & ": " & $r.status
 
 block ownSettings:
   # The settings of component 1 of 3 on four levels, all combinations of them, in a tile that

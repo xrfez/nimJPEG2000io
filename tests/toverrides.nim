@@ -1,13 +1,13 @@
 ## Reads the settings of single components, COC, QCC and RGN, and resolves styles from all levels.
-## Seen to fail with each check of the component settings in coding.nim taken out alone, with a
-## number of one width only, without the sorting, and without each of its charges.
+## Seen to fail with each check of the component settings in codingbytes.nim taken out alone, with
+## a number of one width only, without the sorting, and without each of its charges.
 ## `regionLevels` was seen to fail with the regions of one of the two headers not applied, and
 ## with those of the main header applied last. What `release` leaves: seen to fail with the lists
 ## emptied and COD and QCD kept.
 ## `anotherBudget` was seen to fail with a header that is cleared when the budget refuses.
 
 import std/[algorithm, assertions, sequtils]
-import nimJPEG2000io/[budget, coding, types]
+import nimJPEG2000io/[budget, coding, codingbytes, types]
 
 const Ample = 100_000_000'i64
 
@@ -161,6 +161,10 @@ block overrideFields:
   doAssert header.codings[0].coding.precincts[32] == Precinct(x: 15, y: 15)
   doAssert coc(4, 0x3f) == j2Ok
   doAssert header.codings[0].coding.blockFlags == {low(BlockFlag) .. high(BlockFlag)}
+  doAssert header.codings[0].coding.blockCoder == blockMq
+  for (style, coder) in {0x40'u8: blockHt, 0x80'u8: blockMq, 0xc0'u8: blockHtMixed}:
+    doAssert coc(4, style) == j2Ok
+    doAssert header.codings[0].coding.blockCoder == coder, "style " & $style
   # What other parts add is read as in COD.
   doAssert coc(5, 2, {extPart2}) == j2Ok
   doAssert header.codings[0].coding.wavelet == wavePart2

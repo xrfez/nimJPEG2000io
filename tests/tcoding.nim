@@ -1,6 +1,6 @@
-## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim taken out
-## alone, with tile overrides applied before the main header's, with equation E-5 counting
-## sub-bands instead of levels, and with the default precinct exponent 14.
+## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim and
+## codingbytes.nim taken out alone, with tile overrides applied before the main header's, with
+## equation E-5 counting sub-bands instead of levels, and with the default precinct exponent 14.
 ## The override lookup was seen to fail when it scanned the list, did not charge its work, charged
 ## it step by step, or bisected one entry off.
 ## `bandPlanes` was seen to fail without the lower bound of zero, and without either end of the
@@ -8,7 +8,7 @@
 ## COC and QCC are read in toverrides.nim.
 
 import std/[assertions, sequtils]
-import ../src/nimJPEG2000io/[budget, coding, types]
+import ../src/nimJPEG2000io/[budget, coding, codingbytes, types]
 
 const
   # T.800 J.10.1, from Lqcd at octal 057 through the last COD byte at octal 103.
@@ -141,8 +141,12 @@ block codFields:
   doAssert header.cod.packets.sop and header.cod.packets.eph
   doAssert header.cod.coding.blockWidth == 10 and header.cod.coding.blockHeight == 2
   doAssert header.cod.coding.blockFlags == {low(BlockFlag) .. high(BlockFlag)}
-  doAssert header.cod.coding.blockCoder == blockMq,
-    "extension bits read without the extension"
+  doAssert header.cod.coding.blockCoder == blockHtMixed,
+    "High-throughput blocks taken for plain ones without the extension"
+  for (style, coder) in {0x3f'u8: blockMq, 0x40'u8: blockHt, 0x80'u8: blockMq}:
+    data[10] = style
+    doAssert cod(data, header) == j2Ok
+    doAssert header.cod.coding.blockCoder == coder, "style " & $style
   # T.800 Table A.19, from the least significant bit.
   for bit, flag in [
     flagBypass, flagReset, flagTerminateAll, flagCausal, flagPredictable,

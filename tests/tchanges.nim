@@ -7,7 +7,8 @@
 ## of a POC that only a later part has, and the exception for a damaged tile; that the volumes of
 ## an unusable part and of those behind it are dropped; the charge of the volumes a later part adds
 ## and the release of its own; and the settings of a tile that has nothing but a POC. In coding.nim:
-## that `resolve` tells the changes. In layout.nim: their refusal.
+## that `resolve` tells the changes, and that `reserve` gives back the room it had, not only that of
+## its entries. In layout.nim: their refusal.
 
 import std/[assertions, sequtils]
 import nimJPEG2000io
@@ -467,6 +468,19 @@ block memoryOfTheHeaders:
     else:
       doAssert r.status == j2LimitReached, "enough with " & $memory
       doAssert r.styles.changesOf(0).layers == @[1, 2, 3] and r.index.parts.len == 1
+  # Parts that bring 1, 1, 1 and 2 volumes: the room for four is not full when it grows to six.
+  var parts: seq[byte]
+  for number, header in [
+    poc(layersTo(1)), poc(layersTo(2)), poc(layersTo(3)), poc(layersTo(4), layersTo(5))
+  ]:
+    parts.add part(0, number, 4, header = header)
+  let uneven = read(parts & Eoc, 1)
+  doAssert uneven.styles.changesOf(0).layers == @[1, 2, 3, 4, 5]
+  let room = uneven.styles.changesOf(0).capacity
+  doAssert room == 6, "room for " & $room
+  doAssert uneven.memory ==
+    4 * sizeof(Part) + sizeof(TileParts) + sizeof(TileCoding) +
+    room * sizeof(OrderChange), "charged " & $uneven.memory
   # Tiles whose settings cannot be sorted have lost their volumes, and say so.
   let turned = part(1, 0, 1, header = poc(layersTo(1))) & part(0, 0, 1, header = Qcd)
   let sorted = read(turned & Eoc, 2)

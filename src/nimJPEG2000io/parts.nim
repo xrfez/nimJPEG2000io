@@ -2,7 +2,7 @@
 ## and the data of each one lie. It goes from part to part by the lengths that SOT gives, past a
 ## damaged header too, and never looks for a marker inside data.
 
-import ./[budget, changes, coding, grid, markers, source, types]
+import ./[budget, changes, coding, codingbytes, grid, markers, source, types]
 
 const
   PartsUnsupportedFeatures* = {
@@ -162,12 +162,12 @@ proc goOn(
   if own.changes.len > 0:
     if partUnusable notin part.flags and not index.tiles[tile].damaged:
       let place = index.placeOfStyles(styles, tile)
-      template changes(): untyped =
+      template kept(): untyped =
         styles.tiles[place].header.changes
 
-      result = changes.reserve(budget, index.styleBytes, own.changes.len)
+      result = kept.reserve(budget, index.styleBytes, own.changes.len)
       if result == j2Ok:
-        changes.add own.changes
+        kept.add own.changes
     if result == j2Ok:
       result = own.release(budget)
 

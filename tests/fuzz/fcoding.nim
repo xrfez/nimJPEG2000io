@@ -15,7 +15,7 @@
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fcoding.nim
 ##   bin/fcoding -max_len=512 -max_total_time=60 <corpus folder>
 
-import ../../src/nimJPEG2000io/[budget, coding, types]
+import ../../src/nimJPEG2000io/[budget, coding, codingbytes, types]
 
 const
   Prefix = 10
