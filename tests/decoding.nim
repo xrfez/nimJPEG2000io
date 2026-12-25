@@ -92,6 +92,19 @@ proc decodeInto(
     doAssert dst[i] == fill, "changed at " & $i & " after " & $result.r.status
   result.pixels = dst[0 ..< written]
 
+func inBits*(got: Decoded, bits: int): seq[byte] =
+  ## The pixels as the reference files keep them: every channel in `bits` bits, though the
+  ## decoder gives each channel as many bytes as its own depth needs.
+  let info = got.r.info
+  result = @[]
+  for pixel in countup(0, got.pixels.len - 1, max(1, info.pixelStride)):
+    for channel in info.outputChannels:
+      let last = pixel + channel.offset + channel.bytes - 1
+      for at in pixel + channel.offset .. last:
+        result.add got.pixels[at]
+      if bits == 16 and channel.bytes == 1:
+        result.add if channel.signed and got.pixels[last] >= 0x80: 0xFF else: 0x00
+
 proc decode*(
     decoder: var J2kDecoder, data: openArray[byte], options = J2kOptions()
 ): Decoded =

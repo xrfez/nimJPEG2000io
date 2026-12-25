@@ -524,7 +524,7 @@ proc sumOfSeveralLayers() =
     for file in ["rgb53layers.jp2", "rgb97layers.jp2"]:
       let
         picture = opened(file, options)
-        own = picture.canvas.components.len * sizeof(TileComponent)
+        own = picture.records
         held =
           if file == "rgb53layers.jp2":
             picture.held(int64)
