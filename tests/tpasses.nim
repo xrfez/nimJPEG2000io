@@ -1,7 +1,8 @@
 ## Checks the coding passes (T.800 Annex D) against the worked example J.10 and against an
 ## encoder that runs the annex forwards, coefficient by coefficient and without packed flags.
 ## Seen to fail before the module was there, and with each condition of a pass, each refused
-## style, each charge and the clearing of the flags taken out alone.
+## style, each charge and the clearing of the flags taken out alone. With a line of words left
+## out of `FlagBytes`, `memory_of_a_block` fails.
 
 import std/[assertions, random]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
@@ -412,6 +413,17 @@ block predictable_termination:
     style = Style(coding: CodingParams(blockFlags: {flagPredictable}))
   doAssert bench.decode(spec, [0x0F'u8, 0xB1, 0x76], style) == j2Ok
   doAssert bench.coeff.values == @[1'i64, 5, 1, 0]
+
+block memory_of_a_block:
+  # A word of flags for each column of a stripe, with a border, for the longest block: one row.
+  doAssert FlagBytes == (4096 + 2) * 3 * 4
+  let spec = Source(width: 4, height: 5).makeSpec(6, 2, 100)
+  var
+    exact = initBench(memory = FlagBytes + CoeffBytes)
+    short = initBench(memory = FlagBytes + CoeffBytes - 1)
+  doAssert exact.decode(spec, [0x01'u8, 0x8F]) == j2Ok
+  doAssert exact.budget.charge(costMemory, 1) == j2LimitReached
+  doAssert short.decode(spec, [0x01'u8, 0x8F]) == j2LimitReached
 
 block limits:
   let

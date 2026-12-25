@@ -3,13 +3,15 @@
 ## The reused scratch and coefficients live on from input to input and are released every few
 ## hundred: a failure that depends on an earlier block may not show with its input alone.
 ## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11.
-## Build and run from the root of the repository:
+## Build from the root of the repository, run the seeds once, then fuzz from an empty corpus:
+## the seeds are large blocks, and mutating them leaves time for far fewer inputs.
 ##   nim c -d:release --cc:clang --noMain:on --panics:on --debugger:native \
 ##     -d:noSignalHandler -d:useMalloc \
 ##     --passC:-fsanitize=fuzzer,address,undefined --passL:-fsanitize=fuzzer,address,undefined \
 ##     --path:src -o:bin/fpasses tests/fuzz/fpasses.nim &&
 ##     mkdir -p bin/corpus-fpasses &&
-##     bin/fpasses -max_len=4096 -max_total_time=60 bin/corpus-fpasses tests/fuzz/seeds/fpasses
+##     bin/fpasses -runs=0 tests/fuzz/seeds/fpasses &&
+##     bin/fpasses -max_len=4096 -max_total_time=60 bin/corpus-fpasses
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
