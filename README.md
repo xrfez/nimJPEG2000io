@@ -2,8 +2,8 @@
 
 A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be trusted
 
-- Decodes JP2 files, bare codestreams, and JPX files whose first picture is given as in a JP2 file. All
-  from memory, with the standard library only.
+- Decodes JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream, shown as it
+  is. All from memory, with the standard library only.
 - Decodes a region, or a size reduced by powers of two, in the memory of that smaller picture.
 - No call raises. A result has a status, and `describe` puts it into a sentence.
 - A file cannot claim its way to a large allocation: size, memory and work have limits, which you can set.
@@ -56,16 +56,17 @@ An embedded ICC profile (`space.kind` is `j2cIcc`) is not copied: `space.iccProf
 
 ## What is decoded
 
-- Pictures in one tile, one tile-part and one quality layer, with packets in the order LRCP and one precinct a
-  resolution, as `opj_compress` writes them without options.
+- Pictures in one tile, one tile-part and one quality layer, with packets in the order LRCP, as `opj_compress`
+  writes them without options. Precincts of any size.
+- The code-block styles RESET, vertically causal contexts, predictable termination and segmentation symbols.
+- JPX files whose first picture has headers of its own.
 - Any number of channels of 1 to 16 bits, signed or not, also of different depths.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
 
 Everything else is refused by its name, by a peek as well: several tiles, tile-parts or layers, other packet
-orders, smaller precincts, subsampled components, palettes, opacity channels, regions of interest, packed packet
-headers, SOP and EPH markers, the code-block styles other than predictable termination, High-throughput
-(Part 15) and the extensions of Part 2.
+orders, subsampled components, palettes, opacity channels, regions of interest, packed packet headers, SOP and
+EPH markers, the code-block styles BYPASS and TERMALL, High-throughput (Part 15) and the extensions of Part 2.
 
 See the [architecture](docs/architecture.md) for how it works inside.
 

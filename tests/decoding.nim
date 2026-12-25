@@ -35,14 +35,35 @@ const Example* = stream([Grey8], LowPacket & HighPacket) ## J.10, byte for byte.
 func box*(kind, content: string): string =
   be(8 + content.len, 4) & kind & content
 
+const
+  Signature = "\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A"
+  GreyColour = box("colr", "\x01\x00\x00" & be(17, 4))
+
+func imageHeader(height: int): string =
+  ## Of a grey picture 1 wide.
+  box("ihdr", be(height, 4) & be(1, 4) & "\x00\x01\x07\x07\x00\x00")
+
+func start(brand: string): string =
+  Signature & box("ftyp", brand & be(0, 4) & brand)
+
 func file*(codestream: string): string =
   ## A grey JP2 file of 1 by 9.
-  "\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A" & box("ftyp", "jp2 " & be(0, 4) & "jp2 ") &
-    box(
-      "jp2h",
-      box("ihdr", be(9, 4) & be(1, 4) & "\x00\x01\x07\x07\x00\x00") &
-        box("colr", "\x01\x00\x00" & be(17, 4)),
-    ) & box("jp2c", codestream)
+  start("jp2 ") & box("jp2h", imageHeader(9) & GreyColour) & box("jp2c", codestream)
+
+func ownHeaders*(codestream: string): seq[string] =
+  ## Grey JPX files of 1 by 9 whose first codestream and first layer have a header of their own:
+  ## both before the codestream, one behind it, and both behind it. In the first three jp2h has
+  ## another image header, and in the others none.
+  let
+    stream = box("jp2c", codestream)
+    own = box("jpch", imageHeader(9))
+    layer = box("jplh", box("cgrp", GreyColour))
+  result = @[]
+  for common in [imageHeader(5) & GreyColour, GreyColour]:
+    let lead = start("jpx ") & box("jp2h", common)
+    result.add lead & own & layer & stream
+    result.add lead & layer & stream & own
+    result.add lead & stream & own & layer
 
 func toBytes*(data: string): seq[byte] =
   @(data.toOpenArrayByte(0, data.high))

@@ -18,6 +18,8 @@
 ## planes. `tileToPixels`, which runs `decodeTile` of decode.nim, was seen to fail with each of these
 ## taken out: the transform, the fault that a cut tile returns, the checks for a usable part and for
 ## styles, and any one of the releases but that of the joined bytes, which one layer never needs.
+## `channelsOfTheRequest` was seen to fail with the components given to `emit` as they stand, and
+## with the first bytes of the file in place of all.
 ## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane.
 
 import std/[assertions, importutils, math, sets]
@@ -203,7 +205,10 @@ proc sumIsWhatIsHeld() =
   let part = J2kOptions(region: J2kRect(x: 20, y: 11, width: 9, height: 7))
   # Several columns of the reduced picture, but the one row lies between two of its rows.
   let flat = J2kOptions(reduce: 2, region: J2kRect(x: 20, y: 1, width: 30, height: 1))
-  for file in ["grey53.jp2", "rgb53.jp2", "rgb53mct.jp2", "grey53level0.jp2"]:
+  for file in [
+    "grey53.jp2", "rgb53.jp2", "rgb53mct.jp2", "grey53level0.jp2", "grey53reset.j2k",
+    "grey53causal.j2k", "grey53segsym.j2k",
+  ]:
     for options in [J2kOptions(), small, part, flat]:
       if file != "grey53level0.jp2" or options.reduce == 0:
         let picture = opened(file, options)
@@ -637,6 +642,35 @@ proc tileToPixels() =
   for value in dst:
     doAssert value == 0, "written without a tile"
 
+proc channelsOfTheRequest() =
+  ## The channels are those that are asked for, and a palette is read from the file's bytes.
+  var
+    work: Workspace
+    budget = budgetOf()
+    plain, dst: seq[byte]
+    emitted: bool
+  let colours = opened("rgb53.jp2")
+  template source(c: int): ChannelSource =
+    direct(colours.canvas.components, c)
+
+  doAssert colours.decoded(work, budget, plain, emitted) == j2Ok
+  doAssert colours.through([source(2), source(0)]).decoded(work, budget, dst, emitted) ==
+    j2Ok
+  for i in 0 ..< dst.len div 2:
+    doAssert dst[2 * i] == plain[3 * i + 2] and dst[2 * i + 1] == plain[3 * i]
+  # Behind the file, an entry for each value: that value inverted.
+  var grey = opened("grey53.jp2")
+  doAssert grey.decoded(work, budget, plain, emitted) == j2Ok
+  grey.channels.palette =
+    Palette(entries: 256, entryBytes: 1, values: Span(offset: grey.data.len, len: 256))
+  for value in countdown(255, 0):
+    grey.data.add byte(value)
+  let inverted = grey.through([column(0, 0, 8)])
+  doAssert inverted.decoded(work, budget, dst, emitted) == j2Ok
+  for i, value in dst:
+    doAssert value == 255 - plain[i]
+  doAssert budget.freeMemory == Ample, "memory stays charged"
+
 proc faultsAndEnds() =
   ## No picture has two faults that the driver can tell apart, so the rule is asked itself.
   var fault = j2Ok
@@ -700,6 +734,7 @@ proc main*() =
   badTransform()
   ownSettings()
   tileToPixels()
+  channelsOfTheRequest()
   faultsAndEnds()
   onlyWhatFitsIsKept()
 

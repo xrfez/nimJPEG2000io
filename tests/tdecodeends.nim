@@ -9,7 +9,12 @@ import std/[assertions, sequtils]
 import nimJPEG2000io
 import decoding, refpics
 
-const Small = ["grey53size2x2.jp2", "grey97u2.j2k", "grey53s1.j2k"]
+const
+  Small = ["grey53size2x2.jp2", "grey97u2.j2k", "grey53s1.j2k"]
+  Later = [
+    "grey53prec.j2k", "grey53prectiny.j2k", "grey53reset.j2k", "grey53causal.j2k",
+    "grey53segsym.j2k",
+  ] ## Several precincts, and the styles of the blocks.
 
 proc least(isEnough: proc(limit: int64): bool): int64 =
   ## The smallest limit that is enough.
@@ -24,13 +29,15 @@ proc least(isEnough: proc(limit: int64): bool): int64 =
 
 proc prefixes() =
   ## A cut picture is written once the header of its tile is there, and is whole near its end.
-  for name in Small:
+  ## The larger files are cut at every 29th byte.
+  for name in @Small & @Later:
     let
       data = fixture(name)
       whole = data.decode
     var written, changes = 0
     var before: seq[byte]
-    for length in 0 .. data.len:
+    let step = if name in Small: 1 else: 29
+    for length in countup(data.len mod step, data.len, step):
       let got = decode(data.toOpenArray(0, length - 1))
       if length < data.len - 2: # EOC can be missing.
         doAssert got.r.status == j2CutData, $got.r.status
@@ -42,7 +49,29 @@ proc prefixes() =
           inc changes
         before = got.pixels
     doAssert before == whole.pixels
-    doAssert written in 10 ..< data.len - 60 and changes > 1, name & " " & $written
+    doAssert written * step in 10 ..< data.len - 60 and changes > 1,
+      name & " " & $written
+
+proc cutJpxFiles() =
+  ## A JPX file that ends behind its codestream gives the picture as soon as a header tells its
+  ## size, with the word that it is cut unless it ends between two boxes.
+  let whole = Example.toBytes.decode.pixels
+  for data in ownHeaders(Example):
+    var full, sound = 0
+    for length in 0 .. data.len:
+      let got = data[0 ..< length].toBytes.decode
+      if got.r.status == j2UnsupportedFeature:
+        # It looks like a whole file that has no image header.
+        doAssert got.r.feature == j2fJpx and full == 0
+      else:
+        doAssert got.r.status in {j2Ok, j2CutData}, $got.r.status
+      if full > 0:
+        doAssert got.pixels == whole, "nothing is left at " & $length
+      if got.pixels == whole:
+        inc full
+        if got.r.ok:
+          inc sound
+    doAssert full > 0 and sound in 1 .. 4, $full & " " & $sound
 
 proc damagedBytes() =
   ## Every byte with four other values. The limits keep a header that claims much from taking long.
@@ -92,7 +121,10 @@ proc questions() =
 
 proc stops() =
   ## `stop` says true the nth time, for every n. It is never asked again, nor with a pixel written.
-  for name in ["grey53size2x2.jp2", "rgb97mct.jp2", "grey53blocks.jp2"]:
+  for name in [
+    "grey53size2x2.jp2", "rgb97mct.jp2", "grey53blocks.jp2", "grey53prec.j2k",
+    "grey53segsym.j2k",
+  ]:
     let
       data = fixture(name)
       size = outputSize(peekJ2k(data).info)
@@ -153,15 +185,17 @@ proc workLimits() =
     doAssert refused > 10, name & " " & $refused
 
 proc memoryLimits() =
-  ## A peek counts all but the list of the blocks' spans, whose first piece is 64 of 24 bytes.
-  for name in ["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"]:
+  ## A peek counts all but the list of the blocks' spans, 24 bytes each: the first piece holds
+  ## 64 of them, and each next one is twice as large.
+  for name in @["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"] & @Later:
     let data = fixture(name)
     let peeked = least(
       proc(limit: int64): bool =
         peekJ2k(data, J2kOptions(maxBytes: limit)).ok
     )
     doAssert data.decode(J2kOptions(maxBytes: peeked)).r.status == j2LimitReached, name
-    doAssert data.decode(J2kOptions(maxBytes: peeked + 64 * 24)).r.ok, name
+    let spans = if name == "grey53prectiny.j2k": 256 else: 64
+    doAssert data.decode(J2kOptions(maxBytes: peeked + spans * 24)).r.ok, name
 
 proc whatEndsItIsTold() =
   ## A limit, a stop or a short buffer comes in place of a fault that the peek told.
@@ -260,6 +294,7 @@ proc decoderIsUsedAgain() =
 
 proc main*() =
   prefixes()
+  cutJpxFiles()
   damagedBytes()
   damageStaysInItsBlock()
   questions()

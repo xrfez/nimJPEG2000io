@@ -1,6 +1,6 @@
 ## Decodes JPEG 2000 pictures, whole or a region of them, at full or at a reduced size, and tells
 ## what a picture is from its headers. Reads from memory: a bare codestream, a JP2 file, or a JPX
-## file whose first picture is given as in a JP2 file.
+## file whose first picture is one whole codestream, shown as it is.
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 

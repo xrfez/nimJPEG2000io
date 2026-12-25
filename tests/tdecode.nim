@@ -35,8 +35,17 @@ proc referencePictures() =
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 66, $decoded
-  doAssert refused == 69, $refused
+  doAssert decoded == 72, $decoded
+  doAssert refused == 63, $refused
+
+proc jpxFiles() =
+  ## The headers of the first codestream and layer, wherever they stand, change no sample.
+  let plain = Example.toBytes.decode
+  for i, data in ownHeaders(Example):
+    let got = data.toBytes.decode
+    doAssert got.r.ok and got.r.info.wrapper == j2wJpx, $i & ": " & got.r.describe
+    doAssert got.r.info.colourSpaces[0].kind == j2cGrey
+    doAssert got.pixels == plain.pixels, $i
 
 proc cropped(whole, part: Decoded): seq[byte] =
   ## The pixels of `whole` where `part` lies.
@@ -91,7 +100,7 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 1960, $compared
+  doAssert compared == 2200, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =
@@ -160,6 +169,7 @@ proc unlikeWavelets() =
 proc main*() =
   workedExample()
   referencePictures()
+  jpxFiles()
   regions()
   ownSettings()
   withoutWrapper()
