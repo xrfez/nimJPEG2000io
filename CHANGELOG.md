@@ -23,7 +23,7 @@
 - `peekJ2k` asks `stop` too, between two tiles, and can end with `j2Stopped`. `info` then holds what the headers
   told.
 - `maxWork` counts more for each component of each tile, so that many tiny tiles cannot keep a peek busy for
-  minutes: some 250 to 3000 units, depending on levels and precincts. A picture of one tile with three
+  minutes: some 250 to 13,000 units, depending on levels and precincts. A picture of one tile with three
   components and five levels takes 1,656 units more in a peek, and 2,631 in a decode.
 - `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
 

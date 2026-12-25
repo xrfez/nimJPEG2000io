@@ -133,7 +133,7 @@ type
       ## 2026-12-25 with -d:release, on one desktop processor). A whole picture took up to 28
       ## units a sample at 8 bits and 52 at 16 bits. A small region or a reduced size can take
       ## hundreds or more, so do not work the limit out from the size of the output: use `stop`
-      ## to bound the time. A peek takes work too: some 250 to 3000 units for each component of
+      ## to bound the time. A peek takes work too: some 250 to 13000 units for each component of
       ## each tile that the request touches. A decode can reach the limit half way: `written` is
       ## then 0.
 

@@ -35,8 +35,8 @@ type
       ## That of the canvas. The spacing of a component divided by it is the number of pixels
       ## that show one sample, along each axis and at every reduction.
     tiles*: TileRange
-      ## The tiles that hold a point of the region or a sample that its pixels show. A pixel can
-      ## show one that stands in another tile than its own.
+      ## The smallest rectangle of tiles that holds the points of the region and the samples that
+      ## its pixels show. A pixel can show one that stands in another tile than its own.
 
   TileComponent* = object ## What a request needs of one tile-component.
     style*: Style ## The resolved coding and quantisation of the tile-component.
