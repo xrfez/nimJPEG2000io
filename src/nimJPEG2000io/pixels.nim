@@ -14,9 +14,12 @@ type PixelFormat* = object
   width*, height*: int64 ## Size in pixels.
   channels*: seq[J2kOutputChannel] ## In the order they are stored.
   pixelStride*: int64 ## Bytes from one pixel to the next.
-  rowStride*: int64 ## Bytes from one row to the next. Zero when beyond int64.
+  rowStride*: int64
+    ## Bytes from one row to the next. Zero with a width above zero means beyond int64. The
+    ## value can pass high(int) on a 32-bit computer: compare it before narrowing it.
   totalBytes*: int64
-    ## Bytes of the whole picture. Zero for an empty one, and when beyond int64.
+    ## Bytes of the whole picture. Zero with a width and height above zero means beyond int64.
+    ## The value can pass high(int) on a 32-bit computer: compare it before narrowing it.
 
 func sampleBytes(depth: int64): int64 =
   # T.800 Table A.11 allows depths of 1 to 38 bits. Zero stands for any other depth.
@@ -101,15 +104,15 @@ func featuresUsed(channels: openArray[Component]): set[J2kFeature] =
       result.incl j2fSignedSamples
     if channel.precision != channels[0].precision:
       result.incl j2fMixedDepths
-    if channel.dx != channels[0].dx or channel.dy != channels[0].dy:
+    if channel.dx != 1 or channel.dy != 1:
       result.incl j2fSubsampling
 
 func refusal*(
     channels: openArray[Component], feature: var J2kFeature
 ): J2kStatus {.raises: [].} =
-  ## Returns `j2Ok` for one or three channels of unsigned 8-bit samples with the same spacing.
-  ## For all others returns `j2UnsupportedFeature` and names one reason in `feature`, which is
-  ## left unchanged on success.
+  ## Returns `j2Ok` for one or three channels of unsigned 8-bit samples spaced 1 by 1. For all
+  ## others returns `j2UnsupportedFeature` and names one reason in `feature`, which is left
+  ## unchanged on success. A spacing that all channels share is refused as well.
   ## Validity is not checked here: `pixelFormat` does that.
   var refused = featuresUsed(channels) * PixelsUnsupportedFeatures
   if j2fMixedDepths in refused:

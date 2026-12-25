@@ -251,6 +251,7 @@ proc testRefusals() =
     (@[signed], ctNone, j2fSignedSamples),
     (@[g, deep, g], ctNone, j2fMixedDepths),
     (@[g, wide, g], ctNone, j2fSubsampling),
+    (@[wide, wide, wide], ctReversible, j2fSubsampling),
     (@[g, g, g], ctPart1, j2fPart2AnnexA),
     (@[g, g, g], ctPart2, j2fPart2AnnexJ),
   ]:
