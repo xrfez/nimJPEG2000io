@@ -1,8 +1,10 @@
 ## Skipping the inverse filtering leaves the F.4.8.2 coefficients in place.
 ## Forcing the length, singleton parity, or reflection branches, or processing the
 ## last sample in the interior loop, fails the empty, singleton, or worked-example cases.
+## Swapping two steps, or a wrong weight or rounding in one, fails steps. Leaving any array out of
+## the length of a step fails shortestArray.
 
-import std/[assertions, math]
+import std/[assertions, math, sequtils]
 import nimJPEG2000io/[lift97, types]
 
 const
@@ -116,3 +118,52 @@ block reach:
     doAssert outside[center] == 0, "9/7 coefficient outside reach changed the sample"
     doAssert inside[center] != 0,
       "9/7 coefficient at maximum reach must change the sample"
+
+block steps:
+  # Whole rows lifted against each other: every column comes out as a line of its own.
+  const columns = 11
+  for origin in 0 .. 1:
+    for rows in 2 .. 9:
+      var samples = newSeq[array[columns, float64]](rows)
+      for i, row in samples.mpairs:
+        for column, sample in row.mpairs:
+          let seed = i * columns + column
+          sample = float64((seed * seed * 29 + 7 * seed) mod 83 - 41)
+      let before = samples
+      for i in 0 ..< rows:
+        scale97(samples[i], (origin + i) mod 2 == 1)
+      for step in 0 ..< Lift97Steps:
+        for i in 0 ..< rows:
+          if (origin + i + step) mod 2 == 0:
+            let above = samples[mirror(i - 1, rows - 1)]
+            let below = samples[mirror(i + 1, rows - 1)]
+            step97(samples[i], above, below, step)
+      for column in 0 ..< columns:
+        var line = newSeq[float64](rows)
+        for i in 0 ..< rows:
+          line[i] = before[i][column]
+        doAssert line97(line, origin) == j2Ok
+        for i, expected in line:
+          doAssert samples[i][column] == expected,
+            "9/7 column " & $column & " of " & $rows & " rows, origin " & $origin
+
+block shortestArray:
+  # A step stops at the end of the shortest of its arrays.
+  for (count, above, below) in [(7, 9, 9), (9, 7, 9), (9, 9, 7)]:
+    var target = newSeq[float64](9)
+    let neighbours = newSeqWith(9, float64(8))
+    for step in 0 ..< Lift97Steps:
+      target = newSeq[float64](9)
+      step97(
+        target.toOpenArray(0, count - 1),
+        neighbours.toOpenArray(0, above - 1),
+        neighbours.toOpenArray(0, below - 1),
+        step,
+      )
+      for i, sample in target:
+        doAssert (sample != 0) == (i < 7), "9/7 step " & $step & " at " & $i
+
+block singletons:
+  var samples = [-7'f64, 6, 0]
+  halve97(samples)
+  doAssert samples == [-3.5'f64, 3, 0]
