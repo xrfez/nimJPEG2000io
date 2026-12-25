@@ -13,6 +13,8 @@
 ## from the first component in place of the output, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
 ## bypass or TERMALL let through by the packets.
+## `sourcesAreCharged` was seen to fail without the charge for the sources, and with it behind
+## `refusal`.
 ## `rowsOfSpacedPictures` was seen to fail with a pixel spacing of 1 for every picture.
 ## `widerSpacing` was seen to fail with a window that lacks the sample before the region.
 ## `ownSettings` was seen to fail with the planes of the first component counted for each,
@@ -333,8 +335,7 @@ proc rowsOfTheOutput() =
   doAssert picture.through([source, source]).counted - one == 2 * 128
 
 proc rowsOfSpacedPictures() =
-  ## What is counted for the rows is what `emit` takes, for windows that the plan made. `refusal`
-  ## refuses these pictures, so both are asked past it.
+  ## What is counted for the rows is what `emit` takes, for windows that the plan made.
   for file in [
     "rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k",
     "mixed53sub.j2k",
@@ -441,6 +442,28 @@ proc workIsLimited() =
   var none = budgetOf(work = 0)
   doAssert picture.check(none).status == j2LimitReached
   doAssert none.freeMemory == Ample, "memory stays charged"
+
+proc sourcesAreCharged() =
+  ## One unit for each source, before any is looked at.
+  func many(count: int): seq[ChannelSource] =
+    for _ in 0 ..< count:
+      result.add ChannelSource(column: NoColumn, depth: 8)
+
+  proc leastWork(picture: Picture): int64 =
+    var budget = budgetOf(work = result)
+    while picture.check(budget).status == j2LimitReached:
+      inc result
+      budget = budgetOf(work = result)
+
+  let picture = opened("grey53.jp2")
+  let one = picture.leastWork
+  doAssert picture.through(many(300)).leastWork - one == 299
+  var absent = picture.through(many(300))
+  absent.channels.sources[0].component = 7
+  var budget = budgetOf(work = one + 298)
+  doAssert absent.check(budget).status == j2LimitReached,
+    "looked at before it was paid for"
+  doAssert absent.check.status == j2InvalidRequest
 
 template coding(picture: Picture): untyped =
   picture.styles.main.cod.coding
@@ -894,6 +917,7 @@ proc main*() =
   hostileSources()
   largestTileCounts()
   workIsLimited()
+  sourcesAreCharged()
   blockStyles()
   refusals()
   tileParts()

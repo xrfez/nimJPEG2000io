@@ -43,12 +43,6 @@ type
     j2fPpt = "packed packet headers in a tile-part (PPT)"
     j2fSop = "start-of-packet markers (SOP)"
     j2fEph = "end-of-packet-header markers (EPH)"
-    # Colour, channel mapping, and wrappers (T.800 I.5.3 and Annex M).
-    j2fPalette = "palette colours (pclr)"
-    j2fComponentMapping = "component-to-channel mapping (cmap)"
-    j2fChannelDefinition = "explicit channel definitions (cdef)"
-    j2fOpacity = "opacity channels"
-    j2fPremultipliedOpacity = "premultiplied opacity channels"
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
     j2fJpx = "the JPX file format"
@@ -197,7 +191,8 @@ type
   J2kChannel* = object
     ## One definition of a channel after any component mapping (T.800 I.5.3.6).
     index*: int64
-      ## Zero-based channel index. Several definitions may refer to one channel.
+      ## Zero-based channel index, as in `J2kInfo.outputChannels`. Several definitions may refer
+      ## to one channel.
     kind*: J2kChannelKind ## What the samples mean.
     association*: uint16
       ## Colour index, with 0 for the whole image and 65535 for no association.

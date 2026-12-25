@@ -62,10 +62,9 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
    Components of different wavelets are refused here, because `output.nim` takes one sample type.
 
 A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
-the headers go. The status is the first failure, in the order of the list, with two exceptions. A channel
-that is not decoded yet is named after what the layout refuses. Cut data or a fault among the tile-parts,
-behind a sound main header, is told only when nothing else is in the way, because what stands before it can
-be decoded. Each module exports the set of the features it refuses.
+the headers go. The status is the first failure, in the order of the list, with one exception. Cut data or
+a fault among the tile-parts, behind a sound main header, is told only when nothing else is in the way,
+because what stands before it can be decoded. Each module exports the set of the features it refuses.
 
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs the tile:

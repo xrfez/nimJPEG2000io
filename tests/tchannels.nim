@@ -7,7 +7,9 @@
 ## number, the number of colours of each colour space and the least length of a profile, a
 ## bare codestream, the opacity of an opct box, its two types, its place before cdef and its
 ## length, each charge, the release of the memory that only the check of cdef needs,
-## each refused feature, the rule of one channel a colour in a JPX file, and the reset of the list.
+## the rule of one channel a colour in a JPX file, and the reset of the list. With a palette, a
+## mapping, colours in another order or either sort of opacity refused again, the blocks below
+## that have one fail at `sound`.
 
 import std/[assertions, os, sequtils, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, types]
@@ -33,7 +35,6 @@ type
   Outcome = object
     status: J2kStatus
     channels: Channels
-    feature: J2kFeature
 
 func be(value, width: int): string =
   result = ""
@@ -95,31 +96,17 @@ proc read(
   doAssert initBudget(memory, work, 0, budget) == j2Ok
   result = Outcome()
   result.status = readChannels(
-    data.toOpenArrayByte(0, data.high),
-    wrapper,
-    canvas,
-    budget,
-    result.channels,
-    result.feature,
+    data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, result.channels
   )
 
 proc sound(boxes: Boxes, canvas: Canvas, form = j2wJp2): Channels =
   let got = read(boxes, canvas, form)
   doAssert got.status == j2Ok, $got
-  doAssert got.feature == j2fUnspecified
-  result = got.channels
-
-proc refused(boxes: Boxes, canvas: Canvas, feature: J2kFeature): Channels =
-  ## The channels of a picture that is told in full and refused.
-  let got = read(boxes, canvas)
-  doAssert got.status == j2UnsupportedFeature, $got
-  doAssert got.feature == feature and feature in ChannelsUnsupportedFeatures
   result = got.channels
 
 proc bad(boxes: Boxes, canvas: Canvas, message: string) =
   let got = read(boxes, canvas)
   doAssert got.status == j2BadBox, message & ": " & $got
-  doAssert got.feature == j2fUnspecified, message
 
 func direct(component, depth: int, signed = false): ChannelSource =
   ChannelSource(component: component, column: NoColumn, depth: depth, signed: signed)
@@ -153,7 +140,6 @@ proc coloured(colour: Colour, profile: string, components: int): seq[J2kChannel]
   var
     budget: Budget
     channels: Channels
-    feature: J2kFeature
     wrapper = Wrapper(form: j2wJp2, colour: colour)
   if colour.kind == ckProfile:
     wrapper.colour.profile = Span(offset: 1, len: profile.len)
@@ -166,7 +152,6 @@ proc coloured(colour: Colour, profile: string, components: int): seq[J2kChannel]
     canvas(newSeqWith(components, 8)),
     budget,
     channels,
-    feature,
   ) == j2Ok
   result = channels.definitions
 
@@ -257,31 +242,25 @@ block definitions:
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1)])), grey) == sound(Boxes(), grey)
   doAssert sound(Boxes(cdef: cdef(Colours)), rgb) == sound(Boxes(), rgb)
 
-  for (kind, want, feature) in [
-    (1, j2chOpacity, j2fOpacity), (2, j2chPremultipliedOpacity, j2fPremultipliedOpacity)
-  ]:
+  for (kind, want) in [(1, j2chOpacity), (2, j2chPremultipliedOpacity)]:
     for association in [0, 1, 3, None]: # The picture, one colour, no colour.
-      let got =
-        refused(Boxes(cdef: cdef(@Colours & (3, kind, association))), rgba, feature)
+      let got = sound(Boxes(cdef: cdef(@Colours & (3, kind, association))), rgba)
       doAssert got.sources[3] == direct(3, 1)
       doAssert got.definitions ==
         @[colour(0, 1), colour(1, 2), colour(2, 3), row(3, want, association)]
-    let greyAlpha =
-      refused(Boxes(cdef: cdef([(0, 0, 1), (1, kind, 0)])), canvas(8, 8), feature)
+    let greyAlpha = sound(Boxes(cdef: cdef([(0, 0, 1), (1, kind, 0)])), canvas(8, 8))
     doAssert greyAlpha.definitions == @[colour(0, 1), row(1, want, 0)]
 
   # The rows keep the file's order, which says nothing about the channels' order.
-  let shuffled = refused(
-    Boxes(cdef: cdef([(3, 1, 0), (2, 0, 3), (0, 0, 1), (1, 0, 2)])), rgba, j2fOpacity
-  )
+  let shuffled =
+    sound(Boxes(cdef: cdef([(3, 1, 0), (2, 0, 3), (0, 0, 1), (1, 0, 2)])), rgba)
   doAssert shuffled.definitions ==
     @[row(3, j2chOpacity, 0), colour(2, 3), colour(0, 1), colour(1, 2)]
 
   # T.800 I.5.3.6 has this example: one opacity for red and green, another for blue.
-  let two = refused(
+  let two = sound(
     Boxes(cdef: cdef(@Colours & @[(3, 1, 1), (3, 1, 2), (4, 1, 3)])),
     canvas(8, 8, 8, 8, 8),
-    j2fOpacity,
   )
   doAssert two.definitions[3 .. ^1] ==
     @[row(3, j2chOpacity, 1), row(3, j2chOpacity, 2), row(4, j2chOpacity, 3)]
@@ -296,50 +275,44 @@ block unspecifiedChannels:
   for kind in [3, 65534, Unspecified]:
     let got = sound(Boxes(cdef: cdef([(0, 0, 1), (1, kind, 7)])), two)
     doAssert got.definitions == @[colour(0, 1), row(1, j2chUnspecified, 7)]
-  let leftOut = refused(Boxes(cdef: cdef([(1, 1, 0)])), canvas(8, 8, 8), j2fOpacity)
+  let leftOut = sound(Boxes(cdef: cdef([(1, 1, 0)])), canvas(8, 8, 8))
   doAssert leftOut.definitions ==
     @[row(1, j2chOpacity, 0), unspecified(0), unspecified(2)],
     "a channel without a row gets one"
 
-block opacityNamedLast:
-  # What the module refuses otherwise wins over opacity, and opacity over premultiplied.
+block opacityBesideOthers:
+  # A palette, a mapping or another order of the colours changes nothing of what is told.
   let
     opaque = cdef([(0, 0, 1), (1, 1, 0)])
-    swapped = cdef([(0, 1, 0), (1, 0, 1)])
-    both = cdef([(0, 0, 1), (1, 2, 1), (2, 1, None)])
-  discard refused(Boxes(pclr: Mixed, cmap: Mapped, cdef: opaque), canvas(8), j2fPalette)
-  discard refused(
-    Boxes(cmap: cmap([(0, 0, 0), (0, 0, 0)]), cdef: opaque),
-    canvas(8),
-    j2fComponentMapping,
-  )
-  discard refused(Boxes(cdef: swapped), canvas(8, 8), j2fChannelDefinition)
-  let got = refused(Boxes(cdef: both), canvas(8, 8, 8), j2fOpacity)
-  doAssert got.definitions.len == 3, "the list stays whole"
+    columns = cmap([(0, 1, 0), (0, 1, 1)])
+    told = @[colour(0, 1), row(1, j2chOpacity, 0)]
+  doAssert sound(Boxes(pclr: Mixed, cmap: columns, cdef: opaque), canvas(8)).definitions ==
+    told
+  let twice = Boxes(cmap: cmap([(0, 0, 0), (0, 0, 0)]), cdef: opaque)
+  doAssert sound(twice, canvas(8)).definitions == told
+  let both = Boxes(cdef: cdef([(0, 0, 1), (1, 2, 1), (2, 1, None)]))
+  doAssert sound(both, canvas(8, 8, 8)).definitions ==
+    @[colour(0, 1), row(1, j2chPremultipliedOpacity, 1), row(2, j2chOpacity, None)]
 
 block opacityBox:
   # The last channel of a layer is its opacity, and the others are colours (T.801 M.11.7.6).
   func last(channel: int, kind: J2kChannelKind): J2kChannel =
     row(channel, kind, 0)
   let depths = canvas(8, 8, 8)
-  for (content, feature, kind) in [
-    ("\0", j2fOpacity, j2chOpacity),
-    ("\1", j2fPremultipliedOpacity, j2chPremultipliedOpacity),
-    ("\0more", j2fOpacity, j2chOpacity),
+  for (content, kind) in [
+    ("\0", j2chOpacity), ("\1", j2chPremultipliedOpacity), ("\0more", j2chOpacity)
   ]:
-    doAssert refused(Boxes(opct: content), depths, feature).definitions ==
+    doAssert sound(Boxes(opct: content), depths).definitions ==
       @[colour(0, 1), colour(1, 2), last(2, kind)]
-    doAssert refused(Boxes(opct: content), canvas(8), feature).definitions ==
-      @[last(0, kind)]
+    doAssert sound(Boxes(opct: content), canvas(8)).definitions == @[last(0, kind)]
     # A cdef box does not count beside it.
     let both = Boxes(opct: content, cdef: cdef([(0, 0, 3), (1, 0, 2), (2, 0, 1)]))
-    doAssert refused(both, depths, feature).definitions.len == 3
+    doAssert sound(both, depths).definitions.len == 3
   # The channels are those of the mapping.
   let mapped = Boxes(opct: "\0", cmap: cmap([(0, 0, 0), (1, 0, 0)]))
-  doAssert refused(mapped, depths, j2fComponentMapping).definitions ==
-    @[colour(0, 1), last(1, j2chOpacity)]
+  doAssert sound(mapped, depths).definitions == @[colour(0, 1), last(1, j2chOpacity)]
   # Past the colours of the space a channel before the opacity is unspecified.
-  doAssert refused(Boxes(opct: "\0", colour: enumerated(17)), depths, j2fOpacity).definitions ==
+  doAssert sound(Boxes(opct: "\0", colour: enumerated(17)), depths).definitions ==
     @[colour(0, 1), unspecified(1), last(2, j2chOpacity)]
   # A chroma key makes no channel.
   doAssert sound(Boxes(opct: "\2\1\0"), depths).definitions ==
@@ -347,25 +320,20 @@ block opacityBox:
   bad(Boxes(opct: ""), depths, "no type")
   for work in 0 ..< 6:
     doAssert read(Boxes(opct: "\0"), depths, work = work).status == j2LimitReached
-  doAssert read(Boxes(opct: "\0"), depths, work = 6).status == j2UnsupportedFeature
+  doAssert read(Boxes(opct: "\0"), depths, work = 6).status == j2Ok
 
 block changedOrder:
   let rgb = canvas(8, 9, 10)
-  let bgr = refused(
-    Boxes(cdef: cdef([(0, 0, 3), (1, 0, 2), (2, 0, 1)])), rgb, j2fChannelDefinition
-  )
+  let bgr = sound(Boxes(cdef: cdef([(0, 0, 3), (1, 0, 2), (2, 0, 1)])), rgb)
   doAssert bgr.definitions == @[colour(0, 3), colour(1, 2), colour(2, 1)]
   doAssert bgr.sources == @[direct(0, 8), direct(1, 9), direct(2, 10)],
     "the channels stay in the file's order"
-  # Opacity first moves every colour, and so does one channel for two colours.
-  discard refused(
-    Boxes(cdef: cdef([(0, 1, 0), (1, 0, 1)])), canvas(8, 8), j2fChannelDefinition
-  )
-  discard
-    refused(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 2)])), canvas(8), j2fChannelDefinition)
+  # Opacity first, and one channel for two colours, move nothing either.
+  discard sound(Boxes(cdef: cdef([(0, 1, 0), (1, 0, 1)])), canvas(8, 8))
+  discard sound(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 2)])), canvas(8))
 
 block palettes:
-  let got = refused(Boxes(pclr: Mixed, cmap: Mapped), canvas(4), j2fPalette)
+  let got = sound(Boxes(pclr: Mixed, cmap: Mapped), canvas(4))
   doAssert got.sources ==
     @[
       ChannelSource(component: 0, column: 0, depth: 8, offset: 0),
@@ -382,7 +350,7 @@ block palettes:
     cmap: cmap([(1, 1, 2), (0, 0, 0), (1, 1, 0)]),
     cdef: cdef([(0, 0, 1), (1, 1, 0), (2, 0, 2)]),
   )
-  let mixed = refused(boxes, canvas(-5, 2), j2fPalette)
+  let mixed = sound(boxes, canvas(-5, 2))
   doAssert mixed.sources ==
     @[
       ChannelSource(component: 1, column: 2, depth: 1, signed: true, offset: 3),
@@ -395,14 +363,14 @@ block palettes:
   for (bits, bytes) in [(1, 1), (8, 1), (9, 2), (16, 2), (17, 3), (33, 5), (38, 5)]:
     let pclr = "\x00\x01\x01" & be(bits - 1, 1) & "v".repeat(bytes)
     let one = Boxes(pclr: pclr, cmap: cmap([(0, 1, 0)]))
-    let palette = refused(one, canvas(8), j2fPalette).palette
+    let palette = sound(one, canvas(8)).palette
     doAssert palette.entryBytes == bytes, $bits
     bad(Boxes(pclr: pclr[0 .. ^2], cmap: one.cmap), canvas(8), $bits & " bits cut")
   let large = Boxes(
     pclr: "\x04\x00\xFF" & "\x25".repeat(255) & "v".repeat(1024 * 255 * 5),
     cmap: cmap([(0, 1, 254)]),
   )
-  let last = refused(large, canvas(10), j2fPalette)
+  let last = sound(large, canvas(10))
   doAssert last.palette.values.len == 1024 * 255 * 5
   doAssert last.sources[0].offset == 254 * 5
 
@@ -422,15 +390,16 @@ block mappings:
     @InPlace & (2, 0, 0),
     @[(1, 0, 0)],
   ]:
-    let got = refused(Boxes(cmap: cmap(entries)), three, j2fComponentMapping)
+    let got = sound(Boxes(cmap: cmap(entries)), three)
     doAssert got.sources.len == entries.len and got.definitions.len == entries.len
     for i, source in got.sources:
       doAssert source == direct(entries[i][0], 8 + entries[i][0])
   # cdef counts channels, not components.
   let boxes =
     Boxes(cmap: cmap([(0, 0, 0), (0, 0, 0)]), cdef: cdef([(0, 0, 1), (1, 1, 0)]))
-  doAssert refused(boxes, canvas(8), j2fComponentMapping).definitions ==
-    @[colour(0, 1), row(1, j2chOpacity, 0)]
+  doAssert sound(boxes, canvas(8)).definitions == @[
+    colour(0, 1), row(1, j2chOpacity, 0)
+  ]
 
 block badPalettes:
   func palette(entries, columns: int, rest: string): Boxes =
@@ -488,13 +457,12 @@ block badDefinitions:
   # A JPX file may give a colour to several channels (T.801 M.11.7.5).
   let shared = Boxes(cdef: cdef([(0, 0, 1), (1, 0, 1)]))
   let jpx = read(shared, two, j2wJpx)
-  doAssert jpx.status == j2UnsupportedFeature and jpx.feature == j2fChannelDefinition
+  doAssert jpx.status == j2Ok
   doAssert jpx.channels.definitions == @[colour(0, 1), colour(1, 1)]
   # A row said twice names one channel for its pair, and both stay in the list.
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 1)])), canvas(8)).definitions ==
     @[colour(0, 1), colour(0, 1)]
-  let opaque =
-    refused(Boxes(cdef: cdef([(0, 0, 1), (1, 1, 0), (1, 1, 0)])), two, j2fOpacity)
+  let opaque = sound(Boxes(cdef: cdef([(0, 0, 1), (1, 1, 0), (1, 1, 0)])), two)
   doAssert opaque.definitions ==
     @[colour(0, 1), row(1, j2chOpacity, 0), row(1, j2chOpacity, 0)]
   for rows in [
@@ -504,7 +472,7 @@ block badDefinitions:
     @[(0, 0, 1), (1, 1, 1)], # A colour and its opacity.
   ]:
     let got = read(Boxes(cdef: cdef(rows)), two)
-    doAssert got.status in {j2Ok, j2UnsupportedFeature}, $rows
+    doAssert got.status == j2Ok, $rows
     doAssert got.channels.definitions.len == 2
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1)]) & "more"), canvas(8)).definitions ==
     @[colour(0, 1)], "bytes after the rows are left out"
@@ -524,7 +492,7 @@ block everyPrefix:
   for len in 0 .. Mapped.len:
     let boxes = Boxes(pclr: Mixed, cmap: Mapped[0 ..< len])
     if len > 0 and len mod 4 == 0:
-      doAssert refused(boxes, one, j2fPalette).sources.len == len div 4
+      doAssert sound(boxes, one).sources.len == len div 4
     else:
       bad(boxes, one, "cmap " & $len)
   for len in 0 ..< definitions.len:
@@ -537,7 +505,7 @@ block limits:
     Work = 3 + 3 + (2 + 3) + 2
     Memory = 3 * SourceBytes + (2 + 3) * RowBytes + 2 * ClaimBytes
   let whole = read(boxes, canvas(8), memory = Memory, work = Work)
-  doAssert whole.status == j2UnsupportedFeature
+  doAssert whole.status == j2Ok
   doAssert whole.channels.definitions == @[colour(0, 1), colour(1, 2), unspecified(2)]
   for work in 0 ..< Work:
     doAssert read(boxes, canvas(8), work = work).status == j2LimitReached, $work
@@ -562,16 +530,10 @@ block claimsGivenBack:
       budget: Budget
       wrapper: Wrapper
       channels: Channels
-      feature: J2kFeature
     let data = placed(Boxes(cdef: cdef(rows)), j2wJp2, wrapper)
     doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
     doAssert readChannels(
-      data.toOpenArrayByte(0, data.high),
-      wrapper,
-      canvas(8, 8),
-      budget,
-      channels,
-      feature,
+      data.toOpenArrayByte(0, data.high), wrapper, canvas(8, 8), budget, channels
     ) == status
     doAssert budget.charge(costMemory, Ample - Lists + 1) == j2LimitReached, $status
     doAssert budget.charge(costMemory, Ample - Lists) == j2Ok, $status
@@ -582,12 +544,12 @@ block manyRows:
   for i in countdown(65_534, 0):
     rows.add (i mod 2, 1 - i mod 2, i div 2 + 1)
   let whole = read(Boxes(cdef: cdef(rows)), canvas(8, 8), memory = 1 shl 24)
-  doAssert whole.status == j2UnsupportedFeature, $whole.status
+  doAssert whole.status == j2Ok, $whole.status
   doAssert whole.channels.definitions.len == rows.len
   # The first row is an opacity of channel 0. The last may be that colour, not its opacity.
   rows[^1] = (1, 0, rows[0][2])
   let another = read(Boxes(cdef: cdef(rows)), canvas(8, 8), memory = 1 shl 24)
-  doAssert another.status == j2UnsupportedFeature, $another.status
+  doAssert another.status == j2Ok, $another.status
   rows[^1] = (1, 1, rows[0][2])
   let clash = read(Boxes(cdef: cdef(rows)), canvas(8, 8), memory = 1 shl 24)
   doAssert clash.status == j2BadBox, $clash.status
@@ -596,7 +558,7 @@ block manyChannels:
   # More channels than cdef can number, and than there are colours.
   let boxes = Boxes(cmap: cmap([(0, 0, 0)]).repeat(65_538))
   let got = read(boxes, canvas(8), memory = 1 shl 24)
-  doAssert got.status == j2UnsupportedFeature and got.feature == j2fComponentMapping
+  doAssert got.status == j2Ok
   doAssert got.channels.definitions.len == 65_538
   doAssert got.channels.definitions[65_533] == colour(65_533, 65_534)
   doAssert got.channels.definitions[65_534] == unspecified(65_534)
@@ -631,10 +593,8 @@ block foreignSpans:
       var
         budget: Budget
         channels: Channels
-        feature: J2kFeature
       doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
-      let status =
-        readChannels([1'u8, 2, 3], wrapper, canvas(8), budget, channels, feature)
+      let status = readChannels([1'u8, 2, 3], wrapper, canvas(8), budget, channels)
       doAssert status == j2BadBox, $status
 
 block foreignProfile:
@@ -642,23 +602,20 @@ block foreignProfile:
   var
     budget: Budget
     channels: Channels
-    feature: J2kFeature
   let wrapper = Wrapper(
     form: j2wJp2, colour: Colour(kind: ckProfile, profile: Span(offset: 40, len: 128))
   )
   doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
-  doAssert readChannels([1'u8, 2, 3], wrapper, canvas(8, 8), budget, channels, feature) ==
-    j2Ok
+  doAssert readChannels([1'u8, 2, 3], wrapper, canvas(8, 8), budget, channels) == j2Ok
   doAssert channels.definitions == colours(2, 2)
 
 block reused:
   var
     budget: Budget
-    channels = refused(Boxes(pclr: Mixed, cmap: Mapped), canvas(8), j2fPalette)
-    feature: J2kFeature
+    channels = sound(Boxes(pclr: Mixed, cmap: Mapped), canvas(8))
   doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
   let wrapper = Wrapper(form: j2wCodestream)
-  doAssert readChannels([], wrapper, canvas(8), budget, channels, feature) == j2Ok
+  doAssert readChannels([], wrapper, canvas(8), budget, channels) == j2Ok
   doAssert channels == sound(Boxes(), canvas(8), j2wCodestream)
 
 block referencePictures:
@@ -673,21 +630,12 @@ block referencePictures:
       budget: Budget
       wrapper: Wrapper
       channels: Channels
-      feature: J2kFeature
     doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
     doAssert unwrap(data.toOpenArrayByte(0, data.high), budget, wrapper) == j2Ok
     let status = readChannels(
-      data.toOpenArrayByte(0, data.high),
-      wrapper,
-      canvas(depths),
-      budget,
-      channels,
-      feature,
+      data.toOpenArrayByte(0, data.high), wrapper, canvas(depths), budget, channels
     )
-    if j2chOpacity in kinds:
-      doAssert status == j2UnsupportedFeature and feature == j2fOpacity, name
-    else:
-      doAssert status == j2Ok, name
+    doAssert status == j2Ok, name
     doAssert channels.sources.len == depths.len, name
     for i, definition in channels.definitions:
       doAssert definition.kind == kinds[i], name

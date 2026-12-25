@@ -150,14 +150,10 @@ proc readMain(made: var Prepared, data: openArray[byte], r: var J2kResult) =
     r.info.mainLayers = int64(made.styles.main.cod.packets.layers)
 
 proc tellChannels(
-    made: var Prepared,
-    data: openArray[byte],
-    info: var J2kInfo,
-    feature: var J2kFeature,
+    made: var Prepared, data: openArray[byte], info: var J2kInfo
 ): J2kStatus =
   ## Lists the channels. Their charge goes over to `info` with them.
-  result =
-    readChannels(data, made.wrapper, made.canvas, made.budget, made.channels, feature)
+  result = readChannels(data, made.wrapper, made.canvas, made.budget, made.channels)
   info.channels = move(made.channels.definitions)
 
 proc layOutPixels(
@@ -183,10 +179,8 @@ proc planRequest(
     made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
 ) =
   ## Goes on from a canvas: channels, plan, pixel layout, and what each stage refuses.
-  var channelFeature, feature: J2kFeature
-  let channels = made.tellChannels(data, r.info, channelFeature)
-  if channels != j2UnsupportedFeature:
-    r.note channels
+  var feature: J2kFeature
+  r.note made.tellChannels(data, r.info)
   var planned = plan(made.canvas, made.styles, options, made.budget, made.plan, feature)
   if options.reduce > r.info.mainLevels:
     # The plan names what it refuses before it looks at the levels, and it goes by those of
@@ -196,7 +190,6 @@ proc planRequest(
       planned = j2InvalidRequest
   r.note(planned, feature)
   r.info.output = made.plan.output.rect
-  r.note(channels, channelFeature)
   let pixels = made.layOutPixels(r.info, feature)
   r.note(pixels, feature)
   if r.ok:
@@ -214,8 +207,8 @@ proc prepare(
   ## `r` gets the status, and the information as far as the headers could be read.
   ##
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
-  ## tile-parts, the channels' boxes, the plan, then what is not built of the channels, of the
-  ## pixels, of the output and of the tiles, and their memory. Only a cut or a fault among the
+  ## tile-parts, the channels' boxes, the plan, then what is not built of the pixels, of the
+  ## output and of the tiles, and their memory. Only a cut or a fault among the
   ## tile-parts waits until the end: what stands before it can be decoded, unless one of the
   ## others is in the way.
   var limits: J2kLimits

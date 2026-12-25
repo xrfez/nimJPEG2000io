@@ -121,11 +121,10 @@ proc featureNames() =
   const required = [
     "j2fUnspecified", "j2fMultipleTiles", "j2fMultipleTileParts", "j2fSampleDepth",
     "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl", "j2fPoc", "j2fBypass", "j2fTermAll",
-    "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph", "j2fPalette",
-    "j2fComponentMapping", "j2fChannelDefinition", "j2fOpacity",
-    "j2fPremultipliedOpacity", "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA",
-    "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexH",
-    "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL", "j2fMotionJpeg2000",
+    "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph", "j2fHighThroughput",
+    "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF",
+    "j2fPart2AnnexH", "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL",
+    "j2fMotionJpeg2000",
   ]
   doAssert ord(J2kFeature.high) + 1 == required.len, "A feature was added or deleted"
   var names: seq[string] = @[]

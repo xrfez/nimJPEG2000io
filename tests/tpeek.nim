@@ -5,7 +5,7 @@
 ## module alone: that the first failure stays; a feature told only with a refusal; each charge of a
 ## list; the place of a profile, and that no byte of it is charged; the depth and the sign of a
 ## palette's column; the refusals of the
-## pixels, the channels and the tiles, and that the layout's comes before the channels'; the status
+## pixels and the tiles, and that the layout's comes before the pixels'; the status
 ## of a bad channel box, of the plan, of a negative limit, of cut tile-parts and of a cut box; that
 ## cut and bad tile-parts wait for the others; that a reduction above the levels leaves no output,
 ## and is not valid for a tile with more of them; either brand of a motion file and the name of a
@@ -22,10 +22,11 @@
 ## And with one of the block styles that are read refused by the passes, or one of the others let
 ## through by the packets.
 ## The pictures with palettes, channel definitions and opacity: seen to fail, with the name of the
-## file, with one left out of `Refused` or put under another feature; and, in a copy of the
-## manifest, with two meanings of rgb53bgr.jp2 swapped, with the opacity of rgb53alpha.jp2 called
+## file, with one of these refused again in channels.nim; and, in a copy of the manifest, with two meanings of rgb53bgr.jp2 swapped, with the opacity of rgb53alpha.jp2 called
 ## premultiplied, and with the depth or the sign of a channel of pal53depths.jp2 changed. Also
 ## with a component's depth in `J2kInfo` taken from the channel of its number.
+## `memoryOfOtherChannels` was seen to fail with the copy of the output's channels in `J2kInfo`
+## charged by the number of components.
 
 import std/[assertions, sequtils, strutils, tables]
 import nimJPEG2000io
@@ -114,8 +115,7 @@ proc leastMemory(data: string): int64 =
   )
 
 proc listsAndTile(data: string, memory: int64): J2kStatus =
-  ## Whether `memory` holds what a decode of a bare codestream has when its tile starts: the
-  ## lists of the headers, those of `J2kInfo` and the layout's, and then the memory of the tile.
+  ## Whether `memory` holds what a decode has when its tile starts: the lists of the headers, those of `J2kInfo` and the layout's, and then the memory of the tile.
   var
     budget: Budget
     wrapper: Wrapper
@@ -138,9 +138,13 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
   step unwrap(bytes, budget, wrapper)
   step readMainHeader(bytes, wrapper.codestream, budget, canvas, styles, header)
   step readParts(bytes, wrapper.codestream, canvas, header, budget, styles, index)
-  step readChannels(bytes, wrapper, canvas, budget, channels, feature)
-  let record = sizeof(J2kComponent) + sizeof(J2kOutputChannel)
-  step budget.charge(costMemory, int64(canvas.components.len) * record)
+  step readChannels(bytes, wrapper, canvas, budget, channels)
+  let colours = if wrapper.colour.kind == ckNone: 0 else: 1
+  step budget.charge(
+    costMemory,
+    canvas.components.len * sizeof(J2kComponent) +
+      channels.sources.len * sizeof(J2kOutputChannel) + colours * sizeof(J2kColourSpace),
+  )
   step plan(canvas, styles, J2kOptions(), budget, request, feature)
   step pixelFormat(
     request.output, canvas.components, channels.sources, request.pixelSpacing, budget,
@@ -193,8 +197,6 @@ const Refused = {
   "rgb97pcrl": j2fMultipleTiles,
   "rgb53cprl": j2fMultipleTiles,
   "rgb97cprl": j2fMultipleTiles,
-  "greyalpha53": j2fOpacity,
-  "rgba53": j2fOpacity,
   "rgb53tpr": j2fMultipleTiles,
   "rgb53tpl": j2fMultipleTiles,
   "rgb53tpc": j2fMultipleTiles,
@@ -226,18 +228,6 @@ const Refused = {
   "grey53roitile": j2fMultipleTiles,
   "grey53roiwholecomponent": j2fRgn,
   "rgb53roi": j2fRgn,
-  # A palette comes first, also with a mapping or definitions beside it.
-  "pal53rgb": j2fPalette,
-  "pal53grey": j2fPalette,
-  "pal53depths": j2fPalette,
-  "pal53index4": j2fPalette,
-  "pal53direct": j2fPalette,
-  "pal53bgr": j2fPalette,
-  "jpx53palette": j2fPalette,
-  "rgb53bgr": j2fChannelDefinition,
-  "rgb53alpha": j2fOpacity,
-  "jpx53opacity": j2fOpacity,
-  "rgb53premultiplied": j2fPremultipliedOpacity,
 }.toTable
 
 func has(name: string, parts: openArray[string]): bool =
@@ -377,7 +367,9 @@ proc referencePictures() =
     doAssert info.output.width == width and info.output.height == height, r.file
     if r.reduction == 0:
       doAssert info.image.width == r.width and info.image.height == r.height, r.file
-    info.checkComponents(r, hasPalette = feature == j2fPalette)
+    info.checkComponents(
+      r, hasPalette = name.startsWith("pal") or name.endsWith("palette")
+    )
     info.checkChannels(r)
     doAssert info.mainLevels == r.levelsOf and info.mainLayers == r.layersOf, r.file
     var colours: seq[J2kColourKind]
@@ -578,7 +570,9 @@ proc prefixes() =
   for (name, feature) in {
     "grey53size2x2.jp2": j2fUnspecified,
     "rgb97raw.j2k": j2fUnspecified,
-    "greyalpha53.jp2": j2fOpacity,
+    "greyalpha53.jp2": j2fUnspecified,
+    "pal53bgr.jp2": j2fUnspecified,
+    "grey53sop.j2k": j2fSop,
   }:
     let data = reference(name, 0).fileBytes
     var before = J2kInfo().told
@@ -666,6 +660,26 @@ proc tileIsAddedToTheLists() =
     )
     doAssert data.leastMemory == needed, $count & " components"
 
+proc memoryOfOtherChannels() =
+  ## The same of files whose channels are not their components: the lists are as long as the
+  ## channels are many, and the palette stays where it is.
+  func text(data: seq[byte]): string =
+    data.mapIt(char(it)).join
+  let mapped = file(box("cmap", repeat("\0\0\0\0", 200)))
+  for (name, file) in {
+    "200 of one component": mapped,
+    "pal53rgb.jp2": reference("pal53rgb.jp2", 0).fileBytes.text,
+    "pal53depths.jp2": reference("pal53depths.jp2", 0).fileBytes.text,
+    "pal53direct.jp2": reference("pal53direct.jp2", 0).fileBytes.text,
+    "rgb53alpha.jp2": reference("rgb53alpha.jp2", 0).fileBytes.text,
+  }:
+    let data = file # For the closure.
+    let needed = least(
+      proc(memory: int64): bool =
+        data.listsAndTile(memory) == j2Ok
+    )
+    doAssert data.leastMemory == needed, name
+
 proc memoryOfASample() =
   ## The doc of `maxBytes` gives 16 to 19 bytes. This picture has one level.
   let data = siz(1000, 1000, @[Grey8, Grey8, Grey8]).stream
@@ -724,8 +738,7 @@ proc paletteColumns() =
   # Two entries of three columns: 8 bits, 12 bits signed, 8 bits.
   let palette = box("pclr", "\x00\x02\x03\x07\x8B\x07" & "\1\2\3\4\5\6\7\8")
   let mapping = box("cmap", "\0\0\1\0" & "\0\0\1\1" & "\0\0\1\2")
-  let info =
-    file(GreyColour & palette & mapping).expect(j2UnsupportedFeature, j2fPalette).info
+  let info = file(GreyColour & palette & mapping).expect(j2Ok).info
   doAssert info.components.len == 1 and info.channels.len == 3
   doAssert info.outputChannels ==
     @[
@@ -736,10 +749,12 @@ proc paletteColumns() =
       J2kOutputChannel(offset: 3, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
     ]
   doAssert info.pixelStride == 4 and outputSize(info) == 36
+  # A column that is deeper than what is written, though the component is not.
+  let deep = box("pclr", "\x00\x01\x03\x07\x10\x07" & "\1\2\3\4\5")
+  file(GreyColour & deep & mapping).expect(j2UnsupportedFeature, j2fSampleDepth)
   # A mapping without a palette: the one component for two channels.
   let twice = box("cmap", "\0\0\0\0" & "\0\0\0\0")
-  let mapped =
-    file(GreyColour & twice).expect(j2UnsupportedFeature, j2fComponentMapping).info
+  let mapped = file(GreyColour & twice).expect(j2Ok).info
   doAssert mapped.components.len == 1
   doAssert mapped.outputChannels ==
     @[
@@ -747,6 +762,33 @@ proc paletteColumns() =
       J2kOutputChannel(offset: 1, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
     ]
   doAssert mapped.pixelStride == 2 and outputSize(mapped) == 18
+
+proc channelLists() =
+  ## The rows of `info.channels` name the output's channels by their number, in the file's order.
+  func row(index: int, kind: J2kChannelKind, association = 0): J2kChannel =
+    J2kChannel(index: index, kind: kind, association: uint16(association))
+  func colour(index, number: int): J2kChannel =
+    row(index, j2chColour, number)
+
+  for (name, channels) in {
+    "rgb53bgr.jp2": @[colour(0, 3), colour(1, 2), colour(2, 1)],
+    "pal53bgr.jp2": @[colour(0, 3), colour(1, 2), colour(2, 1)],
+    "rgb53alpha.jp2": @[colour(0, 1), colour(1, 2), colour(2, 3), row(3, j2chOpacity)],
+    "rgb53premultiplied.jp2":
+      @[colour(0, 1), colour(1, 2), colour(2, 3), row(3, j2chPremultipliedOpacity)],
+    "greyalpha53.jp2": @[colour(0, 1), row(1, j2chOpacity)],
+  }:
+    let r = peekJ2k(reference(name, 0).fileBytes)
+    doAssert r.ok and r.info.channels == channels, name & ": " & $r.info.channels
+  # Opacity of one colour, told first. The channel without a row gets one.
+  let rows = be(2, 2) & be(1, 2) & be(2, 2) & be(1, 2) & be(0, 2) & be(0, 2) & be(1, 2)
+  let three = siz(1, 9, @[Grey8, Grey8, Grey8]).stream
+  doAssert file(box("cdef", rows), three).expect(j2Ok).info.channels ==
+    @[
+      row(1, j2chPremultipliedOpacity, 1),
+      colour(0, 1),
+      row(2, j2chUnspecified, int(Unspecified)),
+    ]
 
 proc brands() =
   for (brand, feature, wrapper) in [
@@ -825,10 +867,11 @@ proc orderOfFaults() =
   (three & Coding[0 .. 7] & "\x01" & Coding[9 .. ^1] & unlike & Tile).expect(
     j2BadHeader
   )
-  # Layout, channels, pixels, output, tiles.
+  # Layout, pixels, output, tiles.
   let two = siz(2, 9, @[Deep], tileWidth = 1).stream
   file(opacity, two).expect(j2UnsupportedFeature, j2fMultipleTiles)
-  file(opacity, siz(1, 9, @[Deep]).stream).expect(j2UnsupportedFeature, j2fOpacity)
+  let deep = siz(1, 9, @[Deep]).stream
+  file(opacity, deep).expect(j2UnsupportedFeature, j2fSampleDepth)
   let transformed = Coding[0 .. 7] & "\x01" & Coding[9 .. ^1]
   (siz(1, 9, @[Deep]) & Quantisation & transformed & Tile).expect(
     j2UnsupportedFeature, j2fSampleDepth
@@ -840,16 +883,16 @@ proc orderOfFaults() =
   # A box that cannot be read stops more than a feature does.
   file(box("cdef", "\x00"), two).expect(j2BadBox)
   # A request that is not valid comes before what is not built.
-  file(opacity).expect(j2InvalidRequest, options = J2kOptions(reduce: 2))
+  deep.expect(j2InvalidRequest, options = J2kOptions(reduce: 2))
   # Cut data and a fault behind the first tile-part are told when nothing else is in the way.
   let cut = Example[0 .. ^9]
   let half = cut.expect(j2CutData)
   doAssert outputSize(half.info) == 9 and half.info.output.height == 9
-  file(opacity, cut).expect(j2UnsupportedFeature, j2fOpacity)
+  deep[0 .. ^9].expect(j2UnsupportedFeature, j2fSampleDepth)
   cut.expect(j2InvalidRequest, options = J2kOptions(reduce: 2))
   let junk = (Example[0 .. ^3] & "junk").expect(j2BadHeader)
   doAssert outputSize(junk.info) == 9
-  file(opacity, Example[0 .. ^3] & "junk").expect(j2UnsupportedFeature, j2fOpacity)
+  (deep[0 .. ^3] & "junk").expect(j2UnsupportedFeature, j2fSampleDepth)
   tiled.stream.expect(j2UnsupportedFeature, j2fMultipleTiles)
   # The codestream is whole, but its box claims more than the file holds.
   let whole = file()
@@ -967,11 +1010,13 @@ proc main*() =
   hugeClaims()
   listsAreCharged()
   tileIsAddedToTheLists()
+  memoryOfOtherChannels()
   memoryOfASample()
   limits()
   profiles()
   colours()
   paletteColumns()
+  channelLists()
   brands()
   jpxFiles()
   codestreamWins()
