@@ -5,8 +5,12 @@
 ## clearing of either tree and of the states. Also: the walk left unbounded at a reduced size,
 ## and `packetMemory` counting the precincts of the resolutions that are not read. Also: the
 ## list left out of the count or counted for one precinct alone; either term of the check for
-## another budget, and that check in `release`; keeping a larger scratch, or a list of another
-## size, for the next tile; and keeping what a failed build had allocated.
+## another budget, and that check in either `release`; the bytes of the spans left out of the
+## check before a tile; keeping a larger scratch, or a list of another size, for the next tile;
+## using the trees of a precinct again for one of as many blocks in other rows and columns; and
+## keeping what a failed build had allocated. Also: trees made although the root includes
+## nothing, or the header byte of such a root not charged; and each of the three checks on the
+## number of blocks that are wanted.
 
 import std/[assertions, strutils]
 import
@@ -131,13 +135,15 @@ proc unused(budget: var Budget, memory: int64): bool =
   if result:
     doAssert budget.releaseMemory(memory) == j2Ok
 
-const NothingIncluded = "1 0"
-  ## A header that builds the trees of one band and includes no block.
+const NothingIncluded = "1 1 0000"
+  ## A header that builds the trees of a band of 4 by 4 blocks and includes none: the root says
+  ## that one is, and each of the four nodes below it that none is.
 
 proc testMemory() =
-  # Precincts of several shapes, each with a header that needs its trees.
+  # Precincts of several shapes, of which the largest has a header that needs the trees of all
+  # its bands: 13 by 4 blocks each, so two nodes below the root.
   let
-    data = packed("1 0") & packed("1 0 0 0") & packed("1 0 0 0") & packed("1 0 0 0")
+    data = @[0x00'u8, 0x00, 0x00] & packed("1 100 100 100")
     stream = tile(data, width = 400, height = 100, levels = 3, blockSize = 4)
     exact = stream.countedMemory
   var budget = budgetOf(memory = exact)
@@ -257,7 +263,8 @@ proc testWork() =
       blockSize = 2,
       components = 2,
     )
-    steps = 16 * 3 # The path of each block in the inclusion tree.
+    steps = 16 * 3
+      # The path of each block in the inclusion tree, which is always walked.
     first = once.leastWork - empty.leastWork
   doAssert first >= steps + 16 + 2 * 21,
     "A precinct is charged when it is built: " & $first
@@ -265,13 +272,17 @@ proc testWork() =
 
 proc testReducedSize() =
   # 256 by 256 samples in blocks of 16 and five levels, so a packet for each of six
-  # resolutions, all of which say nothing of any block.
-  const Levels = 5
+  # resolutions. Each needs its trees and brings no byte: the bands of the first three have one
+  # block, which is included, those above have more and leave them out.
+  const
+    Levels = 5
+    OneBlock = "1 1 0 0 000"
+    MoreBlocks = "1 0000"
   var
-    data = packed("1 0")
+    data = packed("1" & OneBlock)
     ends = @[data.len] # Where the packet of each resolution ends.
   for r in 1 .. Levels:
-    data.add packed("1 000")
+    data.add packed("1" & repeat(if r < 3: OneBlock else: MoreBlocks, 3))
     ends.add data.len
   var full, last: tuple[memory, work: int64]
   for reduce in 0 .. Levels:
@@ -352,6 +363,12 @@ proc read(reader: var Reader, tile: Tile): J2kStatus =
 proc held(reader: Reader): int64 =
   Ample - reader.budget.freeMemory
 
+func places(blocks: TileBlocks): seq[(Rect, int64)] =
+  ## Each block and where its bytes start.
+  for kept in blocks.list:
+    for part in blocks.spans.spans(kept.spec):
+      result.add (kept.bounds, part.offset)
+
 proc testStorageFollowsTheTile() =
   # A tile after a larger one holds what it would alone, also when its packets are empty and
   # build nothing.
@@ -418,9 +435,68 @@ proc testShortBudgetReleasesNothing() =
   doAssert other.freeMemory == free
   doAssert reader.scratch.release(reader.budget) == j2Ok and reader.held == 0
 
+proc testBlocksReleaseAllOrNothing() =
+  # The list and its spans are one charge: a budget that has the bytes of either, not of both,
+  # keeps what it has, and so do the blocks.
+  let stream = tile(packed(TableB5) & body(8), width = 192, height = 128)
+  var reader = Reader(budget: budgetOf())
+  doAssert reader.read(stream) == j2Ok
+  let scratchAndBlocks = reader.held
+  doAssert reader.scratch.release(reader.budget) == j2Ok
+  let
+    all = reader.held
+    spans = reader.blocks.spans.charged
+  doAssert spans > 0 and spans < all
+  for memory in [spans, all - spans, all - 1]:
+    var other = budgetOf()
+    doAssert other.charge(costMemory, memory) == j2Ok
+    let free = other.freeMemory
+    doAssert reader.blocks.release(other) == j2InvalidRequest
+    doAssert other.freeMemory == free, "Taken from a budget with " & $memory
+    doAssert reader.blocks.spans.charged == spans and reader.blocks.list.len == 2
+  # Reading again asks the same of its budget.
+  var full = Reader(budget: budgetOf())
+  doAssert full.read(stream) == j2Ok
+  full.budget = budgetOf()
+  doAssert full.budget.charge(costMemory, scratchAndBlocks - 1) == j2Ok
+  doAssert full.read(stream) == j2InvalidRequest,
+    "A budget without the bytes of the spans"
+  doAssert full.held == scratchAndBlocks - 1
+  doAssert reader.blocks.release(reader.budget) == j2Ok and reader.held == 0
+
+proc testEqualCountsOfOtherShapes() =
+  # 5 by 2 blocks and then 2 by 5: as many blocks, in trees of other rows and columns.
+  # Each packet includes the first block and the last.
+  let
+    wide = tile(
+      packed("1 1111 1111 0 0 001 0 0 110 0 0 1 111 0 0 001") & body(2),
+      width = 20,
+      height = 8,
+      blockSize = 2,
+    )
+    tall = tile(
+      packed("1 1111 1111 0 0 001 0 0 0 0 110 1 111 0 0 001") & body(2),
+      width = 8,
+      height = 20,
+      blockSize = 2,
+    )
+  for (first, second) in [(wide, tall), (tall, wide)]:
+    var
+      used = Reader(budget: budgetOf())
+      fresh = Reader(budget: budgetOf())
+    doAssert used.read(first) == j2Ok
+    doAssert used.read(second) == j2Ok and fresh.read(second) == j2Ok
+    doAssert used.held == fresh.held
+    let corner =
+      if second == wide:
+        rect(16, 4, 20, 8)
+      else:
+        rect(4, 16, 8, 20)
+    doAssert used.blocks.places == @[(rect(0, 0, 4, 4), 4'i64), (corner, 5'i64)]
+
 proc testClaims() =
   # Two bytes that claim 2^26 blocks end at the caller's limits, not in an allocation.
-  let stream = tile(@[0x80'u8, 0x00], 32768, 32768, blockSize = 2)
+  let stream = tile(@[0xC0'u8, 0x00], 32768, 32768, blockSize = 2)
   var budget = budgetOf(memory = DefaultMaxBytes, work = DefaultMaxWork)
   doAssert stream.read(budget).status == j2LimitReached
   budget = budgetOf(work = 1 shl 20)
@@ -430,20 +506,80 @@ proc testClaims() =
   let all = tile(@[0x00'u8], 32768, 32768, blockSize = 2)
   budget = budgetOf(memory = DefaultMaxBytes)
   doAssert all.read(budget).status == j2LimitReached
+  # Nor does one that is not empty and whose root says that no block is included.
+  let one = J2kOptions(region: J2kRect(width: 1, height: 1))
+  for header in [0x00'u8, 0x80]:
+    let nothing = tile(@[header], 32768, 32768, blockSize = 2, options = one)
+    budget = budgetOf(memory = 1024, work = 100)
+    doAssert nothing.read(budget) == (j2Ok, 1'i64), "Header " & $header
+
+proc testOneBandAlone() =
+  # Resolution 1 of 32 by 32 samples has 4 by 4 blocks in each band. A packet that includes
+  # blocks of one band pays for the trees of that band.
+  proc reading(bands: string): tuple[memory, work: int64] =
+    let stream = tile(@[0x00'u8] & packed("1" & bands), 32, 32, 1, blockSize = 2)
+    var reader = Reader(budget: budgetOf())
+    doAssert reader.read(stream) == j2Ok
+    (reader.held, stream.leastWork)
+
+  const Some = "1 0000"
+  let
+    none = reading("0 0 0")
+    all = reading(Some & Some & Some)
+  for bands in [Some & "0 0", "0" & Some & "0", "0 0" & Some]:
+    let one = reading(bands)
+    doAssert 3 * (one.memory - none.memory) == all.memory - none.memory, bands
+    # Less a byte or two of header, which the longer packet has more of.
+    doAssert all.work - none.work - 3 * (one.work - none.work) in -2'i64 .. 2'i64, bands
+  # A header byte of which only the roots of bands left out are read costs its work too. One row
+  # of samples has HL alone at resolution 1. The last such byte must only be affordable, so
+  # there are two.
+  const OneBlock = "1 1 0 0 000"
+  let
+    three = packed("1" & OneBlock & "0 0")
+    single = packed("1" & OneBlock)
+    square = tile(@[0x00'u8, 0x00] & three & three, 8, 8, 1, components = 2)
+    row = tile(@[0x00'u8, 0x00] & single & single, 8, 1, 1, components = 2)
+  doAssert three.len == single.len + 1
+  doAssert square.leastWork == row.leastWork + 2
+
+proc testCountsOfHugePictures() =
+  # Nothing is looked at once a precinct: 2^62 of them, of 2 by 2 samples, are counted at once.
+  const Side = 1'i64 shl 32 - 2
   let
     one = J2kOptions(region: J2kRect(width: 1, height: 1))
-    nothing = tile(@[0x00'u8], 32768, 32768, blockSize = 2, options = one)
-  budget = budgetOf(memory = 1024, work = 100)
-  doAssert nothing.read(budget).status == j2Ok
+    stream =
+      tile(@[0x00'u8, 0x80, 0x00], Side, Side, levels = 1, precinct = 1, options = one)
+  var budget = budgetOf(memory = 1 shl 12, work = 1 shl 12)
+  doAssert stream.countedMemory < 1 shl 12
+  doAssert stream.read(budget) == (j2CutData, 3'i64)
+  # More blocks than a list can have are a matter of the limits, however they come about: as
+  # the sum of the bands, in one band alone, and as a number that fits and bytes that do not.
+  for (side, levels, precinct, blockSize) in [
+    (Side, 1, 1, 2), (Side + 1, 0, 15, 0), (1'i64 shl 30, 0, 0, 2)
+  ]:
+    let whole =
+      tile(@[0x00'u8], side, side, levels, uint8(blockSize), precinct = uint8(precinct))
+    var
+      bytes = -1'i64
+      feature: J2kFeature
+    doAssert packetMemory(whole.components, bytes, feature) == j2LimitReached, $side
+    doAssert bytes == -1
+    budget = budgetOf(high(int64), high(int64))
+    doAssert whole.read(budget).status == j2LimitReached
 
 testMemory()
 testRefusedMemory()
 testManyBlocks()
 testWork()
 testClaims()
+testOneBandAlone()
+testCountsOfHugePictures()
 testReducedSize()
 testListIsCounted()
 testStorageFollowsTheTile()
 testFailedBuild()
 testAnotherBudget()
 testShortBudgetReleasesNothing()
+testBlocksReleaseAllOrNothing()
+testEqualCountsOfOtherShapes()

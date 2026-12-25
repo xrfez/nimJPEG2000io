@@ -187,8 +187,6 @@ const Refused = {
   "rgb53tpl": j2fMultipleTiles,
   "rgb53tpc": j2fMultipleTiles,
   "rgb53tpturns": j2fMultipleTiles,
-  "grey53prec": j2fPrecinctSizes,
-  "grey53prectiny": j2fPrecinctSizes,
   "rgb53poc2": j2fPoc,
   "rgb53poc3": j2fPoc,
   "rgb53pocmain": j2fPoc,

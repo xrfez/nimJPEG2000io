@@ -204,10 +204,14 @@ proc clear*(list: var BlockSpans) {.raises: [].} =
   ## list is not recognised, and it reads and extends the spans of other blocks.
   list.used = 0
 
+func charged*(list: BlockSpans): int64 {.raises: [].} =
+  ## The bytes of memory that `add` has charged and `release` gives back. `clear` keeps them.
+  int64(list.links.len) * sizeof(SpanLink)
+
 proc release*(list: var BlockSpans, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the list and returns its charge to the budget that `add` was given. Start every
   ## block anew with `initBlock` before it is used with a list again.
-  result = budget.releaseMemory(int64(list.links.len) * sizeof(SpanLink))
+  result = budget.releaseMemory(list.charged)
   if result == j2Ok:
     list = BlockSpans()
 

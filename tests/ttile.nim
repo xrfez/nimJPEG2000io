@@ -7,8 +7,10 @@
 ## release, the refusal of several tile-parts, found or only announced, those of the packet order,
 ## the passes and the output, and the checks for a tile without a part and a canvas without
 ## components. Also with the tiles added up, and with the last one counted instead of the largest.
+## In packets.nim, with the first precinct counted instead of the largest: that of each
+## resolution, or that of the tile.
 
-import std/assertions
+import std/[assertions, sets]
 import
   nimJPEG2000io/[
     budget, coding, grid, jp2, layout, markers, output, packets, parts, passes, pixels,
@@ -271,6 +273,106 @@ template expectRefusal(name: J2kFeature, change: untyped) =
     let got = picture.check
     doAssert got == (j2UnsupportedFeature, name), $got & " instead of " & $name
 
+proc precinctMemory(picture: Picture, length: int64): int64 =
+  ## The bytes of precinct storage that `readPackets` holds after `length` bytes of the tile.
+  let components = picture.components
+  var
+    budget = budgetOf()
+    packets: PacketScratch
+    blocks: TileBlocks
+    past = 0'i64
+    feature: J2kFeature
+  let status = readPackets(
+    picture.data,
+    Span(offset: picture.index.parts[0].data.offset, len: length),
+    components,
+    budget,
+    packets,
+    blocks,
+    past,
+    feature,
+  )
+  doAssert status in {j2Ok, j2CutData}, $status
+  let before = budget.freeMemory
+  doAssert packets.release(budget) == j2Ok
+  result = budget.freeMemory - before
+
+proc sumHasTheLargestPrecinct[T: Sample](
+    picture: Picture, sample: typedesc[T], name: string
+) =
+  ## `held` ends with the storage of the last precinct. A decode also has to have room for the
+  ## largest one, which is found by ending the data after each of its bytes.
+  let length = picture.index.parts[0].data.len
+  var largest = 0'i64
+  for cut in 0 .. length:
+    largest = max(largest, picture.precinctMemory(cut))
+  let
+    own = picture.canvas.components.len * sizeof(TileComponent)
+    held = picture.held(T) - picture.precinctMemory(length) + largest
+  doAssert picture.counted == held + own + picture.orderTable, name
+
+proc bandBits(columns, rows: int): string =
+  ## The header bits of a band whose blocks are all included, each with one pass, no zero
+  ## bit-plane and no byte (T.800 B.10.4 to B.10.7). Every node of both tag trees is 0, so a
+  ## block takes a 1 for each node above it that no block before it has told.
+  var told: HashSet[(int, int, int)]
+  for y in 0 ..< rows:
+    for x in 0 ..< columns:
+      var
+        ones = ""
+        level = 0
+        above = true
+      while above:
+        if not told.containsOrIncl((level, x shr level, y shr level)):
+          ones.add '1'
+        above = (columns - 1) shr level > 0 or (rows - 1) shr level > 0
+        inc level
+      result.add ones & ones & "00000"
+
+proc packetBytes(bits: string): seq[byte] =
+  ## A packet header: after a byte FF the next one takes seven bits (T.800 B.10.1).
+  var i = 0
+  while i < bits.len:
+    let room = if result.len > 0 and result[^1] == 0xFF: 7 else: 8
+    var value = 0
+    for _ in 1 .. room:
+      value = value shl 1 or ord(i < bits.len and bits[i] == '1')
+      inc i
+    result.add byte(value)
+  if result.len > 0 and result[^1] == 0xFF:
+    result.add 0
+
+proc severalPrecincts(options: J2kOptions): Picture =
+  ## 80 by 64 samples from 48, 0, in two precincts at each of three resolutions, with blocks of
+  ## 8 by 8. The precincts grow with the resolution, and the first of each is the smaller one.
+  result = handMade(128, 128, levels = 2)
+  result.canvas.image.x0 = 48
+  result.coding.blockWidth = 3
+  result.coding.blockHeight = 3
+  for r, side in [4, 5, 6]:
+    result.coding.precincts[r] = Precinct(x: uint8(side), y: uint8(side))
+  # For each resolution its bands, the columns of its two precincts and their rows.
+  for (bands, columns, rows) in [(1, [1, 2], 2), (3, [1, 2], 2), (3, [1, 4], 4)]:
+    for across in columns:
+      var bits = "1"
+      for _ in 1 .. bands:
+        bits.add bandBits(across, rows)
+      result.data.add packetBytes(bits)
+  result.index.parts = @[Part(data: Span(len: result.data.len))]
+  result.planned(options)
+
+proc sumOfSeveralPrecincts() =
+  let
+    small = J2kOptions(reduce: 1)
+    smallest = J2kOptions(reduce: 2)
+    part = J2kOptions(region: J2kRect(x: 20, y: 11, width: 9, height: 7))
+    # No row of the reduced picture lies in it.
+    flat = J2kOptions(reduce: 2, region: J2kRect(x: 20, y: 2, width: 30, height: 1))
+  for options in [J2kOptions(), small, smallest, part, flat]:
+    for file in ["grey53prec.j2k", "grey53prectiny.j2k"]:
+      opened(file, options).sumHasTheLargestPrecinct(int64, file)
+    severalPrecincts(options).sumHasTheLargestPrecinct(int64, "by hand")
+
 proc refusals() =
   for (flag, name) in {
     flagBypass: j2fBypass,
@@ -290,8 +392,6 @@ proc refusals() =
     picture.packets.layers = 2
   expectRefusal(j2fSop):
     picture.packets.sop = true
-  expectRefusal(j2fPrecinctSizes):
-    picture.coding.precincts[1] = Precinct(x: 5, y: 5)
   # The output is asked before the packets.
   expectRefusal(j2fPart2AnnexJ):
     picture.packets.layers = 2
@@ -300,6 +400,10 @@ proc refusals() =
   var predictable = handMade(100, 100)
   predictable.coding.blockFlags = {flagPredictable}
   doAssert predictable.check == (j2Ok, j2fUnspecified)
+  # Nor do several precincts in a resolution.
+  var precincts = handMade(100, 100)
+  precincts.coding.precincts[1] = Precinct(x: 5, y: 5)
+  doAssert precincts.check == (j2Ok, j2fUnspecified)
 
 proc tileParts() =
   var picture = opened("grey53.jp2")
@@ -323,6 +427,7 @@ proc badTransform() =
 proc main*() =
   sumIsWhatIsHeld()
   sumOfOtherDepths()
+  sumOfSeveralPrecincts()
   largestTileCounts()
   workIsLimited()
   refusals()
