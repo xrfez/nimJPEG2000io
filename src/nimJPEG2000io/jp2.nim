@@ -82,7 +82,8 @@ type
     codestream*: Span
     cut*: bool
       ## The data ends before the jp2c box does, or behind it inside the header of the first
-      ## layer or codestream of a JPX file. Its colours, depths or resolution may then have
+      ## layer or codestream of a JPX file, or while one of them is unmet inside another box
+      ## or inside the header of any box. Its colours, depths or resolution may then have
       ## been others than are recorded here. Always false for a bare codestream. Nothing tells that
       ## a jp2c box is cut which runs to the end of the file (only the codestream's reader
       ## can), nor that such a header would have followed when not even its type is there.
@@ -106,7 +107,9 @@ type
   OwnHeader = object ## What the first jpch or jplh says itself.
     met: bool
     cut: bool # The data ends inside it.
-    needed: bool # And there inside a box that says which channels the picture has.
+    needed: bool # And there inside a box that the picture cannot be told without.
+    resolutionElsewhere: bool
+      # A cref box stands for its res box, which is not looked up.
     boxes: Wrapper # Its boxes, recorded as those of jp2h are.
 
   JpxWalk = object ## What a walk over a JPX file has met so far.
@@ -399,8 +402,14 @@ proc readOwnBox(
       if result == j2Ok:
         plain = plain and own.boxes.header.isJpeg2000
           # In a jplh too, where it only errs.
+    if result == j2CutData and header == StreamHeaderBox:
+      own.needed = true # Its compression type is lost.
   elif not box.kind.replaces(header):
     result = judge(data, box, budget, plain)
+    if result == j2CutData:
+      own.needed = true
+    if box.kind == CrossReferenceBox and data.referredKind(box.content) == ResolutionBox:
+      own.resolutionElsewhere = true
   elif box.kind == ColourGroupBox:
     if not own.boxes.colourBox.content.recorded:
       result = readColourGroup(data, box, budget, own.boxes, plain)
@@ -493,6 +502,17 @@ func replaceBoxes(wrapper: var Wrapper, own: Wrapper) =
     wrapper.opacity = own.opacity
     wrapper.channelDefinitions = Span() # T.801 M.11.7: no cdef counts beside opct.
 
+func halfPalette(walk: JpxWalk, wrapper: Wrapper): bool =
+  ## Whether the data ends where it may have taken the pclr or the cmap box of the picture,
+  ## which go together (T.800 I.5.3.5): inside the first jpch, or before one was met. Judged
+  ## here because `readChannels` cannot know of a cut.
+  let
+    own = walk.stream.boxes
+    half = wrapper.palette.recorded != wrapper.componentMap.recorded
+    # A cut jpch's own box of one kind must not be paired with jp2h's of the other.
+    halfOwn = own.palette.recorded != own.componentMap.recorded
+  result = (walk.stream.cut and (half or halfOwn)) or (not walk.stream.met and half)
+
 func judgeWhole(walk: JpxWalk, status: J2kStatus, wrapper: var Wrapper): J2kStatus =
   ## The status of a JPX file whose header boxes are all in their place in `wrapper`. `status`
   ## is the walk's own. Sets `wrapper.cut` also for a header box that is cut.
@@ -506,7 +526,8 @@ func judgeWhole(walk: JpxWalk, status: J2kStatus, wrapper: var Wrapper): J2kStat
     if not walk.plain or (known and not wrapper.header.isJpeg2000):
       result = j2UnsupportedFeature # Whatever else is wrong, as for another brand.
     elif status == j2Ok:
-      if walk.stream.needed or walk.layer.needed or (not known and lost):
+      if walk.stream.needed or walk.layer.needed or (not known and lost) or
+          walk.halfPalette(wrapper):
         result = j2CutData
       elif not known:
         result = j2UnsupportedFeature
@@ -532,12 +553,18 @@ proc walkJpx(
       going =
         not (walk.header and walk.codestream and walk.stream.met and walk.layer.met)
     elif walk.codestream and result != j2LimitReached:
-      # As in a JP2 file, a fault behind the codestream is none of the picture.
+      # As in a JP2 file, a fault behind the codestream is none of the picture. A cut is
+      # told: a header that is still unmet may have been lost in it. `box` is the last one.
+      if result == j2CutData and
+          (box.missing > 0 or box.content.offset + box.content.len < data.len):
+        wrapper.cut = true
       result = j2Ok
       going = false
   if walk.stream.boxes.header != ImageHeader():
     wrapper.header = walk.stream.boxes.header
   wrapper.replaceBoxes(walk.stream.boxes)
+  if walk.layer.resolutionElsewhere:
+    wrapper.resolution = Span()
   wrapper.replaceBoxes(walk.layer.boxes)
   result = judgeWhole(walk, result, wrapper)
 
@@ -584,13 +611,15 @@ proc unwrap*(
   ## before the header of its first layer or codestream, nothing tells whether one is lost.
   ##
   ## - `j2Ok`: `wrapper.codestream` is set, and `wrapper.cut` if the data ends inside its box
-  ##   or inside such a header behind it. The codestream may be short or empty. Its markers
+  ##   or behind it as `Wrapper.cut` tells. The codestream may be short or empty. Its markers
   ##   are not checked, nor whether it agrees with the header boxes.
   ## - `j2NotJpeg2000`: `data` begins neither like a codestream nor like a JP2 file.
   ## - `j2CutData`: no codestream box before the data ends, or a bare codestream of fewer
   ##   than four bytes, or no data at all. In a JPX file also when the data ends behind the
   ##   codestream, but inside a palette, a component mapping, channel definitions or opacity
-  ##   of the first picture, or where its only ihdr may have followed.
+  ##   of the first picture, inside a box that could show it to need more of JPX (a creg or
+  ##   pxfm box, a cref box before its type, an ihdr of jpch), where its only ihdr may have
+  ##   followed, or where a pclr or cmap box may have: with one of the two and not the other.
   ## - `j2LimitReached`: `budget` refuses a box, the brand list or the channels of a pixel
   ##   format box.
   ## - `j2BadBox`: a box length is not legal, or a box that is needed is too short or stands

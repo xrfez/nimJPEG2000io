@@ -21,7 +21,7 @@ const
   ColourGroupBox* = 0x6367_7270'u32 ## 'cgrp'
   OpacityBox* = 0x6F70_6374'u32 ## 'opct'
   RegistrationBox = 0x6372_6567'u32 # 'creg'
-  CrossReferenceBox = 0x6372_6566'u32 # 'cref'
+  CrossReferenceBox* = 0x6372_6566'u32 ## 'cref'
   # And of the header boxes that stand beside jp2h.
   StreamHeaderBox* = 0x6A70_6368'u32 ## 'jpch'
   LayerHeaderBox* = 0x6A70_6C68'u32 ## 'jplh'
@@ -32,6 +32,7 @@ const
 
   GridLen = 4 # Of creg: XS and YS (T.801 Table M.35).
   RegistrationLen = 6 # For each codestream: its number, its scale and its offset.
+  KindLen = 4 # A box type, which cref begins with.
   FormatLen = 4 # Of pxfm for each channel: its number and its format.
   IntegerFormat = 0'u16 # T.801 Table M.35bis.
 
@@ -49,6 +50,14 @@ func replaces*(kind, header: uint32): bool =
     kind in [ImageHeaderBox, BitDepthsBox, PaletteBox, ComponentMapBox]
   else:
     kind in [ColourGroupBox, ChannelDefinitionsBox, OpacityBox, ResolutionBox]
+
+func referredKind*(data: openArray[byte], content: Span): uint32 =
+  ## The type of the box that a cref box stands for (T.801 M.11.4), or 0 if `content`, which
+  ## may be cut, is too short to tell.
+  result = 0
+  var reader: Cursor
+  if initCursor(data, content.offset, content.len, reader) == j2Ok:
+    discard reader.readU32(data, result) # A short one leaves 0.
 
 func ofShortBox*(status: J2kStatus, box: Box): J2kStatus =
   ## The status of a box that may be too short for its fields. One that runs to the end of the
@@ -73,16 +82,15 @@ proc readRegistration(
 proc readCrossReference(
     data: openArray[byte], content: Span, plain: var bool
 ): J2kStatus {.raises: [].} =
-  ## Reads the type of the box that a whole cref box stands for (T.801 M.11.4). That box is
-  ## not looked up, so one that could change the picture counts as one that does.
-  var reader: Cursor
-  var kind = 0'u32
-  discard initCursor(data, content.offset, content.len, reader)
-  result = reader.readU32(data, kind)
-  if result == j2CutData:
+  ## Judges the type of the box that a cref box stands for. That box is not looked up, so
+  ## one that could change the picture counts as one that does.
+  if content.len < KindLen:
     result = j2BadBox
-  elif kind.setsLook or kind in [ImageHeaderBox, RegistrationBox, PixelFormatBox]:
-    plain = false
+  else:
+    result = j2Ok
+    let kind = data.referredKind(content)
+    if kind.setsLook or kind in [ImageHeaderBox, RegistrationBox, PixelFormatBox]:
+      plain = false
 
 proc readPixelFormats*(
     data: openArray[byte], content: Span, budget: var Budget, plain: var bool
@@ -136,14 +144,18 @@ proc judge*(
   ##
   ## Costs one unit of work for each channel of a pixel format box.
   ##
-  ## - `j2Ok`: judged. A box that is cut and not one of the first sort is passed over.
-  ## - `j2CutData`: too short for its fields, and it runs to the end of the file.
+  ## - `j2Ok`: judged. A box that is cut is passed over if nothing in it could have made the
+  ##   picture another: it is not a creg or pxfm box, and not a cref box whose type is lost.
+  ## - `j2CutData`: the end of the file cuts a box that could, or one that runs to the end of
+  ##   the file is too short for its fields.
   ## - `j2BadBox`: too short for its fields.
   ## - `j2LimitReached`: `budget` refuses the channels.
   result = j2Ok
   if box.kind.setsLook:
     plain = false
-  elif box.missing == 0:
+  elif box.missing > 0 and box.kind in [RegistrationBox, PixelFormatBox]:
+    result = j2CutData
+  elif box.missing == 0 or box.kind == CrossReferenceBox:
     case box.kind
     of RegistrationBox:
       result = readRegistration(data, box.content, plain)
@@ -154,4 +166,7 @@ proc judge*(
     else:
       discard
         # A label, metadata, or what the other header or the codestream says itself.
-    result = result.ofShortBox(box)
+    if result == j2BadBox and box.missing > 0:
+      result = j2CutData
+    else:
+      result = result.ofShortBox(box)

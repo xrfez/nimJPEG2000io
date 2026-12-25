@@ -7,6 +7,10 @@
 ## Of what the first layer and codestream say themselves: each box type that takes the place of
 ## jp2h's, the first of each, the colours of the group and the walk over them, the cdef that an
 ## opct makes void, each type of opct, and what a cut in them leaves.
+## Of one colour on several channels: the rule of one holder left on for a JPX file. Of cut
+## files, each removed alone: a cut creg or pxfm, the type of a cut cref, each box that is
+## needed, both sorts of half a palette, a cut box and a part of a box header behind the
+## codestream, and the resolution that a cref stands for.
 
 import std/[assertions, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, jpx, types]
@@ -279,8 +283,12 @@ block faults:
   discard stopped(Start & Header & Label, j2CutData, "no codestream")
   discard stopped(Start & box("jp2h", ""), j2BadBox)
   # Behind it they are not.
-  for rest in [bad, "\0", "\0\0\0\x09jpl", be(200, 4) & "free", "\0".repeat(7)]:
-    discard sound(Start & Header & Stream & rest, rest.escape)
+  discard sound(Start & Header & Stream & bad)
+  # A cut is told: a header of the first layer or codestream may have been lost in it.
+  for rest in ["\0", "\0\0\0\x09jpl", be(200, 4) & "free", "\0".repeat(7)]:
+    var wrapper: Wrapper
+    let data = Start & Header & Stream & rest
+    doAssert data.unwrapped(wrapper) == j2Ok and wrapper.cut, rest.escape
   # What the picture's own boxes say must be sound wherever they stand.
   for own in [
     bad,
@@ -318,46 +326,61 @@ block everyPrefix:
     lastLayer = lastBox("jplh", lastBox("creg", "\0\1\0\1\0\0\1\1\0\0"))
     content = before.len + 8
     header = before.len + Stream.len
-  # The first header is told to be cut from its type on. One without a length seems whole
-  # until something is in it.
-  for (data, layerCut) in [
+  # A part of a header is told, and the first jplh from its type on. One without a length
+  # seems whole until something is in it. A creg is needed once its type shows.
+  for (data, layerCut, lost) in [
     (
       before & Stream & layer & box("jplh", ChromaKey) & OtherStream,
-      header + 8 ..< header + layer.len,
+      header + 1 ..< header + layer.len,
+      header + 8 + Label.len + 8 ..< header + layer.len,
     ),
-    (before & Stream & lastLayer, header + 9 ..< header + lastLayer.len),
+    (
+      before & Stream & lastLayer,
+      header + 1 ..< header + 16,
+      header + 16 ..< header + lastLayer.len,
+    ),
   ]:
     for len in Start.len .. data.len:
       var wrapper: Wrapper
       let got = data[0 ..< len].unwrapped(wrapper)
-      doAssert got == (if len < content: j2CutData else: j2Ok), $len & " " & $got
+      let cutData = len < content or len in lost
+      doAssert got == (if cutData: j2CutData else: j2Ok), $len & " " & $got
       doAssert wrapper.form == j2wJpx
       if got == j2Ok:
         doAssert wrapper.codestream ==
           Span(offset: content, len: min(len - content, Example.len))
-        doAssert wrapper.cut == (len < content + Example.len or len in layerCut), $len
+        let wholeSoFar = len == header + 8 and data.len == header + lastLayer.len
+        doAssert wrapper.cut ==
+          (len < content + Example.len or (len in layerCut and not wholeSoFar)), $len
 
-  # One that is refused is so from the byte that shows why.
-  for (header, shown) in [
-    (box("jplh", Label & Grey), 8 + Label.len + 8),
-    (box("jplh", registration(0, 1)), 8 + 8 + 16),
-    (box("jpch", formats(0, FloatFormat)), 8 + 8 + 10),
+  # One that is refused is so from the byte that shows why. A box that may show it and is cut
+  # before that is cut data.
+  for (header, shown, needed) in [
+    (box("jplh", Label & Grey), 8 + Label.len + 8, 8 + Label.len + 8),
+    (box("jplh", registration(0, 1)), 8 + 8 + 16, 8 + 8),
+    (box("jpch", formats(0, FloatFormat)), 8 + 8 + 10, 8 + 8),
   ]:
     let data = Start & Header & Stream & header & OtherStream
-    let at = Start.len + Header.len + Stream.len + shown
+    let start = Start.len + Header.len + Stream.len
     for len in Start.len + Header.len + 8 .. data.len:
       var wrapper: Wrapper
       let got = data[0 ..< len].unwrapped(wrapper)
-      doAssert got == (if len < at: j2Ok else: j2UnsupportedFeature), $len
+      let want =
+        if len >= start + shown:
+          j2UnsupportedFeature
+        elif len >= start + needed:
+          j2CutData
+        else:
+          j2Ok
+      doAssert got == want, $len & " " & $got
       if got == j2Ok:
-        let headerAt = Start.len + Header.len + Stream.len + 8
-        doAssert wrapper.cut == (len < headerAt - 8 or len >= headerAt), $len
+        doAssert wrapper.cut == (len != start), $len
     let early = Start & Header & header & Stream
     for len in Start.len .. early.len:
       var wrapper: Wrapper
       let got = early[0 ..< len].unwrapped(wrapper)
-      doAssert got == (if len < at - Stream.len: j2CutData else: j2UnsupportedFeature),
-        $len
+      let at = Start.len + Header.len + shown
+      doAssert got == (if len < at: j2CutData else: j2UnsupportedFeature), $len
 
 type Walked = object ## What a walk over the colours gave, and how it ended.
   numbers: seq[uint32]
@@ -580,7 +603,7 @@ block ownBoxesCut:
     ("jplh", box("res ", "\0\0\0")),
     ("jpch", imageHeader()),
   ]:
-    let needed = own[4 .. 7] in ["pclr", "cmap", "cdef", "opct"]
+    let needed = own[4 .. 7] in ["pclr", "cmap", "cdef", "opct", "ihdr"]
     let data = before & box(header, Label & own)
     let typeAt = data.len - own.len + 8
     for len in before.len + 8 ..< data.len:
@@ -622,6 +645,127 @@ block ownBoxesCut:
       doAssert file.walkColours(wrapper) ==
         Walked(numbers: @[12'u32, 16][0 ..< count], status: j2CutData), $len
       doAssert wrapper.colour.number == [0'u32, 12][count], $len
+
+proc readBoth(data: string): J2kStatus =
+  ## `unwrap`, and after it `readChannels` for a picture of one component.
+  var wrapper: Wrapper
+  result = data.unwrapped(wrapper)
+  if result == j2Ok:
+    var
+      canvas = Canvas(components: @[Component(dx: 1, dy: 1, precision: 8)])
+      budget: Budget
+      channels: Channels
+      feature: J2kFeature
+    doAssert initBudget(1 shl 20, AmpleWork, 0, budget) == j2Ok
+    result = readChannels(
+      data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels, feature
+    )
+
+proc everyCut(before, behind: string) =
+  ## The file cut at every byte behind the codestream is never called damaged where the whole
+  ## file is sound, and never passes for whole where the whole file gives something else.
+  let
+    data = before & behind
+    whole = readBoth(data)
+  doAssert whole in {j2Ok, j2UnsupportedFeature}, $whole & " " & behind.escape
+  # A cut between two boxes shows nothing.
+  var boundaries = @[before.len]
+  var at = 0
+  while at < behind.len:
+    var length = 0
+    for i in 0 ..< 4:
+      length = length * 256 + ord(behind[at + i])
+    at += (if length == 0: behind.len - at else: length)
+    boundaries.add before.len + at
+  for len in before.len ..< data.len:
+    var wrapper: Wrapper
+    let file = data[0 ..< len]
+    let got = readBoth(file)
+    doAssert got != j2BadBox, $len & " " & behind.escape
+    if len notin boundaries and got == j2Ok and whole != j2Ok:
+      doAssert file.unwrapped(wrapper) == j2Ok and wrapper.cut,
+        $len & " " & behind.escape
+
+block cutHeaders:
+  # Behind the codestream, each of these could make the picture one that is not plain.
+  let before = Start & Header & Stream
+  for (header, own) in [
+    ("jplh", registration(1)),
+    ("jplh", formats(FloatFormat)),
+    ("jpch", formats(FloatFormat)),
+    ("jplh", crossReference("cdef")),
+    ("jpch", imageHeader(11)),
+  ]:
+    let data = before & box(header, own)
+    # From the end of the type on; a cross-reference tells what it stands for.
+    let shown = before.len + 16
+    let told =
+      if own[4 .. 7] == "cref":
+        shown + 4
+      else:
+        data.len
+    for len in shown ..< data.len:
+      let status = if len < told: j2CutData else: j2UnsupportedFeature
+      let got = stopped(data[0 ..< len], status, own.escape & $len)
+      doAssert got.header.height == 9
+    discard stopped(data, j2UnsupportedFeature, own.escape)
+    everyCut(before, box(header, own))
+  # One without a length is cut when it is too short.
+  discard stopped(before & lastBox("jplh", lastBox("creg", "\0\1")), j2CutData)
+  # One that stands for a box that changes nothing is passed over.
+  let label = before & box("jplh", crossReference("lbl "))
+  for len in before.len + 20 ..< label.len:
+    var wrapper: Wrapper
+    doAssert label[0 ..< len].unwrapped(wrapper) == j2Ok and wrapper.cut, $len
+
+  # A part of a box header while a first jpch or jplh is unmet, and a cut box of another kind.
+  for rest in [
+    box("jplh", box("cgrp", Grey) & box("opct", "\0")),
+    box("jpch", "") & box("jplh", box("cgrp", enumerated(16))),
+    box("uuid", "0123456789") & box("jplh", registration(0, 1)),
+  ]:
+    everyCut(before, rest)
+  for len in 1 .. 7:
+    var wrapper: Wrapper
+    let data = before & box("jplh", "")[0 ..< len]
+    doAssert data.unwrapped(wrapper) == j2Ok and wrapper.cut, $len
+  # A part of a header says nothing when both have been met.
+  discard sound(before & box("jpch", "") & box("jplh", "") & "\0")
+
+block cutPalette:
+  # A palette and its mapping go together, and a cut or a missing jpch may have held either.
+  let
+    palette = box("pclr", "\0\1\1\7\0")
+    mapping = box("cmap", "\0\0\1\0")
+    start = Start & Header & Stream
+  for (header, stream) in [
+    (Header, palette & mapping),
+    (Header, mapping & palette),
+    (box("jp2h", imageHeader() & Grey & palette), mapping),
+    (box("jp2h", imageHeader() & Grey & mapping), palette),
+    (box("jp2h", imageHeader() & Grey & palette & mapping), palette & mapping),
+  ]:
+    everyCut(Start & header & Stream, box("jpch", Label & stream))
+    everyCut(Start & header & Stream, box("jplh", "") & box("jpch", stream))
+  # jp2h's mapping is not taken for the palette of a cut jpch.
+  let both = box("jp2h", imageHeader() & Grey & palette & mapping)
+  let cut = Start & both & Stream & box("jpch", palette & mapping)
+  discard stopped(cut[0 ..< cut.len - mapping.len], j2CutData)
+  # A whole jpch that lacks the mapping is a fault of the file.
+  doAssert readBoth(start & box("jpch", palette)) == j2BadBox
+
+block resolutions:
+  # A cross-reference that stands for 'res ' leaves the picture's resolution untold.
+  let jp2h = box("jp2h", imageHeader() & Grey & box("res ", "jp2h's"))
+  let own = box("jplh", crossReference("res "))
+  for data in arrangements(jp2h, box("jpch", ""), own):
+    doAssert not sound(data).resolution.recorded
+  # The layer's own box still counts.
+  let ownToo = box("jplh", box("res ", "own") & crossReference("res "))
+  let got = sound(Start & jp2h & ownToo & Stream)
+  doAssert (Start & jp2h & ownToo & Stream).text(got.resolution) == "own"
+  # In a jpch it says nothing of the layer.
+  doAssert sound(Start & jp2h & box("jpch", crossReference("res ")) & Stream).resolution.recorded
 
 block workLimit:
   # Six boxes at the top, five in them, one in the colour group, and the four words of the
