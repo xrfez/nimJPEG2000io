@@ -67,6 +67,20 @@ that is not decoded yet is named after what the layout refuses. Cut data or a fa
 behind a sound main header, is told only when nothing else is in the way, because what stands before it can
 be decoded. Each module exports the set of the features it refuses.
 
+`decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
+cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs the tile:
+1. `packets.nim` with `order.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
+   bytes lie.
+2. `synthesis.nim`: the planes of every component, all coefficients zero.
+3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
+   `quant.nim` writes the samples to the block's place in the plane of its component.
+4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component.
+5. `output.nim` with `colour.nim`: the pixels, into the caller's buffer.
+
+Only the last step writes to that buffer, and nothing can fail after it began. So a stop or a limit leaves the
+buffer untouched. A fault in the packets ends step 1, and the others go on with the blocks that were read. The
+driver has no formula of its own: each belongs to a stage.
+
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that number of
 levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.
 

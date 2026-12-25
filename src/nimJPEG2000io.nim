@@ -1,12 +1,14 @@
-## Tells what a JPEG 2000 picture is, from its headers: size, components, channels and colour, and
-## whether this version decodes it. Reads from memory: a bare codestream, a JP2 file, or a JPX file
-## whose first picture is given as in a JP2 file.
+## Decodes JPEG 2000 pictures, whole or a region of them, at full or at a reduced size, and tells
+## what a picture is from its headers. Reads from memory: a bare codestream, a JP2 file, or a JPX
+## file whose first picture is given as in a JP2 file.
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
 import
-  nimJPEG2000io/
-    [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile, types]
+  nimJPEG2000io/[
+    budget, channels, coding, decode, grid, jp2, layout, markers, parts, pixels, tile,
+    types,
+  ]
 
 export
   types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kWrapper,
@@ -22,17 +24,27 @@ const
   SimpleMotionBrand = 0x6D6A_3273'u32 # 'mj2s'
   HighThroughputBrand = 0x6A70_6820'u32 # 'jph '
 
-type Prepared = object
-  ## What the headers of a file say, and the request planned from them.
-  budget: Budget
-  wrapper: Wrapper
-  canvas: Canvas ## Without components until SIZ was read.
-  styles: CodingSet
-  header: MainHeader
-  index: PartIndex
-  channels: Channels
-  plan: Plan
-  format: PixelFormat
+type
+  J2kDecoder* = object
+    ## Keeps the memory of the samples from one decode to the next, for pictures or regions of one
+    ## size: 8 to 19 bytes for each sample of the last picture, which no limit counts between two
+    ## calls. Assign `J2kDecoder()` to give it back. It can be moved, not copied, and serves one
+    ## call at a time.
+    work: Workspace
+
+  Prepared = object
+    ## What the headers of a file say, and the request planned from them.
+    budget: Budget
+    wrapper: Wrapper
+    canvas: Canvas ## Without components until SIZ was read.
+    styles: CodingSet
+    header: MainHeader
+    index: PartIndex
+    channels: Channels
+    plan: Plan
+    format: PixelFormat
+    decodable: bool
+      ## Nothing is in the way of a decode, though tile-parts may be cut or damaged.
 
 func note(
     r: var J2kResult, status: J2kStatus, feature = j2fUnspecified, marker = 0'u16
@@ -43,6 +55,12 @@ func note(
     r.marker = marker
     if status == j2UnsupportedFeature:
       r.feature = feature
+
+func endWith(r: var J2kResult, status: J2kStatus, feature = j2fUnspecified) =
+  ## Records what ended a decode, also in place of a fault that the picture was decoded despite.
+  r.status = status
+  r.feature = feature
+  r.marker = 0
 
 func rect(r: Rect): J2kRect =
   J2kRect(x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0)
@@ -180,6 +198,7 @@ proc planRequest(
       made.budget, feature,
     )
     r.note(tiles, feature)
+  made.decodable = r.ok
 
 proc prepare(
     made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
@@ -217,7 +236,7 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## Reads the headers in `data` and tells what the picture is and what `options` ask of it. No
   ## sample is decoded, nothing is allocated for samples, and `data` is not kept.
   ##
-  ## The status is what a decode would end with as far as the headers show it: `j2Ok`, or the
+  ## The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the
   ## first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
   ## a limit of `options`. `info` is filled in either case, as far as the headers could be read.
   ## `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or
@@ -227,6 +246,59 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   var made: Prepared
   result = J2kResult()
   made.prepare(data, options, result)
+
+proc decodeJ2k*(
+    decoder: var J2kDecoder,
+    data: openArray[byte],
+    dst: var openArray[byte],
+    options = J2kOptions(),
+): J2kResult {.raises: [].} =
+  ## Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes,
+  ## rows from top to bottom without padding, and in each pixel the channels as
+  ## `J2kInfo.outputChannels` lists them. Samples keep the depth and sign of the file, and colours
+  ## are not converted. A longer `dst` is left as it is behind the picture, and a shorter one
+  ## returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
+  ##
+  ## `written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after
+  ## `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and
+  ## `j2DamagedData` when a part of the picture could be read: what is missing then has zero
+  ## coefficients, which gives blurred places, or the middle of the range where nothing is known.
+  ##
+  ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
+  ## finds out: faults in the packets, a limit reached or a stop on the way, and a short `dst`. A
+  ## limit or a stop is told also for a file that a peek calls cut or damaged.
+  ##
+  ## `decoder` changes nothing but the time a call takes.
+  var made: Prepared
+  result = J2kResult()
+  made.prepare(data, options, result)
+  if made.decodable:
+    if made.format.totalBytes > int64(dst.len):
+      result.endWith(j2BufferTooSmall)
+    else:
+      var
+        emitted = false
+        feature = j2fUnspecified
+      # The plan refuses pictures of several tiles, so the one is all there is.
+      let status = decoder.work.decodeTile(
+        data, made.canvas, made.styles, made.index, made.plan, made.format,
+        made.channels, 0, options.stop, made.budget, dst, emitted, feature,
+      )
+      if status in TileFaults:
+        # What the headers told comes first.
+        result.note(status)
+      elif status != j2Ok:
+        result.endWith(status, feature)
+      if emitted:
+        # Not more than `dst` holds, so it fits an int.
+        result.written = int(made.format.totalBytes)
+
+proc decodeJ2k*(
+    data: openArray[byte], dst: var openArray[byte], options = J2kOptions()
+): J2kResult {.raises: [].} =
+  ## Decodes one picture, as the call with a `J2kDecoder` does, and keeps no memory.
+  var decoder: J2kDecoder
+  result = decoder.decodeJ2k(data, dst, options)
 
 func standIn(info: J2kInfo, canvas: var Canvas, styles: var CodingSet): J2kStatus =
   ## Makes the simplest picture of the size and levels in `info`: one component in one tile.

@@ -1,0 +1,103 @@
+## What the tests of `decodeJ2k` share: the worked example of T.800 J.10, small streams made from
+## its packets, and a decode that checks what every call promises about the caller's buffer.
+
+import std/[assertions, sequtils, strutils]
+import nimJPEG2000io
+import refpics
+
+const
+  Lead = "\xFF\x4F\xFF\x51"
+  Quant* = "\xFF\x5C\x00\x07\x40\x40\x48\x48\x50" ## QCD of J.10: two guard bits.
+  Coding* = "\xFF\x52\x00\x0C\x00\x00\x00\x01\x00\x01\x04\x04\x00\x01"
+    ## COD of J.10: one layer, no component transform, one level of the 5/3 wavelet.
+  LowPacket* = "\xC7\xD4\x0C\x01\x8F\x0D\xC8\x75\x5D" ## Resolution 0 of J.10.
+  HighPacket* = "\xC0\x7C\x21\x80\x0F\xB1\x76" ## Resolution 1.
+  Grey8* = "\x07\x01\x01" ## Depth and sign, and the spacing across and down.
+  Eoc = "\xFF\xD9"
+  Tail = 7 ## Bytes of a buffer past the output.
+
+func be*(value: int64, width: int): string =
+  result = ""
+  for i in countdown(width - 1, 0):
+    result.add char((value shr (i * 8)) and 0xFF)
+
+func stream*(
+    components: openArray[string], packets: string, settings = Quant & Coding
+): string =
+  ## A picture of 1 by 9 in one tile and one tile-part.
+  Lead & be(38 + 3 * components.len, 2) & be(0, 2) & be(1, 4) & be(9, 4) & be(0, 8) &
+    be(1, 4) & be(9, 4) & be(0, 8) & be(components.len, 2) & components.join & settings &
+    "\xFF\x90\x00\x0A\x00\x00" & be(14 + packets.len, 4) & "\x00\x01\xFF\x93" & packets &
+    Eoc
+
+const Example* = stream([Grey8], LowPacket & HighPacket) ## J.10, byte for byte.
+
+func box*(kind, content: string): string =
+  be(8 + content.len, 4) & kind & content
+
+func file*(codestream: string): string =
+  ## A grey JP2 file of 1 by 9.
+  "\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A" & box("ftyp", "jp2 " & be(0, 4) & "jp2 ") &
+    box(
+      "jp2h",
+      box("ihdr", be(9, 4) & be(1, 4) & "\x00\x01\x07\x07\x00\x00") &
+        box("colr", "\x01\x00\x00" & be(17, 4)),
+    ) & box("jp2c", codestream)
+
+func toBytes*(data: string): seq[byte] =
+  @(data.toOpenArrayByte(0, data.high))
+
+proc fixture*(name: string): seq[byte] =
+  reference(name, 0).fileBytes
+
+type Decoded* = object
+  r*: J2kResult
+  pixels*: seq[byte] ## The bytes that were written.
+
+proc decodeInto(
+    decoder: var J2kDecoder,
+    data: openArray[byte],
+    options: J2kOptions,
+    size: int,
+    fill: byte,
+): Decoded =
+  ## Decodes into a buffer of `size` bytes and a tail, all `fill`, and checks the bytes that were
+  ## not written.
+  var dst = newSeqWith(size + Tail, fill)
+  result.r = decoder.decodeJ2k(data, dst.toOpenArray(0, size + Tail - 1), options)
+  let written = result.r.written
+  doAssert written == 0 or written == size, "a part of the output"
+  for i in written ..< dst.len:
+    doAssert dst[i] == fill, "changed at " & $i & " after " & $result.r.status
+  result.pixels = dst[0 ..< written]
+
+proc decode*(
+    decoder: var J2kDecoder, data: openArray[byte], options = J2kOptions()
+): Decoded =
+  ## Decodes twice, into buffers filled with A5 and 5A, and expects the same of both: the whole
+  ## output, or both buffers as they were. The second time without a used decoder. Holds the
+  ## result to that of a peek.
+  var asks = options
+  asks.stop = nil
+  let peek = peekJ2k(data, asks)
+  let size = outputSize(peek.info, asks)
+  result = decoder.decodeInto(data, options, size, 0xA5)
+  var fresh: J2kDecoder
+  let again = fresh.decodeInto(data, options, size, 0x5A)
+  let r = result.r
+  doAssert r == again.r, "another result for another buffer"
+  doAssert result.pixels == again.pixels, "bytes that are older than the call"
+  doAssert r.info == peek.info
+  if peek.status notin {j2Ok, j2CutData, j2BadHeader}:
+    doAssert r == peek and r.written == 0, $r.status & " instead of " & $peek.status
+  elif not peek.ok:
+    doAssert r.status in {peek.status, j2Stopped, j2LimitReached}
+  if r.ok:
+    doAssert peek.ok and r.written == size
+  if r.status in {j2Stopped, j2LimitReached}:
+    doAssert r.written == 0
+  doAssert r.status == j2UnsupportedFeature or r.feature == j2fUnspecified
+
+proc decode*(data: openArray[byte], options = J2kOptions()): Decoded =
+  var decoder: J2kDecoder
+  decoder.decode(data, options)

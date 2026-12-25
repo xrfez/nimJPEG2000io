@@ -26,8 +26,7 @@ import
     budget, channels, coding, grid, jp2, layout, markers, output, packets, parts,
     passes, pixels, segments, synthesis, tables, tile, types,
   ]
-import
-  nimJPEG2000io/decode {.all.} # What `start` keeps shows in nothing but its fields.
+import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 import refpics
 
 const Ample = 1'i64 shl 40
@@ -638,6 +637,15 @@ proc tileToPixels() =
   for value in dst:
     doAssert value == 0, "written without a tile"
 
+proc faultsAndEnds() =
+  ## No picture has two faults that the driver can tell apart, so the rule is asked itself.
+  var fault = j2Ok
+  doAssert fault.goOn(j2Ok) == j2Ok and fault == j2Ok
+  doAssert fault.goOn(j2BadPacket) == j2Ok and fault == j2BadPacket
+  doAssert fault.goOn(j2DamagedData) == j2Ok and fault == j2BadPacket, "the first stays"
+  for status in [j2LimitReached, j2Stopped, j2InvalidRequest]:
+    doAssert fault.goOn(status) == status and fault == j2BadPacket
+
 proc onlyWhatFitsIsKept() =
   ## The planes of the picture before are gone before the next one charges anything.
   privateAccess(Workspace)
@@ -692,6 +700,7 @@ proc main*() =
   badTransform()
   ownSettings()
   tileToPixels()
+  faultsAndEnds()
   onlyWhatFitsIsKept()
 
 when isMainModule:

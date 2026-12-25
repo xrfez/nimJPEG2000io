@@ -2,14 +2,13 @@
 
 A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be trusted
 
-This version tells what a picture is, from its headers. It does not give pixels yet.
-
-- Reads JP2 files, bare codestreams, and JPX files whose first picture is given as in a JP2 file. All from
-  memory, with the standard library only.
+- Decodes JP2 files, bare codestreams, and JPX files whose first picture is given as in a JP2 file. All
+  from memory, with the standard library only.
+- Decodes a region, or a size reduced by powers of two, in the memory of that smaller picture.
 - No call raises. A result has a status, and `describe` puts it into a sentence.
 - A file cannot claim its way to a large allocation: size, memory and work have limits, which you can set.
 
-## What is in this file?
+## Pixels from a file
 
 ```nim
 import nimJPEG2000io
@@ -24,9 +23,26 @@ echo info.components.len, " components of ", info.components[0].depth, " bits"
 for space in info.colourSpaces:
   echo space.kind                                 # j2cSrgb
 
-# The bytes of the pixels at a quarter of the width and height.
-echo outputSize(info, J2kOptions(reduce: 2))      # 528
+# A quarter of the width and height.
+let options = J2kOptions(reduce: 2)
+var pixels = newSeq[byte](outputSize(info, options))
+let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels, options)
+
+echo picture.describe                             # The operation succeeded.
+echo picture.info.output.width, " x ", picture.info.output.height, ", ", picture.written, " bytes"
+                                                  # 16 x 11, 528 bytes
+echo pixels[0 .. 2]                               # @[0, 8, 8]
 ```
+
+The pixels are rows from top to bottom without padding, the channels of a pixel side by side: R, G, B for a
+colour picture. A sample of up to 8 bits takes one byte, a deeper one two, the low byte first. Colours are
+not converted: `info.colourSpaces` tells what they mean.
+
+`written` is the size of the whole output, or 0 when the buffer was not touched. A file that is cut or damaged
+is decoded as far as its bytes go: `picture.ok` is then false and `picture.written` is not 0.
+
+To decode many pictures or regions of one size, keep a `J2kDecoder` and give it to each call,
+`decoder.decodeJ2k(data, pixels, options)`: it uses its memory again.
 
 `peek.ok` is false for a file that is damaged or cut, or uses something this library does not decode. Then
 `peek.describe` says why, for example "This decoder does not support images with multiple tiles.", and
@@ -35,8 +51,21 @@ echo outputSize(info, J2kOptions(reduce: 2))      # 528
 An embedded ICC profile (`space.kind` is `j2cIcc`) is not copied: `space.iccProfile` tells its `offset` and
 `len` in the bytes you gave to the call.
 
-`J2kOptions` also chooses a region, and the limits: `maxWidth`, `maxHeight`, `maxSamples`, `maxBytes` and
-`maxWork`. Zero stands for the default of each.
+`J2kOptions` also chooses a region, a `stop` callback, and the limits: `maxWidth`, `maxHeight`, `maxSamples`,
+`maxBytes` and `maxWork`. Zero stands for the default of each.
+
+## What is decoded
+
+- Pictures in one tile, one tile-part and one quality layer, with packets in the order LRCP and one precinct a
+  resolution, as `opj_compress` writes them without options.
+- Any number of channels of 1 to 16 bits, signed or not, also of different depths.
+- The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
+  components, as long as all have the same wavelet.
+
+Everything else is refused by its name, by a peek as well: several tiles, tile-parts or layers, other packet
+orders, smaller precincts, subsampled components, palettes, opacity channels, regions of interest, packed packet
+headers, SOP and EPH markers, the code-block styles other than predictable termination, High-throughput
+(Part 15) and the extensions of Part 2.
 
 See the [architecture](docs/architecture.md) for how it works inside.
 

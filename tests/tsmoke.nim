@@ -1,6 +1,7 @@
 ## The package's public entry point compiles and answers: a first user, who sees nothing but
 ## `import nimJPEG2000io`, asks about the worked example of T.800 J.10.
-## Without the calls it does not compile; seen to fail with the sample sizes swapped.
+## Without the calls it does not compile; seen to fail with the sample sizes swapped, and with
+## `written` left at zero.
 
 import nimJPEG2000io
 
@@ -23,6 +24,19 @@ proc main*() =
   let half = J2kOptions(reduce: 1)
   doAssert outputSize(peek.info, half) == 5
   doAssert peekJ2k(Example, half).info.output.height == 5
+
+  var pixels = newSeq[byte](outputSize(peek.info))
+  let picture = decodeJ2k(Example, pixels)
+  doAssert picture.ok and picture.written == pixels.len, picture.describe
+  doAssert pixels == @[101'u8, 103, 104, 105, 96, 97, 96, 102, 109]
+
+  # The lower half at half the size, with a decoder that is used again.
+  var decoder: J2kDecoder
+  let part = J2kOptions(region: J2kRect(y: 4, width: 1, height: 5), reduce: 1)
+  doAssert decoder.decodeJ2k(Example, pixels, half).written == 5
+  let lower = pixels[2 .. 4]
+  doAssert decoder.decodeJ2k(Example, pixels, part).written == 3
+  doAssert pixels[0 .. 2] == lower
 
   doAssert peekJ2k([1'u8, 2, 3]).status == j2NotJpeg2000
 
