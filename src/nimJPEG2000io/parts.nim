@@ -31,7 +31,7 @@ type
       ## The packets, right behind the header. When `cut`, those bytes that are there.
 
   TileParts* = object ## The parts of one tile.
-    tile*: uint16
+    tile*: uint16 ## The tile's place in raster order (Isot).
     count*: uint8 ## How many were found, at least one.
     announced*: uint8
       ## How many there should be (TNsot), zero when no part says so. More than `count` when
@@ -71,6 +71,19 @@ func find*(index: PartIndex, tile: uint16): int {.raises: [].} =
     at = if branch == 0: index.tiles.len else: branch
     bits = bits shr 1
   result = if at < index.tiles.len: at else: -1
+
+iterator partsOf*(index: PartIndex, tile: uint16): lent Part {.raises: [].} =
+  ## The parts of `tile` in the order of their numbers. None when no part of it was found.
+  let at = index.find(tile)
+  var place =
+    if at < 0:
+      -1
+    else:
+      int(index.tiles[at].first)
+  while place >= 0:
+    yield index.parts[place]
+    let next = int(index.parts[place].next)
+    place = if next == 0: -1 else: next
 
 proc addTile(index: var PartIndex, fresh: TileParts) =
   ## Hangs a tile that `find` does not find where it will look for it.
@@ -246,10 +259,8 @@ proc readHeader(
       result = collect(data, segment, first, extensions, budget, own, index)
 
 func endsWithEoc(data: openArray[byte], span: Span): bool =
-  ## `span` stands behind an SOD, whose two bytes are not those of EOC, so that the bytes
-  ## looked at exist and count only when both are in the span.
   let stop = int(span.offset + span.len)
-  data[stop - 2] == 0xFF and data[stop - 1] == 0xD9
+  span.len >= 2 and data[stop - 2] == 0xFF and data[stop - 1] == 0xD9
 
 proc readPart(
     cursor: var Cursor,
@@ -366,13 +377,16 @@ proc readParts*(
     styles: var CodingSet,
     index: var PartIndex,
 ): J2kStatus {.raises: [].} =
-  ## Walks the tile-parts of the codestream in `span` and fills `index` anew. `canvas` and
+  ## Walks the tile-parts of the codestream in `span` and fills `index` anew; `release` comes
+  ## first when it is filled already. `canvas` and
   ## `header` are those `readMainHeader` filled from the same span, with the first SOT reached.
   ## The COD and QCD of a tile go to `styles.tiles`, which is filled anew in ascending order of
   ## tile; `styles.main` stays.
   ##
   ## A part is in the index once its header was read to the end. Whatever stops the walk, the
   ## parts before it stay, and so does one whose data is cut. A refusal does not stop the walk.
+  ## A fault in the header of one part does: the parts behind it, later tiles with them, are not
+  ## in the index.
   ## The packet lengths in a PLT are passed over unread.
   ## Bytes behind EOC are not looked at, and a missing EOC is no fault when every tile has its
   ## parts.
@@ -383,35 +397,41 @@ proc readParts*(
   ## - `j2CutData` when the span ends within a header or before the data of a part does, and when
   ##   a tile has no part or fewer than announced, with EOC or without;
   ## - `j2BadHeader` for an illegal value, a marker out of place, a header longer than its part,
-  ##   bytes between two parts, a tile the canvas does not have, and part numbers that do not
-  ##   count up from zero or pass the number announced;
-  ## - `j2InvalidRequest` for a span with a negative offset or length, and when `header.sot` is
-  ##   not inside the span;
+  ##   bytes between two parts, a canvas without tiles, a tile the canvas does not have, and part
+  ##   numbers that do not count up from zero or pass the number announced;
+  ## - `j2InvalidRequest` for a span with a negative offset or length, when `header.sot` is not
+  ##   behind the span's first byte or is past its end, and for an `index` that still holds the
+  ##   charge of a call before, which leaves `index`, `styles` and the budget as they were;
   ## - `j2LimitReached` when the budget lacks the work, one unit a marker and the bytes of COD and
   ##   QCD, or the memory for the parts found and the styles of tiles. When it lacks only the
   ##   memory to sort those styles, `styles.tiles` is empty.
   ##
   ## The memory stays charged until `release`, on success and on failure alike.
-  index = PartIndex()
-  styles.tiles = @[]
-  var cursor: Cursor
-  result = initCursor(data, span.offset, span.len, cursor)
-  if result == j2Ok:
-    if header.sot <= span.offset or header.sot >= span.offset + span.len:
-      result = j2InvalidRequest
-    else:
-      var tiles: int64
-      result = tileCount(canvas, tiles)
-      if result == j2Ok:
-        discard cursor.skip(header.sot - span.offset)
-        result = cursor.walkParts(data, tiles, header.extensions, budget, styles, index)
-        let sorted = sortTiles(styles, budget, index.charged)
-        if index.refused:
-          result = j2UnsupportedFeature
-        elif sorted != j2Ok:
-          result = sorted
-        elif result == j2Ok and index.lacking(tiles):
-          result = j2CutData
+  if index.charged != 0:
+    # Emptied now, it could never give its charge back.
+    result = j2InvalidRequest
+  else:
+    index = PartIndex()
+    styles.tiles = @[]
+    var cursor: Cursor
+    result = initCursor(data, span.offset, span.len, cursor)
+    if result == j2Ok:
+      if header.sot <= span.offset or header.sot >= span.offset + span.len:
+        result = j2InvalidRequest
+      else:
+        var tiles: int64
+        result = tileCount(canvas, tiles)
+        if result == j2Ok:
+          discard cursor.skip(header.sot - span.offset)
+          result =
+            cursor.walkParts(data, tiles, header.extensions, budget, styles, index)
+          let sorted = sortTiles(styles, budget, index.charged)
+          if index.refused:
+            result = j2UnsupportedFeature
+          elif sorted != j2Ok:
+            result = sorted
+          elif result == j2Ok and index.lacking(tiles):
+            result = j2CutData
 
 proc release*(
     index: var PartIndex, styles: var CodingSet, budget: var Budget

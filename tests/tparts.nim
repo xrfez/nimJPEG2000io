@@ -5,8 +5,10 @@
 ## `packetLengths` and `referencePictures` were seen to fail with PLT refused by name.
 ## `missing` was seen to fail without the check for tiles without a part and, apart from that,
 ## without the one for tiles with fewer parts than announced.
+## `reusedRecords` was seen to fail without the refusal of a charged index, `alternatingTiles`
+## with `partsOf` stopping after the first part.
 
-import std/[assertions, bitops, sets]
+import std/[assertions, bitops, sequtils, sets]
 import nimJPEG2000io/[budget, coding, grid, jp2, markers, parts, types]
 import refpics
 
@@ -121,16 +123,6 @@ proc expect(r: Outcome, status: J2kStatus, parts, marker: int, message: string) 
   doAssert r.status == status, message & ": " & $r.status
   doAssert r.index.parts.len == parts, message & ": " & $r.index.parts.len & " parts"
   doAssert r.index.marker == uint16(marker), message & ": marker " & $r.index.marker
-
-proc chain(index: PartIndex, tile: uint16): seq[int] =
-  ## Where the parts of a tile stand in the index, in their own order.
-  let at = index.find(tile)
-  if at >= 0:
-    var next = index.tiles[at].first
-    result.add int(next)
-    while index.parts[next].next != 0:
-      next = index.parts[next].next
-      result.add int(next)
 
 func withLength(length: int64): seq[byte] =
   ## The worked example with another Psot.
@@ -326,8 +318,12 @@ block alternatingTiles:
       part(1, 1, 0, @[3'u8]) & part(1, 2, 3) & Eoc
   )
   r.expect(j2CutData, 5, 0xFFD9, "two tiles of four")
-  doAssert r.index.chain(3) == @[0, 2] and r.index.chain(1) == @[1, 3, 4]
-  doAssert r.index.chain(0) == newSeq[int]() and r.index.find(2) == -1
+  let parts = r.index.parts
+  doAssert toSeq(r.index.partsOf(3)) == @[parts[0], parts[2]]
+  doAssert toSeq(r.index.partsOf(1)) == @[parts[1], parts[3], parts[4]]
+  for tile in [0'u16, 2]:
+    doAssert toSeq(r.index.partsOf(tile)).len == 0, "parts of a tile without one"
+  doAssert r.index.find(2) == -1
   var offset = int64(Lead.len)
   for i, (tile, number, bytes) in [
     (3, 0, 1), (1, 0, 2), (3, 1, 0), (1, 1, 1), (1, 2, 0)
@@ -624,14 +620,35 @@ block requests:
 block reusedRecords:
   var budget: Budget
   doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
-  var r = read(part(0, 0, 1, header = Cod & segment(0xFF53, @[0'u8])))
-  doAssert r.index.feature == j2fCoc and r.styles.tiles.len == 1
-  r.styles.main.hasQuant = true
-  let status = readParts(
-    Lead, Span(len: 2), tiles(1), MainHeader(sot: 1), budget, r.styles, r.index
-  )
-  doAssert status == j2BadHeader and r.index == PartIndex(), "an old index stayed"
-  doAssert r.styles.tiles.len == 0 and r.styles.main.hasQuant
+  let data = Lead & part(0, 0, 1, header = Cod & segment(0xFF53, @[0'u8])) & Eoc
+  let header = MainHeader(sot: Lead.len)
+  var styles: CodingSet
+  var index: PartIndex
+  proc walk(span: Span): J2kStatus =
+    readParts(data, span, tiles(1), header, budget, styles, index)
+
+  let whole = Span(len: data.len)
+  doAssert walk(whole) == j2UnsupportedFeature
+  doAssert index.feature == j2fCoc and styles.tiles.len == 1
+  styles.main.hasQuant = true
+  let
+    before = index
+    own = styles
+    free = budget.left(costMemory, Ample)
+  # A second call would lose the charge of the first.
+  doAssert walk(whole) == j2InvalidRequest, "read into a charged index"
+  doAssert index == before and styles.tiles == own.tiles, "records changed"
+  doAssert budget.left(costMemory, Ample) == free, "budget changed"
+  doAssert release(index, styles, budget) == j2Ok
+  doAssert walk(whole) == j2UnsupportedFeature, "refused after release"
+  doAssert release(index, styles, budget) == j2Ok
+  doAssert budget.left(costMemory, Ample) == Ample, "memory stays charged"
+  # What an index or styles hold without a charge goes.
+  index.feature = j2fCoc
+  styles.tiles = own.tiles
+  doAssert walk(Span(len: 2)) == j2InvalidRequest
+  doAssert index == PartIndex(), "an old index stayed"
+  doAssert styles.tiles.len == 0 and styles.main.hasQuant
 
 block referencePictures:
   var seen: HashSet[string]

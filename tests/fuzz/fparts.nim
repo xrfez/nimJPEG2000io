@@ -73,13 +73,12 @@ proc checkTiles(r: Outcome) {.raises: [].} =
   for i, tile in r.index.tiles:
     doAssert r.index.find(tile.tile) == i
     doAssert tile.announced == 0 or tile.count <= tile.announced
-    var at = int(tile.first)
-    for number in 0 ..< int(tile.count):
-      let part = r.index.parts[at]
+    var number = 0
+    for part in r.index.partsOf(tile.tile):
       doAssert part.tile == tile.tile and int(part.number) == number
-      doAssert (part.next == 0) == (number == int(tile.count) - 1)
-      at = int(part.next)
-      inc chained
+      inc number
+    doAssert number == int(tile.count), "the chain and the count differ"
+    chained += number
   doAssert chained == r.index.parts.len
   for i, own in r.styles.tiles:
     doAssert r.index.find(own.id) >= 0, "styles of a tile without a part"
