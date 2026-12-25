@@ -293,20 +293,27 @@ func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
   else:
     result = false
 
+func segmentsOf(flags: set[BlockFlag], passes: int): int =
+  ## How many segments `cuts` makes of a block's first passes.
+  if flagTerminateAll in flags:
+    result = passes
+  else:
+    result = 0
+    for _ in cuts(flags, 0, passes):
+      inc result
+
 func covers(joined: BlockBytes, flags: set[BlockFlag], passes: int): bool =
   ## Whether each segment of the passes lies inside `joined.span`, which itself lies in its
   ## bytes.
-  let stop = joined.span.offset + joined.span.len
-  var i = 0
-  for _ in cuts(flags, 0, passes):
-    if i >= min(joined.segmentCount, joined.segments.len):
-      return false
-    let segment = joined.segments[i]
-    if segment.offset < joined.span.offset or segment.len < 0 or
-        segment.len > stop - segment.offset:
-      return false
-    inc i
-  result = true
+  let needed = segmentsOf(flags, passes)
+  result = needed <= min(joined.segmentCount, joined.segments.len)
+  if result:
+    let stop = joined.span.offset + joined.span.len
+    for i in 0 ..< needed:
+      let segment = joined.segments[i]
+      if segment.offset < joined.span.offset or segment.len < 0 or
+          segment.len > stop - segment.offset:
+        return false
 
 func checkSpan(data: openArray[byte], joined: BlockBytes): J2kStatus =
   ## Whether the block's bytes lie where `joined` says, in the storage or in the data.

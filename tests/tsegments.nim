@@ -15,6 +15,8 @@
 ## and with any end of Table D.9 moved. `segments_of_raw_passes` fails when a segment keeps only
 ## its last piece, begins at it, or takes the bytes of passes the block no longer counts.
 ## `split_far_from_the_start` ends in an overflow without the bound on `first`.
+## `cuts_bound_their_own_numbers` fails without either bound of `cuts`: on a negative `first`
+## and on the count of passes that still have a number.
 ## `more_passes_than_a_packet_can_bring` ends in a RangeDefect without the bound on the passes of
 ## one call, and in an overflow without the bound on their sum or with planes counted in int16.
 
@@ -180,6 +182,22 @@ block split_far_from_the_start:
     doAssert split(style, high(int) - 164, 164, runs, feature) == j2Ok
     doAssert split(style, high(int) - 163, 164, runs, feature) == j2InvalidRequest
     doAssert split(style, high(int), 1, runs, feature) == j2InvalidRequest
+
+block cuts_bound_their_own_numbers:
+  # A caller other than `split` can name any pass and any count.
+  for flags in [{}, {flagBypass}, {flagTerminateAll}, {flagBypass, flagTerminateAll}]:
+    proc passesOf(first, count: int): int =
+      for run in cuts(flags, first, count):
+        doAssert run.passes > 0
+        result += run.passes
+
+    for first in [low(int), -1]:
+      doAssert toSeq(cuts(flags, first, 20)) == toSeq(cuts(flags, 0, 20)), $first
+    for count in [low(int), -1, 0]:
+      doAssert passesOf(5, count) == 0, $count
+    doAssert passesOf(high(int), 2) == 0
+    doAssert passesOf(high(int) - 5, high(int)) == 5
+    doAssert passesOf(high(int) - 5, 3) == 3
 
 block split_outside_the_syntax:
   var

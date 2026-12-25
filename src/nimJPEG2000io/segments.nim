@@ -235,10 +235,11 @@ func passesLeft(flags: set[BlockFlag], pass: int): int =
 
 iterator cuts*(flags: set[BlockFlag], first, count: int): Run {.raises: [].} =
   ## Yields `count` passes of a block, from number `first` on, cut where the style ends a
-  ## segment (T.800 Tables D.8 and D.9). `first` is not negative, and `first + count` fits.
+  ## segment (T.800 Tables D.8 and D.9). A `first` below zero counts as zero, and passes with
+  ## a number past `high(int)` are left out.
   var
-    pass = first
-    left = count
+    pass = max(first, 0)
+    left = min(count, high(int) - pass)
   while left > 0:
     let
       room = flags.passesLeft(pass)
@@ -332,11 +333,11 @@ proc join*(
 ): J2kStatus {.raises: [].} =
   ## Gives the block's bytes in one piece and, for a style of `severalSegments`, where the bytes
   ## of each segment lie, also of one that several packets brought. `style` is the one whose
-  ## `split` cut the passes given to `add`. A block with one span or none
-  ## is not copied: `joined.span` and the segments then lie in `data`. The storage grows to the
-  ## largest block, charged before it grows. Returns `j2CutData` for a span outside `data`,
-  ## `j2InvalidRequest` for spans that overlap and together hold more than `data`, and
-  ## `j2LimitReached` when the storage cannot grow.
+  ## `split` cut the passes given to `add`. A block with one span or none is not copied:
+  ## `joined.span` and the segments then lie in `data`. The storage grows to the largest block,
+  ## charged before it grows. Returns `j2CutData` for a span outside `data`, `j2InvalidRequest`
+  ## for spans that overlap and together hold more than `data`, and `j2LimitReached` when the
+  ## storage cannot grow.
   var
     parts: int
     whole: Span

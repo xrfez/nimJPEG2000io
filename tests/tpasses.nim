@@ -571,6 +571,8 @@ block raw_segment_cut_short:
         segments[lost].add repeat(0xFF'u8, 40) # More than the passes have bits for.
         doAssert filled.decodeSegments(spec, segments, style) == j2Ok
         doAssert bench.coeff == filled.coeff, "segment " & $lost & " cut at " & $left
+        # The pass that begins the segment. Under the bypass alone segments 1, 2, 3 and 4 begin
+        # with passes 10, 12, 13 and 15 (T.800 Table D.9).
         let first =
           if each or lost == 0:
             lost
@@ -625,6 +627,13 @@ block pictures_with_several_segments_a_block:
   doAssert tally.blocks > 0 and tally.rawPasses > 0
   doAssert tally.segmentsOfTwoPackets > 0, "a raw pair that two packets bring"
   doAssert {1'u8, 2, 3} <= tally.heights, "blocks of one to three rows"
+
+block pictures_of_other_depths:
+  # Of 8 and of 16 bits, where the others have 12. Seen to fail with their level shift.
+  var tally: Tally
+  for name in ["grey53.jp2", "grey16bit53.jp2"]:
+    checkPicture(name, tally)
+  doAssert tally.blocks > 0
 
 block styles_not_built:
   proc refused(coding: CodingParams): J2kFeature =
