@@ -30,7 +30,6 @@ type
     j2fSampleDepth = "sample depths of more than 16 bits"
     j2fSubsampling = "subsampled components"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fMultipleLayers = "multiple quality layers"
     j2fRlcp = "RLCP packet order"
     j2fRpcl = "RPCL packet order"
     j2fPcrl = "PCRL packet order"
@@ -51,27 +50,18 @@ type
     j2fChannelDefinition = "explicit channel definitions (cdef)"
     j2fOpacity = "opacity channels"
     j2fPremultipliedOpacity = "premultiplied opacity channels"
-    j2fBroadcast = "the JPEG 2000 broadcast media format"
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
     j2fJpx = "the JPX file format"
     j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)"
     j2fPart2AnnexB = "variable DC offsets (JPEG 2000 Part 2, Annex B)"
-    j2fPart2AnnexC = "variable scalar quantisation (JPEG 2000 Part 2, Annex C)"
-    j2fPart2AnnexD = "trellis-coded quantisation (JPEG 2000 Part 2, Annex D)"
     j2fPart2AnnexE = "visual masking (JPEG 2000 Part 2, Annex E)"
     j2fPart2AnnexF = "custom wavelet decompositions (JPEG 2000 Part 2, Annex F)"
-    j2fPart2AnnexG =
-      "custom wavelet filters, whole-sample symmetric (JPEG 2000 Part 2, Annex G)"
     j2fPart2AnnexH = "custom wavelet filters, arbitrary (JPEG 2000 Part 2, Annex H)"
-    j2fPart2AnnexI = "single-sample overlap (JPEG 2000 Part 2, Annex I)"
     j2fPart2AnnexJ = "multiple component transforms (JPEG 2000 Part 2, Annex J)"
     j2fPart2AnnexK = "non-linear point transforms (JPEG 2000 Part 2, Annex K)"
     j2fPart2AnnexL = "regions of interest by scaling (JPEG 2000 Part 2, Annex L)"
-    j2fPart2AnnexP = "block coder extensions (JPEG 2000 Part 2, Annex P)"
     j2fMotionJpeg2000 = "Motion JPEG 2000 (Part 3)"
-    j2fJpip = "the JPEG 2000 Interactive Protocol (JPIP, Part 9)"
-    j2fPart10 = "volumetric JPEG 2000 (Part 10)"
 
   J2kRect* = object ## Half-open rectangle expressed as a top-left position and size.
     x*, y*, width*, height*: int64
@@ -115,10 +105,13 @@ type
       ## of one step. `stop` is not called
       ## - until the headers are read and the packets counted, which takes longest with very many
       ##   components and levels;
+      ## - while the states of the precincts of a file with several layers are made, after the
+      ##   packets are counted;
       ## - while the memory for the samples is made, before the first code-block;
       ## - during the wavelet of a component;
       ## - while the pixels are written, after the last call.
-      ## The last three take longer the more samples are asked for, which `maxSamples` bounds.
+      ## Those for the memory, a wavelet and the pixels take longer the more samples are asked
+      ## for, which `maxSamples` bounds.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
       ## A negative value is an invalid request. Judged from the headers: a picture past it is
