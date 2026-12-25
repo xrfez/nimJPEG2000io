@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 - unreleased
+## 0.1.0 - 2026-12-25
 
 The first release: a JPEG 2000 decoder in plain Nim, with no C library and no package to add.
 
