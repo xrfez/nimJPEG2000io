@@ -15,6 +15,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands and synthesis windows.
 - `boxes.nim` walks bounded JP2 box spans and preserves available content from cut boxes.
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
+- `jp2.nim` finds the codestream in a bare stream or a JP2 file and records what the header boxes say.
 - `lift53.nim` reconstructs one line in place with the reversible 5/3 wavelet.
 - `lift97.nim` reconstructs one line in place with the irreversible 9/7 wavelet.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.

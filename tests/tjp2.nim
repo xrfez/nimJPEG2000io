@@ -1,0 +1,362 @@
+## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail here: the
+## comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of
+## the wrapper, the place and length of ftyp, its charge, its version kept out of the brands, a cut
+## list, the refusal of JPX alone and its name, the place and length of ihdr, the lengths of a
+## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
+## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
+## Also the brand word, the walk of a file of another brand, its limit and its dropped codestream.
+## With the check for the end of the file removed the walk never ends, so this file runs out of
+## time.
+
+import std/[assertions, os, strutils]
+import nimJPEG2000io/[budget, jp2, types]
+
+const
+  # T.800 J.10 prints these bytes in hexadecimal and each row offset in octal.
+  Example =
+    "\xFF\x4F\xFF\x51\x00\x29\x00\x00\x00\x00\x00\x01\x00\x00\x00\x09" &
+    "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x09" &
+    "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x07\x01\x01\xFF\x5C\x00" &
+    "\x07\x40\x40\x48\x48\x50\xFF\x52\x00\x0C\x00\x00\x00\x01\x00\x01" &
+    "\x04\x04\x00\x01\xFF\x90\x00\x0A\x00\x00\x00\x00\x00\x1E\x00\x01" &
+    "\xFF\x93\xC7\xD4\x0C\x01\x8F\x0D\xC8\x75\x5D\xC0\x7C\x21\x80\x0F" &
+    "\xB1\x76\xFF\xD9"
+  Signature = "\x00\x00\x00\x0CjP  \x0D\x0A\x87\x0A"
+  Fixtures = currentSourcePath().parentDir / "fixtures"
+  AmpleWork = 1000
+  # Brands as numbers.
+  Jp2 = 0x6A703220'u32
+  Jpx2 = 0x6A707820'u32
+  Mjp2 = 0x6D6A7032'u32
+  Jph = 0x6A706820'u32
+
+func be(value: uint64, width: int): string =
+  result = ""
+  for i in countdown(width - 1, 0):
+    result.add char((value shr (i * 8)) and 0xFF)
+
+func box(kind, content: string): string =
+  be(uint64(8 + content.len), 4) & kind & content
+
+func extendedBox(kind, content: string): string =
+  be(1, 4) & kind & be(uint64(16 + content.len), 8) & content
+
+func lastBox(kind, content: string): string =
+  ## A box that runs to the end of the file.
+  be(0, 4) & kind & content
+
+func enumerated(number: uint32): string =
+  box("colr", "\x01\x00\x00" & be(number, 4))
+
+func profile(icc: string): string =
+  box("colr", "\x02\x00\x00" & icc)
+
+const
+  FileType = box("ftyp", "jp2 " & be(0, 4) & "jp2 ")
+  ImageHeader = box("ihdr", "\x00\x00\x00\x09\x00\x00\x00\x01\x00\x01\x07\x07\x00\x00")
+  Grey = enumerated(17)
+  Header = box("jp2h", ImageHeader & Grey)
+  Stream = box("jp2c", Example)
+
+func file(header: string): string =
+  ## A JP2 file whose jp2h box holds `header`.
+  Signature & FileType & box("jp2h", header) & Stream
+
+func typed(fileType: string): string =
+  Signature & box("ftyp", fileType) & Header & Stream
+
+proc unwrapped(data: string, wrapper: var Wrapper, work = int64(AmpleWork)): J2kStatus =
+  var budget: Budget
+  doAssert initBudget(0, work, 0, budget) == j2Ok
+  result = unwrap(data.toOpenArrayByte(0, data.high), budget, wrapper)
+
+func text(data: string, span: Span): string =
+  data[int(span.offset) ..< int(span.offset + span.len)]
+
+proc sound(data: string): Wrapper =
+  ## Unwraps a file that must hold the whole worked example.
+  result = default(Wrapper)
+  doAssert data.unwrapped(result) == j2Ok
+  doAssert data.text(result.codestream) == Example
+  doAssert not result.cut
+
+proc refused(data: string, status: J2kStatus): Wrapper =
+  result = default(Wrapper)
+  let got = data.unwrapped(result)
+  doAssert got == status, $got & " instead of " & $status
+  doAssert result.codestream == Span(), "no codestream beside a refusal"
+  doAssert not result.cut, "nothing is cut without a codestream"
+
+block forms:
+  doAssert sound(Example) ==
+    Wrapper(form: ffCodestream, codestream: Span(offset: 0, len: Example.len))
+  for stream in [Stream, extendedBox("jp2c", Example), lastBox("jp2c", Example)]:
+    let wrapper = sound(Signature & FileType & Header & stream)
+    doAssert wrapper.form == ffJp2 and wrapper.brand == Jp2
+    doAssert wrapper.header ==
+      ImageHeader(height: 9, width: 1, components: 1, bpc: 7, compression: 7)
+    doAssert wrapper.colour == Colour(kind: ckEnumerated, number: 17)
+
+block notJpeg2000:
+  for data in [
+    "\xFF\x4F\xFF\x52", "\xFF\xD8\xFF\xE0", "GIF89a", "\xFF\x4F\x00\x00\x00\x0C",
+    "\x00\x00\x00\x0CjP  \x0A\x87\x0A\x00",
+    "\x00\x00\x00\x0CjP\x1A\x1A\x0D\x0A\x87\x0A",
+    "\x00\x00\x00\x0DjP  \x0D\x0A\x87\x0A\x00",
+  ]:
+    doAssert refused(data, j2NotJpeg2000) == Wrapper()
+  doAssert refused(FileType & Header & Stream, j2NotJpeg2000) == Wrapper()
+
+block shortInput:
+  for len in 0 .. 11:
+    doAssert refused(Signature[0 ..< len], j2CutData) == Wrapper()
+    let bare = Example[0 ..< len]
+    if len < 4:
+      doAssert refused(bare, j2CutData) == Wrapper()
+    else:
+      # The codestream's reader tells a short one, in a jp2c box as bare.
+      let want = Wrapper(form: ffCodestream, codestream: Span(offset: 0, len: len))
+      var wrapper: Wrapper
+      doAssert bare.unwrapped(wrapper) == j2Ok and wrapper == want, $len
+      let boxed = Signature & FileType & Header & box("jp2c", bare)
+      doAssert boxed.unwrapped(wrapper) == j2Ok, $len
+      doAssert boxed.text(wrapper.codestream) == bare and not wrapper.cut, $len
+  doAssert refused(Signature, j2CutData) == Wrapper(), "a signature and nothing else"
+
+block everyPrefix:
+  # A prefix is cut data, never a bad box, and keeps what stands before the cut.
+  let before = Signature & FileType
+  let children = ImageHeader & profile("ICC") & box("cdef", "\x00\x00")
+  let header = before & box("jp2h", children)
+  let ends = [
+    header.len - children.len + ImageHeader.len,
+    header.len - box("cdef", "..").len,
+    header.len,
+  ]
+  for (stream, toEnd) in [
+    (Stream, false),
+    (extendedBox("jp2c", Example), false),
+    (lastBox("jp2c", Example), true),
+  ]:
+    let data = header & stream
+    let content = data.len - Example.len
+    for len in 0 .. data.len:
+      let prefix = data[0 ..< len]
+      var wrapper: Wrapper
+      let status = prefix.unwrapped(wrapper)
+      doAssert status == (if len < content: j2CutData else: j2Ok), $len
+      doAssert wrapper.form == (if len < Signature.len + 12: ffUnknown else: ffJp2),
+        $len
+      doAssert (wrapper.header.height == 9) == (len >= ends[0]), $len
+      doAssert (wrapper.colour.kind == ckProfile) == (len >= ends[1]), $len
+      doAssert (wrapper.channelDefinitions.len == 2) == (len >= ends[2]), $len
+      if status == j2Ok:
+        doAssert wrapper.codestream == Span(offset: content, len: len - content)
+        doAssert wrapper.cut == (len < data.len and not toEnd), $len
+
+block fileTypes:
+  const Jpx = "jpx " & be(0, 4)
+  doAssert sound(typed(Jpx & "jpx jp2 jpxb")).form == ffJp2, "only in the list"
+  doAssert sound(typed("jp2 " & be(7, 4))).form == ffJp2, "no list, another version"
+  doAssert refused(typed(Jpx & "jpx "), j2UnsupportedFeature).form == ffJpx
+  doAssert refused(typed("abcd" & be(0, 4) & "jpx "), j2UnsupportedFeature).form == ffJpx
+  doAssert refused(typed("jpx jp2 jpx "), j2UnsupportedFeature).form == ffJpx,
+    "the version is not a brand"
+  for bad in ["", "jp2 ", "jp2 " & be(0, 4) & "jp2 j", "jp2 " & be(0, 4) & "jp"]:
+    doAssert refused(typed(bad), j2BadBox) == Wrapper()
+  for second in [Header, box("free", FileType[8 .. ^1])]:
+    doAssert refused(Signature & second & FileType & Header & Stream, j2BadBox) ==
+      Wrapper(), "ftyp follows the signature at once"
+  # Whether a cut list goes on to name 'jp2 ' cannot be told.
+  let cutList = typed(Jpx & "jpx jp2 ")[0 ..< Signature.len + 20]
+  doAssert refused(cutList, j2CutData) == Wrapper(brand: Jpx2)
+
+block otherBrands:
+  # The picture is told, and the brand is the reason whatever else is wrong.
+  const Jpx = "jpx " & be(0, 4) & "jpx jpxb"
+  let jpx = refused(typed(Jpx), j2UnsupportedFeature)
+  doAssert jpx.form == ffJpx and jpx.brand == Jpx2
+  doAssert jpx.header.width == 1 and jpx.header.height == 9
+  doAssert jpx.colour == Colour(kind: ckEnumerated, number: 17)
+  let recorded = box("jp2h", ImageHeader & box("cdef", "ab"))
+  let got =
+    refused(Signature & box("ftyp", Jpx) & recorded & Stream, j2UnsupportedFeature)
+  doAssert got.channelDefinitions.len == 2
+
+  for (name, brand) in [("mjp2", Mjp2), ("jph ", Jph)]:
+    let fileType = box("ftyp", name & be(0, 4) & name)
+    let whole = refused(Signature & fileType & Header & Stream, j2UnsupportedFeature)
+    doAssert whole.brand == brand and whole.form == ffUnknown
+    doAssert whole.header.height == 9 and whole.colour.number == 17
+    let before = Signature & fileType
+    for rest in [
+      "",
+      box("moov", "x"),
+      Stream,
+      Stream & Header,
+      be(7, 4) & "jp2h",
+      box("jp2h", Grey) & Stream,
+      Header,
+      Header[0 .. ^2],
+    ]:
+      doAssert refused(before & rest, j2UnsupportedFeature).brand == brand
+
+  # Cut at every byte after ftyp: also in jp2h, and in jp2c.
+  let data = typed(Jpx)
+  for len in Signature.len + 8 + Jpx.len .. data.len:
+    doAssert refused(data[0 ..< len], j2UnsupportedFeature).brand == Jpx2, $len
+
+  # A limit of the caller stays one: the signature, ftyp and its four words, then jp2h.
+  var wrapper: Wrapper
+  doAssert data.unwrapped(wrapper, 2 + 4) == j2LimitReached
+  doAssert wrapper.brand == Jpx2 and wrapper.codestream == Span()
+
+  # ftyp's own faults are answered as for any brand.
+  doAssert refused(typed("mjp2"), j2BadBox) == Wrapper()
+  for (len, brand) in [(11, 0'u32), (12, Jpx2)]:
+    let cutType = (Signature & box("ftyp", Jpx))[0 ..< Signature.len + len]
+    doAssert refused(cutType, j2CutData) == Wrapper(brand: brand), "the brand if whole"
+
+block imageHeader:
+  const Fields = ImageHeader[8 .. ^1]
+  let got = sound(
+    file(
+      box(
+        "ihdr",
+        be(high(uint32), 4) & be(high(uint32) - 1, 4) & "\xFF\xFE\xFF\x02\x01\x01",
+      )
+    )
+  ).header
+  doAssert got ==
+    ImageHeader(
+      height: 4294967295,
+      width: 4294967294,
+      components: 65534,
+      bpc: 255,
+      compression: 2,
+      colourUnknown: true,
+    ), "values are told, not judged"
+  for (header, message) in [
+    ("", "missing in an empty box"),
+    (Grey, "missing"),
+    (Grey & ImageHeader, "after the colour"),
+    (box("abcd", "") & ImageHeader, "after an unknown box"),
+    (box("abcd", Fields) & ImageHeader, "after an unknown box of its length"),
+    (box("ihdr", Fields[0 .. ^2]) & Grey, "too short"),
+    (box("ihdr", Fields & "\x00") & Grey, "too long"),
+  ]:
+    doAssert refused(file(header), j2BadBox) == Wrapper(form: ffJp2, brand: Jp2),
+      message
+  let before = Signature & FileType
+  let long = box("jp2h", box("ihdr", Fields & "\x00"))
+  doAssert refused(before & long[0 .. 20], j2BadBox) == Wrapper(form: ffJp2, brand: Jp2),
+    "a wrong length is seen before the data ends"
+  let again = box("ihdr", be(0, 14))
+  doAssert sound(file(ImageHeader & again)).header.height == 9, "only the first counts"
+
+block colours:
+  proc colour(boxes: string): Colour =
+    sound(file(ImageHeader & boxes)).colour
+
+  let unknown = box("colr", "\x03\x00\x00restricted")
+  for number in [16'u32, 17, 18]:
+    let want = Colour(kind: ckEnumerated, number: number)
+    doAssert colour(enumerated(number)) == want
+    doAssert colour(enumerated(number) & profile("ICC")) == want, "the first one"
+    doAssert colour(unknown & enumerated(number) & enumerated(17)) == want
+  doAssert colour("").kind == ckNone
+  doAssert colour(unknown).kind == ckNone
+  doAssert colour(box("colr", "\x00")).kind == ckNone, "only the method is read"
+  for number in [0'u32, 12, 15, 19, high(uint32)]:
+    let want = Colour(kind: ckEnumerated, number: number)
+    doAssert colour(enumerated(number)) == want
+    doAssert colour(enumerated(number) & enumerated(14) & unknown) == want
+    doAssert colour(enumerated(number) & Grey).number == 17, "one we understand"
+  doAssert colour(box("colr", "\x01\xFF\x01" & be(16, 4) & "more")).number == 16
+
+  for boxes in [
+    profile("ICC") & Grey,
+    enumerated(12) & profile("ICC"),
+    profile("ICC") & profile("x"),
+  ]:
+    let data = file(ImageHeader & boxes)
+    let got = sound(data).colour
+    doAssert got.kind == ckProfile and data.text(got.profile) == "ICC",
+      "the profile runs to its box's end and no further"
+
+  for bad in [box("colr", ""), box("colr", "\x01\x00\x00\x00\x00\x00"), profile("")]:
+    let got = refused(file(ImageHeader & bad), j2BadBox)
+    doAssert got.header.height == 9 and got.colour == Colour(), "what was read stays"
+    doAssert colour(Grey & bad).number == 17,
+      "colour boxes after the chosen one are ignored"
+
+block recordedBoxes:
+  const Kinds = ["bpcc", "pclr", "cmap", "cdef", "res "]
+  var children = ImageHeader & box("abcd", "unknown")
+  for kind in Kinds:
+    children.add box(kind, "first " & kind) & box(kind, "second")
+  let data = file(children & Grey)
+  let got = sound(data)
+  for i, span in [
+    got.bitDepths, got.palette, got.componentMap, got.channelDefinitions, got.resolution
+  ]:
+    doAssert data.text(span) == "first " & Kinds[i]
+  doAssert got.colour.number == 17
+
+  let empty = sound(file(ImageHeader & box("bpcc", "") & box("bpcc", "\x07")))
+  doAssert empty.bitDepths.offset > 0 and empty.bitDepths.len == 0,
+    "an empty box is told from a missing one"
+  doAssert empty.palette == Span()
+
+block topLevel:
+  const Before = Signature & FileType
+  let other = box("uuid", Example) & extendedBox("xml ", "<a/>") & box("ihdr", "")
+  let data = Before & other & Header & other & Stream & box("jp2c", "second")
+  doAssert sound(data).codestream.offset == (Before & other & Header & other).len + 8,
+    "the first jp2c"
+  doAssert sound(Before & Header & box("jp2h", "") & Stream).header.height == 9,
+    "the first jp2h"
+  for stray in 1 .. 7:
+    let tail = "\x00".repeat(stray)
+    discard sound(Before & Header & Stream & tail)
+    discard sound(Before & Header & Stream & box("free", "") & tail)
+  doAssert refused(Before & Stream & Header, j2BadBox) ==
+    Wrapper(form: ffJp2, brand: Jp2)
+  let missing = refused(Before & Header & other, j2CutData)
+  doAssert missing.header.height == 9 and missing.colour.number == 17, "no jp2c"
+  doAssert refused(Before, j2CutData) == Wrapper(form: ffJp2, brand: Jp2)
+  let badLength = refused(Before & Header & be(7, 4) & "jp2c", j2BadBox)
+  doAssert badLength.colour.number == 17
+  let badChild = refused(file(ImageHeader & Grey & be(9, 4) & "cdef"), j2BadBox)
+  doAssert badChild.colour.number == 17, "a child past the end of a whole jp2h"
+
+block workLimit:
+  # Six boxes, and the file type box's three words.
+  const Needed = 6 + 3
+  let data = file(ImageHeader & Grey)
+  var wrapper: Wrapper
+  doAssert data.unwrapped(wrapper, Needed) == j2Ok
+  for work in 0 ..< Needed:
+    doAssert data.unwrapped(wrapper, work) == j2LimitReached
+    doAssert wrapper.codestream == Span()
+  doAssert wrapper.colour.number == 17, "only the jp2c box was not paid for"
+  let brands = typed("jp2 " & be(0, 4) & "jp2 ".repeat(1000))
+  doAssert brands.unwrapped(wrapper, 1000) == j2LimitReached, "a long list is work"
+  doAssert brands.unwrapped(wrapper, 1002 + 6) == j2Ok
+
+block reused:
+  var wrapper: Wrapper
+  doAssert file(ImageHeader & profile("ICC")).unwrapped(wrapper) == j2Ok
+  doAssert "GIF89a".unwrapped(wrapper) == j2NotJpeg2000 and wrapper == Wrapper()
+
+block referencePictures:
+  var pictures = 0
+  for path in walkFiles(Fixtures / "*.jp2"):
+    let data = readFile(path)
+    var wrapper: Wrapper
+    doAssert data.unwrapped(wrapper) == j2Ok, path
+    doAssert wrapper.form == ffJp2 and not wrapper.cut, path
+    doAssert data.text(wrapper.codestream).startsWith("\xFF\x4F\xFF\x51"), path
+    doAssert wrapper.header.width > 0 and wrapper.colour.kind != ckNone, path
+    inc pictures
+  doAssert pictures > 0
