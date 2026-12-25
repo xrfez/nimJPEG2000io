@@ -2,7 +2,7 @@
 # -d:release is passed per task, never globally: a global define would make `nim test`
 # and `nim nimDebug` release builds. Never use --incremental:on (segfaults on Nim 2.4.x).
 
-import std/[os, strutils]
+import std/[hashes, os, strutils]
 
 switch("outdir", "bin")
 
@@ -43,17 +43,49 @@ proc namesAfter(task: string): string =
     elif cmpIgnoreStyle(paramStr(i), task) == 0: # as nim finds a task: `testrelease` too
       seen = true
 
+proc builtTester(): string =
+  ## The program of tests/tester.nim, built when it is not there. Two `nim test` at once must not
+  ## replace it under each other, nor under a run that uses it, so it is never written twice: its
+  ## name holds a hash of what it is made of, and it is built in a folder of this build's own.
+  ## A changed tester gets a new name; the old programs stay in bin/ until somebody clears it.
+  var source = NimVersion & hostOS & hostCPU
+  for file in ["config.nims", "tests" / "tester.nim", "tests" / "tester.nims"]:
+    if fileExists(file):
+      source.add readFile(file)
+  result = "bin" / ("tester-task-" & toHex(hash(source))).addFileExt(ExeExt)
+  if fileExists(result):
+    return
+  mkDir "bin"
+  # `mkdir` fails for a folder that is there: the first that it makes is this build's alone.
+  const mkdir = when defined(windows): "cmd /c mkdir " else: "mkdir "
+  var own = ""
+  for i in 0 .. 999:
+    own = "bin" / ("tester-build-" & $i)
+    if gorgeEx(mkdir & quoteShell(own)).exitCode == 0:
+      break
+    own = ""
+  if own.len == 0:
+    quit "cannot make a folder bin/tester-build-<n>: clear bin/"
+  let built = own / "tester".addFileExt(ExeExt)
+  try:
+    selfExec "c --hints:off --warnings:off --nimcache:" & quoteShell(own / "cache") & " -o:" &
+      quoteShell(built) & " tests/tester.nim"
+    # `ln` fails when another build was first. Without links (Windows, some mounts) the program is
+    # moved, when no other is there.
+    let linked = not defined(windows) and
+      gorgeEx("ln " & quoteShell(built) & " " & quoteShell(result)).exitCode == 0
+    if not linked and not fileExists(result):
+      mvFile(built, result)
+  except OSError:
+    if not fileExists(result):
+      raise
+  finally:
+    rmDir own
+
 proc runTests(args: string) =
   ## Builds and runs tests/tester.nim with `args`. Exits as the tester does: 1 when a file
   ## failed, 2 when the arguments are wrong.
-  # A program and a compiler cache of the tasks' own, in this checkout: neither a build of the
-  # tester by hand nor another checkout touches them.
-  let exe = "bin" / "tester-task".addFileExt(ExeExt)
-  let cache = "bin" / "tester-task-cache"
-  # nimBetterRun: an unchanged tester is not linked again, which would pull the program out
-  # from under another `nim test` that is running it.
-  selfExec "c -d:nimBetterRun --hints:off --warnings:off --nimcache:" & cache & " -o:" & exe &
-    " tests/tester.nim"
+  let exe = builtTester()
   try:
     exec exe & args
   except OSError:
