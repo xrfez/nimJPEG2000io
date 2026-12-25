@@ -147,11 +147,20 @@ proc checkComponents(
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Asks for each tile-component once, so that the plan refuses what a later query would.
+  ## Asks for each tile-component once, so that the plan refuses what a later query would, and
+  ## compares what only all of them together show.
   result = j2Ok
+  var transform = ctNone # That of the first component.
   for component in 0 ..< canvas.components.len:
     var tc: TileComponent
     result = plan.tileComponent(canvas, styles, tile, component, budget, tc, feature)
+    if result == j2Ok:
+      # T.800 G.2 and G.3: the reversible transform goes with the 5/3 wavelet and the
+      # irreversible one with the 9/7, so the three it takes resolve to the same transform.
+      if component == 0:
+        transform = tc.style.transform
+      elif component < 3 and tc.style.transform != transform:
+        result = j2BadHeader
     if result != j2Ok:
       return
 
@@ -227,6 +236,8 @@ proc plan*(
   ##   fewer levels than the reduction, `j2UnsupportedFeature` for a Part 2 wavelet,
   ##   `j2LimitReached` for more work than the budget has left. Components are checked in turn,
   ##   and the first failure ends the plan.
+  ## - `j2BadHeader` for a component transform over two wavelets: the first three components,
+  ##   which it takes, need the same one. It is told in the turn of the component that differs.
   ##
   ## With a reduction, a region narrower or lower than 2^reduce can hold no sample: the status is
   ## j2Ok and the output empty. A component with a wider spacing can have no sample in a region
