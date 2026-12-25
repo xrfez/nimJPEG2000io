@@ -13,6 +13,7 @@
 ## several precincts in tpacketprecincts.nim.
 ## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
 ## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
+## With the block coder asked last, TERMALL in a high-throughput block was named j2fTermAll.
 ## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
 ## file, and with the style of the first component resolved for each in layout.nim.
 ##
@@ -650,6 +651,7 @@ proc testSeveralLengths() =
     ({flagBypass, flagTerminateAll}, blockMq, j2fBypass),
     ({}, blockHt, j2fHighThroughput),
     ({}, blockHtMixed, j2fHighThroughput),
+    ({flagTerminateAll}, blockHt, j2fHighThroughput),
   ]:
     # `split` is asked after the markers. A name that came from it alone would be j2fSop here.
     for sop in [false, true]:
