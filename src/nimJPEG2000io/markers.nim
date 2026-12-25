@@ -30,8 +30,8 @@ const
   MarkerSod* = 0xFF93'u16 ## SOD, start of data.
   MarkerEoc* = 0xFFD9'u16 ## EOC, end of codestream.
 
-  # The marker segments of Part 2 and what each one is for. T.801 was not at hand: the codes,
-  # names and annexes are from memory.
+  # The marker segments of Part 2 and what each one is for. Codes, names and annexes follow T.801
+  # but have not been checked against its text.
   Part2Markers = [
     (code: 0xFF5A'u16, name: "QPD", feature: j2fPart2AnnexA),
     (code: 0xFF5B'u16, name: "QPC", feature: j2fPart2AnnexA),
@@ -98,6 +98,15 @@ func hasSegment(marker: uint16): bool =
   marker notin 0xFF30'u16 .. 0xFF3F'u16 and
     marker notin [MarkerSoc, MarkerEph, MarkerSod, MarkerEoc]
 
+func part2Feature*(marker: uint16, feature: var J2kFeature): bool {.raises: [].} =
+  ## Whether `marker` starts a marker segment of Part 2, whose annex it then gives in `feature`.
+  ## Else `feature` stays.
+  result = false
+  for known in Part2Markers:
+    if known.code == marker:
+      feature = known.feature
+      result = true
+
 proc takeContent(
     cursor: var Cursor, data: openArray[byte], content: var Span
 ): J2kStatus =
@@ -148,9 +157,9 @@ proc advance(
     header.marker = segment.marker
 
 proc refuse(header: var MainHeader, feature: J2kFeature, marker: uint16) =
-  # The first refusal names the stream, but a marker with an annex of its own says more than
-  # the general name of Part 2.
-  let sharper = header.feature == j2fPart2AnnexA and feature in Part2MarkerFeatures
+  # The first refusal names the stream, but a marker of Part 2 says more than the bit in Rsiz.
+  var named: J2kFeature
+  let sharper = header.marker == MarkerSiz and part2Feature(marker, named)
   # Building a feature takes its name out of the set, which ends its refusal here.
   if feature in MarkersUnsupportedFeatures and (not header.refused or sharper):
     header.refused = true
@@ -312,9 +321,9 @@ proc collect(
     result = j2BadHeader
   else:
     # Those of Part 2 are only reserved in T.800, but they change what the samples mean.
-    for known in Part2Markers:
-      if known.code == segment.marker:
-        header.refuse(known.feature, segment.marker)
+    var feature: J2kFeature
+    if part2Feature(segment.marker, feature):
+      header.refuse(feature, segment.marker)
     # COM, CRG, TLM, PLM, PRF and other reserved ones are passed over (T.800 A.1).
 
 func checkComplete(styles: CodingHeader, header: MainHeader): J2kStatus =
@@ -367,7 +376,9 @@ proc readMainHeader*(
   ##   holds even if a later segment is cut, damaged or past a limit;
   ## - `j2CutData` when the span ends before the first SOT marker, also for an empty span;
   ## - `j2BadHeader` for an illegal value or length, a marker out of place, and a missing or
-  ##   second SIZ, COD or QCD;
+  ##   second SIZ, COD or QCD. A file that uses Part 2 without announcing it in Rsiz can get
+  ##   this status too: a COD or QCD only Part 2 allows is called bad when it stands before the
+  ##   first marker of Part 2;
   ## - `j2InvalidRequest` for a span with a negative offset or length;
   ## - `j2LimitReached` when the budget lacks the memory for the components or the work.
   canvas = Canvas()
