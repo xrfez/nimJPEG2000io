@@ -1,11 +1,12 @@
-## Decodes two code-blocks one after the other with the same scratch: ten bytes of options for
-## each, then the bytes both share. The second must come out as it does with fresh scratch.
+## Decodes two code-blocks one after the other with the same scratch: eleven bytes of options
+## for each, then the bytes both share. The second must come out as it does with fresh scratch.
 ## When the style makes several segments, the shared bytes begin with a length for each piece
 ## that `split` cuts the passes into, a few passes at a time as packets bring them.
 ## The reused scratch and coefficients live on from input to input and are released every few
 ## hundred: a failure that depends on an earlier block may not show with its input alone.
 ## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11, one of 5x11 with
-## every pass terminated, and one of 5x11 with raw passes.
+## every pass terminated, one of 5x11 with raw passes, and two of 5x11 with every option of the
+## style, one of them with a wrong segmentation symbol.
 ## Build from the root of the repository, run the seeds once, then fuzz from an empty corpus:
 ## the seeds are large blocks, and mutating them leaves time for far fewer inputs.
 ##   nim c -d:release --cc:clang --noMain:on --panics:on --debugger:native \
@@ -22,7 +23,7 @@ import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
 proc NimMain() {.importc, cdecl, raises: [].}
 
 const
-  Options = 10
+  Options = 11
   Rounds = 500 ## Inputs between two releases of the reused storage.
 
 type
@@ -116,13 +117,9 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
     # Up to 127 passes: also more than any block has planes for.
     request.spec.passes = int16(options[6] and 0x7F)
     for flag in BlockFlag:
-      # Styles that are refused are rare, so that most inputs reach the passes.
-      if options[7] >= 0xF0 and (options[8] and (1'u8 shl ord(flag))) != 0:
+      if (options[10] and (1'u8 shl ord(flag))) != 0:
         request.style.coding.blockFlags.incl flag
-    if (options[4] and 0x40) != 0:
-      request.style.coding.blockFlags.incl flagTerminateAll
-    if (options[6] and 0x80) != 0:
-      request.style.coding.blockFlags.incl flagBypass
+    # The other block coders are refused, so they are rare: most inputs reach the passes.
     if options[7] == 0xEF:
       request.style.coding.blockCoder = BlockCoder(options[8] mod 3)
     if severalSegments(request.style.coding.blockFlags):
@@ -143,7 +140,9 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
 
 proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kStatus =
   var feature: J2kFeature
-  let spec = request.spec
+  let
+    spec = request.spec
+    symbols = flagSegmentation in request.style.coding.blockFlags
   result = decodeBlock(
     spec, request.style, bytes, request.joined, storage.scratch, storage.coeff,
     storage.budget, feature,
@@ -151,13 +150,14 @@ proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kSta
   if result == j2UnsupportedFeature:
     doAssert feature in PassesUnsupportedFeatures
   elif severalSegments(request.style.coding.blockFlags) and not request.damaged:
-    doAssert result in {j2Ok, j2LimitReached}
+    doAssert result in {j2Ok, j2DamagedData, j2LimitReached}
   elif request.foreign:
     # A span outside the bytes or too little work is refused before the segments are looked at.
     doAssert result in {j2InvalidRequest, j2CutData, j2LimitReached}
     if result == j2CutData:
       doAssert request.joined.span.len > bytes.len - request.joined.span.offset
-  if result == j2Ok:
+  doAssert result != j2DamagedData or symbols, "only a symbol tells of damage"
+  if result in {j2Ok, j2DamagedData}:
     template coeff(): untyped =
       storage.coeff
 
@@ -208,7 +208,7 @@ proc fuzz(data: openArray[byte]) =
         freshStatus = run(second, bytes, fresh)
       if freshStatus != j2LimitReached:
         doAssert freshStatus == status
-        if status == j2Ok:
+        if status in {j2Ok, j2DamagedData}:
           doAssert sameBlock(reused.coeff, fresh.coeff)
     release(fresh)
     inc inputs
