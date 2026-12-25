@@ -61,14 +61,14 @@ proc initBandQuant*(
     result = j2InvalidRequest
   else:
     let step = style.quant.steps[index]
-    let planes = int(style.quant.guardBits) + step.exponent - 1 # T.800 E-2.
+    let planes = style.quant.bitPlanes(index)
     if step.exponent notin -MaxExponent .. MaxExponent or planes > MaxPlanes:
       result = j2InvalidRequest
     else:
       let reversible = style.quant.kind == quantNone
       quant = BandQuant(
         reversible: reversible,
-        planes: max(planes, 0),
+        planes: planes,
         step:
           if reversible:
             1.0
@@ -136,7 +136,8 @@ template sample(
   ## under the lowest decoded plane. It drops the extra bit for the reversible wavelet, so that
   ## a fully decoded coefficient is exact (E-7), and otherwise multiplies by half the step.
   ## What differs is that it computes in float32, and applies the gain of the band in the
-  ## wavelet. Both leave errors far below one grey level, and tests/refpics.nim allows two.
+  ## wavelet. Both leave errors far below one grey level. The limits of the comparison in
+  ## tests/refpics.nim are provisional and judge this library's decoder, not any other.
   when T is int64:
     signed(magnitude, negative, unit shr 1)
   else:
