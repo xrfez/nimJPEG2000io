@@ -2,7 +2,9 @@
 ## Seen to fail without markers.nim, and with each check of markers.nim taken out alone, but for
 ## one: that a refused name is in the exported set shows only once a name is taken out of it.
 ## Also seen to fail with the refusal of the markers of Part 2 taken out, and with it made to
-## depend on Rsiz, and with a limit reached after a refusal allowed to take its place.
+## depend on Rsiz, and with a limit reached after a refusal allowed to take its place. Then with a
+## marker of Part 2 that replaces the refusal by Rsiz only when its annex is not A, that replaces
+## any refusal, and with every marker replacing the refusal by Rsiz.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, markers, source, types]
@@ -384,23 +386,8 @@ block partTwo:
   let r = refused(part2 & Cod & Qcd & Sot, j2fPart2AnnexA, 0xFF51, "Rsiz alone")
   doAssert r.header.extensions == {extPart2} and r.header.rsiz == 0x8000
   doAssert r.styles.main.hasCod and r.header.sot == SotAt
-  for (code, feature) in {
-    0xFF70: j2fPart2AnnexB,
-    0xFF71: j2fPart2AnnexE,
-    0xFF72: j2fPart2AnnexF,
-    0xFF73: j2fPart2AnnexF,
-    0xFF74: j2fPart2AnnexJ,
-    0xFF75: j2fPart2AnnexJ,
-    0xFF76: j2fPart2AnnexK,
-    0xFF77: j2fPart2AnnexJ,
-    0xFF78: j2fPart2AnnexJ,
-    0xFF79: j2fPart2AnnexH,
-  }:
-    let extra = segment(code, @[0'u8, 0])
-    discard refused(part2 & Cod & extra & Qcd & Sot, feature, code, "Part 2 marker")
-    let two = extra & segment(0xFF70, @[0'u8]) & segment(0xFF53, @[0'u8])
-    discard refused(part2 & two & Cod & Qcd & Sot, feature, code, "first Part 2 marker")
-  # Rsiz may leave Part 2 unsaid: the marker alone changes what the samples mean.
+  # Rsiz may leave Part 2 unsaid: the marker alone changes what the samples mean. Where Rsiz says
+  # it, the marker tells more than SIZ and takes its place, those of Annex A too.
   for (code, feature) in {
     0xFF5A: j2fPart2AnnexA,
     0xFF5B: j2fPart2AnnexA,
@@ -415,8 +402,23 @@ block partTwo:
     0xFF78: j2fPart2AnnexJ,
     0xFF79: j2fPart2AnnexH,
   }:
+    let coc = segment(0xFF53, @[0'u8])
     let extra = segment(code, @[0'u8, 0])
-    discard refused(Soc & Siz & extra & Cod & Qcd & Sot, feature, code, "unannounced")
+    for value in [0, 0x8000]:
+      let start = Soc & rsiz(value)
+      let message = "Part 2 marker, Rsiz " & $value
+      discard refused(start & Cod & extra & Qcd & Sot, feature, code, message)
+      let more = extra & segment(0xFF70, @[0'u8]) & coc
+      discard
+        refused(start & more & Cod & Qcd & Sot, feature, code, message & ", first")
+    discard refused(
+      Soc & Siz & coc & extra & Cod & Qcd & Sot, j2fCoc, 0xFF53, "COC before Part 2"
+    )
+    var named = j2fUnspecified
+    doAssert part2Feature(uint16(code), named) and named == feature, "lookup"
+  var untouched = j2fCoc
+  doAssert not part2Feature(MarkerCom, untouched) and untouched == j2fCoc,
+    "COM looked up"
   # A wavelet of its own is legal there, and nothing after the refusal is called damaged.
   var kernel = Cod
   kernel[13] = 2
