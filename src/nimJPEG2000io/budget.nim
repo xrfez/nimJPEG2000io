@@ -17,7 +17,8 @@ type
     ## `J2kOptions.stop`: true ends the decode. Nil never does.
 
   Questions* = object
-    ## Asks a `StopAsked` in step with the work that is done, from `initQuestions` on.
+    ## Asks a `StopAsked` in step with the work that is done and the packets that are read, from
+    ## `initQuestions` on.
     stop: StopAsked
     ahead: int64 ## What `finished` has not heard of yet of the work that was postponed.
     asked: int64
@@ -70,23 +71,27 @@ func initQuestions*(stop: StopAsked, budget: Budget): Questions {.raises: [].} =
   )
 
 proc askWhenDue*(
-    questions: var Questions, budget: Budget, ahead = 0'i64
+    questions: var Questions, budget: Budget, ahead = 0'i64, anyway = false
 ): J2kStatus {.inline, raises: [].} =
   ## Asks when another `WorkPerQuestion` units are done: all that is charged but the last
-  ## `ahead`. One call asks one question, so call it at least that often. After `j2Stopped` do
-  ## not call it again.
-  if budget.used[costWork] - ahead - questions.asked < WorkPerQuestion:
-    result = j2Ok
-  else:
+  ## `ahead`. `anyway` asks too when none is due; a question that is due is asked once.
+  ## One call asks one question, so call it at least that often. After `j2Stopped` do not call
+  ## it again.
+  if budget.used[costWork] - ahead - questions.asked >= WorkPerQuestion:
     questions.asked += WorkPerQuestion
     result = ask(questions.stop)
+  elif anyway:
+    result = ask(questions.stop)
+  else:
+    result = j2Ok
 
 proc askNow*(questions: Questions): J2kStatus {.raises: [].} =
   ## Asks a question between two of those that are due, for long steps that charge no work.
   ask(questions.stop)
 
 proc postpone*(questions: var Questions, work: int64) {.inline, raises: [].} =
-  ## Tells that the last `work` units charged are still to be done. `finished` tells when they are.
+  ## Tells that the last `work` units charged are still to be done. `finished` tells when they
+  ## are, in pieces. What it has not told by the next `askWhenDue` without `ahead` counts as done.
   questions.ahead = work
 
 proc finished*(

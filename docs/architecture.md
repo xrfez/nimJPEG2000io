@@ -74,7 +74,7 @@ be decoded. Each module exports the set of the features it refuses.
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs the tile:
 1. `packets.nim` with `order.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
-   bytes lie. `stop` is asked on the way, once for each 2^20 units of work.
+   bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
    `quant.nim` writes the samples to the block's place in the plane of its component.

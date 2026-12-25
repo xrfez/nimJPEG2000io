@@ -14,9 +14,10 @@
 ## wanted.
 ## And of when `stop` is asked, each alone: the question while the trees are made, while the
 ## states of the blocks or of the precincts are, after a block, after a packet and in its body;
-## none for few precincts; the end of the clearing after a stop; the work that is postponed; the
-## memory of a tree or of the precincts given back after a stop, and those dropped; and the
-## callback forgotten after the call.
+## after each 65,536 packets, with none for few precincts; a question due by work asked once
+## when the packets make one due too; the end of the clearing after a stop; the work that is
+## postponed; the memory of a tree or of the precincts given back after a stop, and those
+## dropped; and the callback forgotten after the call.
 
 import std/[assertions, strutils]
 import
@@ -690,13 +691,14 @@ proc testStopBetweenLayers() =
   )
   for tc in stream.components.mitems:
     tc.style.packets.layers = Layers
+  # The 589,815 packets ask once for each 65,536 of them, and the work once.
   var s = stoppable()
   s.read(stream)
-  doAssert s.status == j2Ok and s.asked.count == 1 and s.questionsDue == 1,
+  doAssert s.status == j2Ok and s.asked.count == 9 and s.questionsDue == 1,
     $s.asked.count
   s.read(stream, 1)
   doAssert s.status == j2Stopped and s.asked.count == 1
-  doAssert s.past in 1 shl 18 .. 9 * Layers - 1
+  doAssert s.past in 1 shl 16 .. 9 * Layers - 1
   var cut = stream
   cut.span.len = s.past
   var ended = stoppable()
@@ -722,6 +724,37 @@ proc testStopWhilePrecinctsAreMade() =
       var s = stoppable()
       s.read(stream)
       doAssert s.status == j2CutData and s.asked.count == 0
+
+proc testStopAfterManyPackets() =
+  # 16384 components of 8 by 8 samples in 9 layers: 147,456 packets of one zero byte, each
+  # empty. They charge too little work for a question by work, so one comes after each 65,536.
+  const Layers = 9
+  var stream = tile(newSeq[byte](16384 * Layers), components = 16384)
+  for tc in stream.components.mitems:
+    tc.style.packets.layers = Layers
+  var whole = stoppable()
+  whole.read(stream)
+  doAssert whole.status == j2Ok and whole.past == 16384 * Layers
+  doAssert whole.asked.count == 2, $whole.asked.count
+  var s = stoppable()
+  s.read(stream, 2)
+  doAssert s.status == j2Stopped and s.asked.count == 2, $s.asked.count
+  doAssert s.past == 2 * 65_536, $s.past
+  s.checkGivenBack()
+
+proc testDueQuestionIsAskedOnce() =
+  # A question that the work makes due is asked once, also when the packets make one due too.
+  var
+    asked = Asked()
+    budget = budgetOf()
+    questions = initQuestions(stopper(asked), budget)
+  doAssert budget.charge(costWork, WorkPerQuestion) == j2Ok
+  doAssert questions.askWhenDue(budget, anyway = true) == j2Ok
+  doAssert asked.count == 1, $asked.count
+  doAssert questions.askWhenDue(budget, anyway = true) == j2Ok
+  doAssert asked.count == 2, "No work is due, so the packets alone ask"
+  doAssert questions.askWhenDue(budget) == j2Ok
+  doAssert asked.count == 2, "Nothing is due and nothing asks"
 
 type Witness = object
   gone: ptr bool
@@ -773,4 +806,6 @@ testStopWhileStatesAreMade()
 testStopInABody()
 testStopBetweenLayers()
 testStopWhilePrecinctsAreMade()
+testStopAfterManyPackets()
+testDueQuestionIsAskedOnce()
 testCallbackIsNotKept()

@@ -26,6 +26,10 @@ const
   BlocksPerQuestion = 1 shl 16
     # Blocks that the body of one packet brings from one question to the next. The headers
     # of the tile have then cost more than `WorkPerQuestion`, so a smaller one asks nothing here.
+  PacketsPerQuestion = 1 shl 16
+    # Packets that `walkPackets` reads from one question to the next, however little work they
+    # charge: a packet of one byte costs about two units, so half a million of them, in a tile
+    # of many components and layers, could pass without any question due by work.
 
 type
   TileBlocks* = object
@@ -555,11 +559,13 @@ proc walkPackets(
     past: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Reads one packet after the other. A question that is due is asked between two of them.
+  ## Reads one packet after the other. A question that is due, by work or by the packets read,
+  ## is asked between two of them.
   var
     walk: Walk
     key: PacketKey
     done = false
+    packets = 0'i64
   result = startWalk(components, budget, walk, feature)
   while result == j2Ok and not done:
     result = walk.next(budget, key, done)
@@ -578,7 +584,10 @@ proc walkPackets(
         feature,
       )
       if result == j2Ok:
-        result = scratch.hand.questions.askWhenDue(budget)
+        inc packets
+        result = scratch.hand.questions.askWhenDue(
+          budget, anyway = packets mod PacketsPerQuestion == 0
+        )
 
 func charged(blocks: TileBlocks): int64 =
   ## All that `release` gives back.

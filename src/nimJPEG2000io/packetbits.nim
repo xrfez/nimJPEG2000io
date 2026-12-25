@@ -174,7 +174,7 @@ proc initTree*(
 ): J2kStatus {.raises: [].} =
   ## Allocates a tree with positive dimensions after reserving memory for its `treeNodes`.
   ## The tree must be empty. A refused or stopped request preserves the tree and budget.
-  ## Charges no work. Tells `questions`, on the way through a large tree, that a unit for each
+  ## Charges no work. Tells `questions`, in pieces and for large trees only, that a unit for each
   ## node is finished.
   if width <= 0 or height <= 0 or tree.nodes.len != 0:
     result = j2InvalidRequest
