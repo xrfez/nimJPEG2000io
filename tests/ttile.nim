@@ -36,8 +36,9 @@ import
   ]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 from nimJPEG2000io/output {.all.} import emitAccepted
-from nimJPEG2000io/tile {.all.} import addRows
+from nimJPEG2000io/tile {.all.} import addRows, checkStyle
 import refpics
+from packetstreams import limitsOf
 
 const Ample = 1'i64 shl 40
 
@@ -81,8 +82,15 @@ proc planned(picture: var Picture, options: J2kOptions) =
   var
     budget = budgetOf()
     feature: J2kFeature
-  let status =
-    plan(picture.canvas, picture.styles, options, budget, picture.plan, feature)
+  let status = plan(
+    picture.canvas,
+    picture.styles,
+    options,
+    limitsOf(options),
+    budget,
+    picture.plan,
+    feature,
+  )
   doAssert status == j2Ok or feature == j2fMultipleTiles, $status
   picture.channels = Channels()
   for c in 0 ..< picture.canvas.components.len:
@@ -478,6 +486,18 @@ template expectRefusal(name: J2kFeature, change: untyped) =
     change
     let got = picture.check
     doAssert got == (j2UnsupportedFeature, name), $got & " instead of " & $name
+
+proc stylesAreAsked() =
+  ## The packet order first, then the coding passes. `packetMemory` refuses another block coder
+  ## before `checkTiles` comes to them, so they are asked here. Seen to fail with either question
+  ## taken out of `checkStyle`, and with the two swapped.
+  let ht = CodingParams(blockCoder: blockHt)
+  var feature: J2kFeature
+  doAssert checkStyle(Style(coding: ht), feature) == j2UnsupportedFeature
+  doAssert feature == j2fHighThroughput
+  let both = Style(packets: PacketStyle(progression: progRlcp), coding: ht)
+  doAssert checkStyle(both, feature) == j2UnsupportedFeature
+  doAssert feature == j2fRlcp
 
 proc blockStyles() =
   ## All 64 values of the style byte. Only the bypass and TERMALL can give a block several lengths
@@ -913,6 +933,7 @@ proc main*() =
   largestTileCounts()
   workIsLimited()
   sourcesAreCharged()
+  stylesAreAsked()
   blockStyles()
   refusals()
   badTransform()

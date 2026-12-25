@@ -17,6 +17,7 @@ import std/[assertions, sequtils, strutils]
 import nimJPEG2000io/[budget, grid, layout, markers, packed, parts, types]
 import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
+from packetstreams import limitsOf
 
 const Soc = @[0xFF'u8, 0x4F]
 
@@ -111,7 +112,7 @@ proc refusal(r: Opened, tile: int): J2kFeature =
     tc: TileComponent
     feature: J2kFeature
   doAssert initBudget(Ample, Ample, Ample, budget) == j2Ok
-  discard plan(r.canvas, r.styles, J2kOptions(), budget, plan, feature)
+  discard plan(r.canvas, r.styles, J2kOptions(), limitsOf(), budget, plan, feature)
   let status =
     plan.tileComponent(r.canvas, r.styles, int64(tile), 0, budget, tc, feature)
   doAssert status in {j2Ok, j2UnsupportedFeature}, $status

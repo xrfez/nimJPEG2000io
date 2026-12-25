@@ -288,18 +288,23 @@ proc start(scratch: var BlockScratch, area: Area, budget: var Budget): J2kStatus
     for i in 0 ..< (area.stripes + 2) * area.stride:
       scratch.flags[i] = 0
 
+func refusal*(coding: CodingParams, feature: var J2kFeature): J2kStatus {.raises: [].} =
+  ## Tells what `decodeBlock` refuses by name, before it looks at anything else: it returns
+  ## `j2UnsupportedFeature` with the name in `feature` for another block coder than that of
+  ## T.800, and `j2Ok` for any flags of that one, leaving `feature` as it is.
+  # flagPredictable binds how an encoder ends a segment (T.800 D.4.2). The passes decode the
+  # same with it.
+  if coding.blockCoder != blockMq:
+    feature = j2fHighThroughput
+    result = j2UnsupportedFeature
+  else:
+    result = j2Ok
+
 proc release*(scratch: var BlockScratch, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the storage and returns its charge to the budget that `decodeBlock` was given.
   result = budget.releaseMemory(int64(scratch.flags.len) * sizeof(uint32))
   if result == j2Ok:
     scratch = BlockScratch()
-
-func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
-  # flagPredictable binds how an encoder ends a segment (T.800 D.4.2). The passes decode the
-  # same with it.
-  result = coding.blockCoder != blockMq
-  if result:
-    feature = j2fHighThroughput
 
 func segmentsOf(flags: set[BlockFlag], passes: int): int =
   ## How many segments `cuts` makes of a block's first passes.
@@ -583,11 +588,10 @@ proc decodeBlock*(
   ## none before the block's last pass.
   ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
   ## After these failures `coeff` still holds what it held before.
-  if unbuilt(style.coding, feature):
-    result = j2UnsupportedFeature
-  elif not spec.isBlock:
+  result = refusal(style.coding, feature)
+  if result == j2Ok and not spec.isBlock:
     result = j2InvalidRequest
-  else:
+  if result == j2Ok:
     let
       flags = style.coding.blockFlags
       passes = min(int(spec.passes), maxPasses(spec.codedPlanes))

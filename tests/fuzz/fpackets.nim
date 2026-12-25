@@ -158,7 +158,9 @@ proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
       height: 1 + int64(options[11] shr 4),
     )
   discard initBudget(0, 1_000_000, 0, budget)
-  var status = plan(canvas, styles, request, budget, plan, feature)
+  var limits: J2kLimits
+  doAssert limitsInForce(request, limits) == j2Ok
+  var status = plan(canvas, styles, request, limits, budget, plan, feature)
   for c in 0 ..< canvas.components.len:
     if status == j2Ok:
       var tc: TileComponent

@@ -32,6 +32,9 @@ type
     bounds*: Rect
     spans*: seq[Span]
 
+proc limitsOf*(options = J2kOptions()): J2kLimits =
+  doAssert limitsInForce(options, result) == j2Ok
+
 proc budgetOf*(memory = Ample, work = Ample): Budget =
   doAssert initBudget(memory, work, 0, result) == j2Ok
 
@@ -64,7 +67,7 @@ proc planned*(
     budget = budgetOf()
     plan: Plan
     feature: J2kFeature
-  var status = plan(canvas, styles, options, budget, plan, feature)
+  var status = plan(canvas, styles, options, limitsOf(options), budget, plan, feature)
   # Several tiles are refused, but the plan is made, and answers for each of them.
   if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
     status = j2Ok

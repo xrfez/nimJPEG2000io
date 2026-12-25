@@ -30,6 +30,7 @@ import std/[assertions, random]
 import
   nimJPEG2000io/
     [budget, channels, coding, grid, layout, markers, parts, pixels, tables, types]
+from packetstreams import limitsOf
 from partstreams import segment, u16, u32
 
 const
@@ -91,12 +92,13 @@ proc status(canvas: Canvas, styles: CodingSet, options = J2kOptions()): J2kStatu
   var budget = budgetOf(Unlimited)
   var made: Plan
   var feature: J2kFeature
-  plan(canvas, styles, options, budget, made, feature)
+  plan(canvas, styles, options, budget, made, feature) # Also negative limits.
 
 proc planned(canvas: Canvas, styles: CodingSet, options = J2kOptions()): Plan =
   var budget = budgetOf(Unlimited)
   var feature: J2kFeature
-  doAssert plan(canvas, styles, options, budget, result, feature) == j2Ok
+  doAssert plan(canvas, styles, options, limitsOf(options), budget, result, feature) ==
+    j2Ok
 
 proc component(
     made: Plan, canvas: Canvas, styles: CodingSet, index = 0'i64, tile = 0'i64
@@ -130,8 +132,9 @@ proc testNoMemoryCharged() =
   var budget = budgetOf(0)
   var made: Plan
   var feature: J2kFeature
-  doAssert plan(canvas, styled(coding(5, wave97)), J2kOptions(), budget, made, feature) ==
-    j2Ok, "A plan charges no memory"
+  doAssert plan(
+    canvas, styled(coding(5, wave97)), J2kOptions(), limitsOf(), budget, made, feature
+  ) == j2Ok, "A plan charges no memory"
 
 proc testFewestLevels() =
   let canvas = oneTile(rect(0, 0, 1, 9), components = 3)
@@ -541,7 +544,8 @@ proc testSpacingsLetThrough() =
     var feature, named: J2kFeature
     var budget = budgetOf(Unlimited)
     var made: Plan
-    let planStatus = plan(canvas, styles, J2kOptions(), budget, made, feature)
+    let planStatus =
+      plan(canvas, styles, J2kOptions(), limitsOf(), budget, made, feature)
     var sources: seq[ChannelSource] = @[] # Every component is a channel.
     for i in 0 ..< canvas.components.len:
       sources.add ChannelSource(component: i, column: NoColumn)
@@ -592,8 +596,15 @@ proc testTiledExample() =
     var budget = budgetOf(Unlimited)
     var made: Plan
     var feature: J2kFeature
-    doAssert plan(canvas, styles, request(image, region), budget, made, feature) ==
-      j2UnsupportedFeature and feature == j2fMultipleTiles
+    doAssert plan(
+      canvas,
+      styles,
+      request(image, region),
+      limitsOf(request(image, region)),
+      budget,
+      made,
+      feature,
+    ) == j2UnsupportedFeature and feature == j2fMultipleTiles
     for i, (xs, ys) in edges:
       let spacing = int64(i + 1)
       var covered = 0'i64
@@ -750,7 +761,7 @@ proc checkRefused(canvas: Canvas, styles: CodingSet, expected: J2kFeature) =
   var budget = budgetOf(Unlimited)
   var made: Plan
   var feature: J2kFeature
-  doAssert plan(canvas, styles, J2kOptions(), budget, made, feature) ==
+  doAssert plan(canvas, styles, J2kOptions(), limitsOf(), budget, made, feature) ==
     j2UnsupportedFeature
   doAssert feature == expected and feature in LayoutUnsupportedFeatures
   doAssert made.output == canvas.image, "A refused picture can still be described"
@@ -859,7 +870,7 @@ proc planStatus(main: seq[byte], tileHeader: seq[byte] = @[]): J2kStatus =
   let whole = Span(len: data.len)
   doAssert readMainHeader(data, whole, budget, canvas, styles, header) == j2Ok
   doAssert readParts(data, whole, canvas, header, budget, styles, index) == j2Ok
-  plan(canvas, styles, J2kOptions(), budget, made, feature)
+  plan(canvas, styles, J2kOptions(), limitsOf(), budget, made, feature)
 
 proc testTransformWavelets() =
   # T.800 G.2 and G.3: with a component transform the first three components have one wavelet.
@@ -949,8 +960,8 @@ proc testOrderOfOutcomes() =
   var feature: J2kFeature
   for options in [J2kOptions(maxWidth: 15), J2kOptions(maxHeight: 15)]:
     made = Plan()
-    doAssert plan(tiles, styles, options, budget, made, feature) == j2LimitReached,
-      "The limits come before the features"
+    doAssert plan(tiles, styles, options, limitsOf(options), budget, made, feature) ==
+      j2LimitReached, "The limits come before the features"
     doAssert made.output == image, "A picture past a side limit can still be described"
   made = Plan(reduce: 7)
   doAssert plan(tiles, styles, J2kOptions(maxWidth: -1), budget, made, feature) ==
@@ -962,7 +973,7 @@ proc testOrderOfOutcomes() =
   var idle: Budget
   doAssert initBudget(Unlimited, 0, 0, idle) == j2Ok
   made = Plan()
-  doAssert plan(oneTile(image), styles, J2kOptions(), idle, made, feature) ==
+  doAssert plan(oneTile(image), styles, J2kOptions(), limitsOf(), idle, made, feature) ==
     j2LimitReached
   doAssert made.output == image
   var tc: TileComponent

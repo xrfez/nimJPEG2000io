@@ -22,7 +22,7 @@
 import std/[assertions, strutils]
 import
   nimJPEG2000io/[budget, coding, grid, layout, packets, segments, source, tables, types]
-from packetstreams import Tile, budgetOf, span, inOnePart
+from packetstreams import Tile, budgetOf, limitsOf, span, inOnePart
 from packetwriter import packed, rect
 
 const Ample = 1'i64 shl 40
@@ -35,8 +35,8 @@ proc planned(
     plan: Plan
     feature: J2kFeature
   # Several tiles are refused, but the plan is made, and answers for each of them.
-  doAssert plan(canvas, styles, options, budget, plan, feature) == j2Ok or
-    feature == j2fMultipleTiles
+  doAssert plan(canvas, styles, options, limitsOf(options), budget, plan, feature) ==
+    j2Ok or feature == j2fMultipleTiles
   for c in 0 ..< canvas.components.len:
     var tc: TileComponent
     doAssert plan.tileComponent(canvas, styles, tile, c, budget, tc, feature) == j2Ok

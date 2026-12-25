@@ -279,6 +279,19 @@ block unsupportedOrders:
     refused.incl name
   doAssert refused == OrderUnsupportedFeatures
 
+block refusals:
+  # The answer of `initProgression` about an order, without a table or a budget. Seen to fail
+  # with `refusal` returning j2Ok for every order.
+  const Names =
+    [progRlcp: j2fRlcp, progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl]
+  for order, name in Names:
+    var feature: J2kFeature
+    doAssert refusal(order, feature) == j2UnsupportedFeature, $order
+    doAssert feature == name, $order
+  var feature = j2fSampleDepth
+  doAssert refusal(progLrcp, feature) == j2Ok
+  doAssert feature == j2fSampleDepth, "only a refused order names a feature"
+
 block unstarted:
   var progression: Progression
   doAssert progression.rest().len == 0

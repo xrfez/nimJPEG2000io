@@ -1049,6 +1049,20 @@ block styles_not_built:
     doAssert feature == j2fHighThroughput
   doAssert PassesUnsupportedFeatures == {j2fHighThroughput}
 
+block refusals:
+  # The answer of `decodeBlock` about a style, without a block or a budget. Seen to fail with
+  # `refusal` returning j2Ok for every coder.
+  for coder in [blockHt, blockHtMixed]:
+    var feature: J2kFeature
+    doAssert refusal(CodingParams(blockCoder: coder), feature) == j2UnsupportedFeature,
+      $coder
+    doAssert feature == j2fHighThroughput, $coder
+  var feature = j2fSampleDepth
+  doAssert refusal(
+    CodingParams(blockFlags: {low(BlockFlag) .. high(BlockFlag)}), feature
+  ) == j2Ok
+  doAssert feature == j2fSampleDepth, "only a refused style names a feature"
+
 block predictable_termination:
   # It binds the encoder's last bytes only (T.800 D.4.2): the block decodes as any other.
   var bench = initBench()

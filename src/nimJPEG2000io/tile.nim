@@ -89,24 +89,11 @@ func checkWavelets(
       feature = j2fCoc
       result = j2UnsupportedFeature
 
-proc checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
-  ## Asks the packet order and the coding passes for what they refuse.
-  # Each looks at the style before it charges anything, so with a budget of nothing a style
-  # that is built ends at the limit, and no storage is made.
-  var
-    nothing: Budget
-    walk: Progression
-    scratch: BlockScratch
-    coeff: Coeff
-  result = initProgression(
-    style.packets.progression, @[1'i64], 0, style.packets.layers, nothing, walk, feature
-  )
-  if result != j2UnsupportedFeature:
-    result = decodeBlock(
-      BlockSpec(), style, [], BlockBytes(), scratch, coeff, nothing, feature
-    )
-  if result != j2UnsupportedFeature:
-    result = j2Ok
+func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
+  ## Asks the packet order and then the coding passes for what they refuse.
+  result = refusal(style.packets.progression, feature)
+  if result == j2Ok:
+    result = refusal(style.coding, feature)
 
 proc tileComponents*(
     plan: Plan,
