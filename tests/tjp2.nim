@@ -1,7 +1,7 @@
 ## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail here: the
 ## comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of
 ## the wrapper, the place and length of ftyp, its charge, its version kept out of the brands, a cut
-## list, the refusal of JPX alone and its name, the place and length of ihdr, the lengths of a
+## list, a file that names JPX alone and the form it gets, the place and length of ihdr, the lengths of a
 ## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
 ## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
 ## A jp2h that runs to the end of the file and lacks ihdr, and an ihdr and a colr that do so.
@@ -175,11 +175,9 @@ block fileTypes:
   const Jpx = "jpx " & be(0, 4)
   doAssert sound(typed(Jpx & "jpx jp2 jpxb")).form == j2wJp2, "only in the list"
   doAssert sound(typed("jp2 " & be(7, 4))).form == j2wJp2, "no list, another version"
-  doAssert refused(typed(Jpx & "jpx "), j2UnsupportedFeature).form == j2wJpx
-  doAssert refused(typed("abcd" & be(0, 4) & "jpx "), j2UnsupportedFeature).form ==
-    j2wJpx
-  doAssert refused(typed("jpx jp2 jpx "), j2UnsupportedFeature).form == j2wJpx,
-    "the version is not a brand"
+  doAssert sound(typed(Jpx & "jpx ")).form == j2wJpx, "tjpx has the rest"
+  doAssert sound(typed("abcd" & be(0, 4) & "jpx ")).form == j2wJpx
+  doAssert sound(typed("jpx jp2 jpx ")).form == j2wJpx, "the version is not a brand"
   for bad in ["", "jp2 ", "jp2 " & be(0, 4) & "jp2 j", "jp2 " & be(0, 4) & "jp"]:
     doAssert refused(typed(bad), j2BadBox) == Wrapper()
   for second in [Header, box("free", FileType[8 .. ^1])]:
@@ -191,16 +189,6 @@ block fileTypes:
 
 block otherBrands:
   # The picture is told, and the brand is the reason whatever else is wrong.
-  const Jpx = "jpx " & be(0, 4) & "jpx jpxb"
-  let jpx = refused(typed(Jpx), j2UnsupportedFeature)
-  doAssert jpx.form == j2wJpx and jpx.brand == Jpx2
-  doAssert jpx.header.width == 1 and jpx.header.height == 9
-  doAssert jpx.colour == Colour(kind: ckEnumerated, number: 17)
-  let recorded = box("jp2h", ImageHeader & box("cdef", "ab"))
-  let got =
-    refused(Signature & box("ftyp", Jpx) & recorded & Stream, j2UnsupportedFeature)
-  doAssert got.channelDefinitions.len == 2
-
   for (name, brand) in [("mjp2", Mjp2), ("jph ", Jph)]:
     let fileType = box("ftyp", name & be(0, 4) & name)
     let whole = refused(Signature & fileType & Header & Stream, j2UnsupportedFeature)
@@ -218,21 +206,25 @@ block otherBrands:
       Header[0 .. ^2],
     ]:
       doAssert refused(before & rest, j2UnsupportedFeature).brand == brand
+    let recorded = box("jp2h", ImageHeader & box("cdef", "ab"))
+    doAssert refused(before & recorded & Stream, j2UnsupportedFeature).channelDefinitions.len ==
+      2
 
   # Cut at every byte after ftyp: also in jp2h, and in jp2c.
-  let data = typed(Jpx)
-  for len in Signature.len + 8 + Jpx.len .. data.len:
-    doAssert refused(data[0 ..< len], j2UnsupportedFeature).brand == Jpx2, $len
+  const Other = "mjp2" & be(0, 4) & "mjp2mjp3"
+  let data = typed(Other)
+  for len in Signature.len + 8 + Other.len .. data.len:
+    doAssert refused(data[0 ..< len], j2UnsupportedFeature).brand == Mjp2, $len
 
   # A limit of the caller stays one: the signature, ftyp and its four words, then jp2h.
   var wrapper: Wrapper
   doAssert data.unwrapped(wrapper, 2 + 4) == j2LimitReached
-  doAssert wrapper.brand == Jpx2 and wrapper.codestream == Span()
+  doAssert wrapper.brand == Mjp2 and wrapper.codestream == Span()
 
   # ftyp's own faults are answered as for any brand.
   doAssert refused(typed("mjp2"), j2BadBox) == Wrapper()
-  for (len, brand) in [(11, 0'u32), (12, Jpx2)]:
-    let cutType = (Signature & box("ftyp", Jpx))[0 ..< Signature.len + len]
+  for (len, brand) in [(11, 0'u32), (12, Mjp2)]:
+    let cutType = (Signature & box("ftyp", Other))[0 ..< Signature.len + len]
     doAssert refused(cutType, j2CutData) == Wrapper(brand: brand), "the brand if whole"
 
 block imageHeader:

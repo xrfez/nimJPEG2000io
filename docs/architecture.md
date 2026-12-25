@@ -13,7 +13,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes.
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
-- `jp2.nim` finds the codestream in a bare stream or a JP2 file and records what the header boxes say.
+- `jp2.nim` finds the codestream in a bare stream, a JP2 file or a JPX file with a plain first picture, and records what the header boxes say.
+- `jpx.nim` judges whether the header boxes that only JPX has give the first picture another look than the JP2 header box does.
 - `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity.
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `lift53.nim` reconstructs one line in place with the reversible 5/3 wavelet.
