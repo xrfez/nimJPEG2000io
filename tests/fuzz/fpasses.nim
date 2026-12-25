@@ -1,8 +1,10 @@
 ## Decodes two code-blocks one after the other with the same scratch: ten bytes of options for
 ## each, then the bytes both share. The second must come out as it does with fresh scratch.
+## When the options terminate every pass, the shared bytes begin with a length for each pass.
 ## The reused scratch and coefficients live on from input to input and are released every few
 ## hundred: a failure that depends on an earlier block may not show with its input alone.
-## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11.
+## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11, and one of 5x11
+## with every pass terminated.
 ## Build from the root of the repository, run the seeds once, then fuzz from an empty corpus:
 ## the seeds are large blocks, and mutating them leaves time for far fewer inputs.
 ##   nim c -d:release --cc:clang --noMain:on --panics:on --debugger:native \
@@ -27,6 +29,7 @@ type
     spec: BlockSpec
     style: Style
     joined: BlockBytes
+    damaged: bool ## A segment was moved after `join`, so the request may be refused.
 
   Storage = object ## What decoding a block uses again, and the budget it is charged to.
     scratch: BlockScratch
@@ -43,6 +46,36 @@ proc initialize(
   NimMain()
   doAssert initBudget(high(int64), high(int64), 0, reused.budget) == j2Ok
   result = 0
+
+proc joinEachPass(options, bytes: openArray[byte], request: var Request) =
+  ## Cuts the bytes after the lengths into a segment a pass. Those past the end are empty.
+  var
+    budget: Budget
+    list: BlockSpans
+    fed = request.spec
+    at = int64(request.spec.passes)
+  doAssert initBudget(high(int64), 0, 0, budget) == j2Ok
+  fed.passes = 0
+  for pass in 0 ..< min(
+    int(request.spec.passes), maxPasses(fed.planes - fed.zeroPlanes)
+  ):
+    let
+      wanted =
+        if pass < bytes.len:
+          int64(bytes[pass])
+        else:
+          0
+      len = clamp(bytes.len - at, 0, wanted)
+    doAssert list.add(fed, 1, Span(offset: at, len: len), budget) == j2Ok
+    at += len
+  doAssert list.join(fed, request.style, bytes, request.joined, budget) == j2Ok
+  request.damaged = (options[4] and 0x20) != 0
+  if request.damaged:
+    # Often outside the block's bytes, or for a pass the block does not have.
+    request.joined.segments[int(options[8]) mod MaxPasses] =
+      Span(offset: int64(options[9]) - 16, len: int64(options[7]) - 16)
+    if options[9] == 0xFF:
+      request.joined.segmentCount = int(options[7]) - 16
 
 proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
   ## False when the options do not make a block.
@@ -72,14 +105,19 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
       # Styles that are refused are rare, so that most inputs reach the passes.
       if options[7] >= 0xF0 and (options[8] and (1'u8 shl ord(flag))) != 0:
         request.style.coding.blockFlags.incl flag
+    if (options[4] and 0x40) != 0:
+      request.style.coding.blockFlags.incl flagTerminateAll
     if options[7] == 0xEF:
       request.style.coding.blockCoder = BlockCoder(options[8] mod 3)
-    request.joined.copied = (options[4] and 0x80) != 0
-    if request.joined.copied:
-      request.joined.storage = @bytes
-    # Mostly inside the bytes, at times past them.
-    request.joined.span =
-      Span(offset: int64(options[8] and 0x0F), len: bytes.len - int64(options[9]))
+    if flagTerminateAll in request.style.coding.blockFlags:
+      joinEachPass(options, bytes, request)
+    else:
+      request.joined.copied = (options[4] and 0x80) != 0
+      if request.joined.copied:
+        request.joined.storage = @bytes
+      # Mostly inside the bytes, at times past them.
+      request.joined.span =
+        Span(offset: int64(options[8] and 0x0F), len: bytes.len - int64(options[9]))
 
 proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kStatus =
   var feature: J2kFeature
@@ -90,6 +128,8 @@ proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kSta
   )
   if result == j2UnsupportedFeature:
     doAssert feature in PassesUnsupportedFeatures
+  elif flagTerminateAll in request.style.coding.blockFlags and not request.damaged:
+    doAssert result in {j2Ok, j2LimitReached}
   if result == j2Ok:
     template coeff(): untyped =
       storage.coeff
