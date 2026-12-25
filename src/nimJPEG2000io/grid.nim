@@ -1,6 +1,7 @@
 ## Maps the JPEG 2000 reference grid to tiles and components, and partitions resolutions and bands.
 ## Geometry queries leave their output arguments unchanged on failure.
 
+from std/math import gcd
 import ./[budget, tables, types]
 
 const
@@ -243,6 +244,38 @@ func resolutionRect*(
   else:
     bounds = reduced(tc, levels - r)
     result = j2Ok
+
+func pixelSpacing*(c: Canvas): int64 {.raises: [].} =
+  ## Returns the reference-grid points from one output pixel to the next at full size, along both
+  ## axes: the greatest common divisor of all spacings of all components, also of one that no
+  ## channel uses (T.800 I.5.3.1.1). At most 255. Zero without components, and when `validate`
+  ## refuses one of them.
+  result = 0
+  for component in c.components:
+    if not validComponent(component):
+      return 0
+    result = gcd(result, gcd(component.dx, component.dy))
+
+func outputRect*(
+    c: Canvas, region: Rect, reduce: int, bounds: var Rect
+): J2kStatus {.raises: [].} =
+  ## Returns the output pixels that stand on the reference-grid points of `region`: at full size
+  ## one on each multiple of `pixelSpacing`, and each step of `reduce` leaves every second one.
+  ## Empty for a region between them.
+  ##
+  ## Reversed, negative or too large region bounds and a reduction outside 0 to 32 return
+  ## `j2InvalidRequest`, a canvas without a `pixelSpacing` `j2BadHeader`. On failure `bounds` is
+  ## unchanged.
+  let spacing = c.pixelSpacing
+  var points: Rect
+  # T.800 B-14, seen from the lowest resolution.
+  result = resolutionRect(region, reduce, 0, points)
+  if result == j2Ok:
+    if spacing == 0:
+      result = j2BadHeader
+    else:
+      # T.800 I-1 and I-2. Rounding up twice gives what one division by the product gives.
+      bounds = divideRect(points, spacing, spacing)
 
 func half(value: int64, highPass: bool): int64 =
   # T.800 B-15 and Table B.1. On the B-14 grid, ceil((v - 1) / 2) is v div 2.

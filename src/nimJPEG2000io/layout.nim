@@ -20,9 +20,10 @@ type
       ## The wanted part of the image, clipped to it, on the full-size reference grid.
     reduce*: int ## Resolution levels to skip.
     output*: Rect
-      ## The region on the reference grid at the reduction. Empty when the region lies between its
-      ## points. It is not the number of samples of a component with a wider spacing, which is
-      ## its `TileComponent.window`; `pixels.refusal` refuses to write such a picture.
+      ## The region in output pixels: each bound divided by `pixelSpacing` of the canvas and by
+      ## 2^reduce, rounded up. Empty when the region lies between two pixels. A component spaced
+      ## wider than the pixels has fewer samples there, those of its `TileComponent.window`;
+      ## `pixels.refusal` refuses to write such a picture.
     tiles*: TileRange ## The tiles the region touches.
 
   TileComponent* = object ## What a request needs of one tile-component.
@@ -213,8 +214,8 @@ func locate(canvas: Canvas, options: J2kOptions, plan: var Plan): J2kStatus =
   plan.reduce = options.reduce
   result = clipRegion(canvas.image, options.region, plan.region)
   if result == j2Ok:
-    # T.800 B-14, seen from the lowest resolution. It refuses reductions outside 0..32.
-    result = resolutionRect(plan.region, options.reduce, 0, plan.output)
+    # This refuses reductions outside 0..32.
+    result = outputRect(canvas, plan.region, options.reduce, plan.output)
   if result == j2Ok:
     result = tilesTouched(canvas, plan.region, plan.tiles)
 
@@ -266,9 +267,9 @@ proc plan*(
   ## - `j2BadHeader` for a component transform over two wavelets: the first three components,
   ##   which it takes, need the same one. It is told in the turn of the component that differs.
   ##
-  ## With a reduction, a region narrower or lower than 2^reduce can hold no sample: the status is
-  ## j2Ok and the output empty. A component with a wider spacing can have no sample in a region
-  ## where another has some: the status is j2Ok and its window empty.
+  ## A region narrower or lower than `pixelSpacing` of the canvas times 2^reduce can hold no pixel:
+  ## the status is j2Ok and the output empty. A component with a wider spacing can have no sample
+  ## in a region where another has some: the status is j2Ok and its window empty.
   ##
   ## `plan` is filled as well on `j2LimitReached` and `j2UnsupportedFeature`, so that the output of
   ## a refused picture can be told. Other failures leave it unchanged.

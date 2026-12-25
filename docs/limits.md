@@ -32,7 +32,7 @@ The status says what happened.
 
 | Status | What happened | Is there a picture? | What to do |
 |---|---|---|---|
-| `j2Ok` | It worked. | Yes. A region so small that it holds no sample has `written` 0. | Use it. |
+| `j2Ok` | It worked. | Yes. A region so small that it holds no pixel has `written` 0. | Use it. |
 | `j2NotJpeg2000` | The bytes are no JPEG 2000 file. | No. | Check which file or stream you read. |
 | `j2BadBox` | The wrapper of a JP2 or JPX file holds a value that cannot be. | No. | Get the file again. |
 | `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: when only a later part of the file is damaged. | Look at `written`. Get the file again. |

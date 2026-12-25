@@ -1,7 +1,8 @@
 ## Checks default options, decoding limits, feature names, and status and result messages.
 ## `limitsInOneCall` was seen to fail with the refusal of a negative limit taken out of
 ## `limitsInForce`, and with one limit left out of it or given another's default.
-## `defaultPages` was seen to fail with `DefaultMaxBytes` at 512 MiB, at its grey page.
+## `defaultPages` was seen to fail with `DefaultMaxBytes` at 512 MiB, at its grey page,
+## and with the output of a page spaced 2 by 2 counted in points of the reference grid.
 
 import std/[assertions, enumutils]
 import nimJPEG2000io
@@ -38,6 +39,9 @@ proc statusMessages() =
     doAssert describe(status) == messages[status],
       "Each status has its own plain sentence: " & $status
 
+proc infoDefaults() =
+  doAssert J2kInfo().pixelSpacing == 0, "Zero says that no header was read"
+
 proc optionsDefaults() =
   let opts = J2kOptions()
   doAssert opts.region == J2kRect(), "The default region asks for the whole picture"
@@ -46,14 +50,14 @@ proc optionsDefaults() =
   doAssert limitInForce(-1, DefaultMaxBytes) < 0,
     "A negative limit is an invalid request"
 
-func page(components: int): seq[byte] =
+func page(components: int, component = Grey8): seq[byte] =
   ## The headers of a picture of 4960 by 7016, an A4 page at 600 dpi, in one tile: the settings
   ## of T.800 J.10, a tile-part without packets, and EOC.
   var data =
     "\xFF\x4F\xFF\x51" & be(38 + 3 * components, 2) & be(0, 2) & be(4960, 4) &
     be(7016, 4) & be(0, 8) & be(4960, 4) & be(7016, 4) & be(0, 8) & be(components, 2)
   for i in 0 ..< components:
-    data.add Grey8
+    data.add component
   data.add Quant & Coding & "\xFF\x90\x00\x0A\x00\x00" & be(14, 4) &
     "\x00\x01\xFF\x93\xFF\xD9"
   data.toBytes
@@ -67,6 +71,11 @@ proc defaultPages() =
   let anySamples = J2kOptions(maxSamples: high(int64))
   doAssert peekJ2k(page(3), anySamples).status == j2LimitReached,
     "the memory of a page in colour"
+  # The limit counts pixels: with every component spaced 2 by 2 there are a quarter as many.
+  let spaced = peekJ2k(page(3, "\x07\x02\x02"))
+  doAssert spaced.feature == j2fSubsampling,
+    "a spaced page in colour: " & spaced.describe
+  doAssert outputSize(spaced.info) == 2480 * 3508 * 3
 
 proc limitsHoweverMade() =
   var bare: J2kOptions
@@ -167,6 +176,7 @@ proc resultMessages() =
 
 proc main*() =
   statusMessages()
+  infoDefaults()
   optionsDefaults()
   limitsHoweverMade()
   limitsInOneCall()

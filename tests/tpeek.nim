@@ -12,6 +12,9 @@
 ## JPX one; and in `outputSize` the sample limit, the bound on the levels, either sum of the image's
 ## edges and the status of the plan. Also with the tiles across and down swapped, with the channels'
 ## list charged twice by the entry module, and with no memory for the layout in `outputSize`.
+## `spacedPictures` was seen to fail with `pixelSpacing` not filled, with `outputSize` planning on
+## the reference grid, and with the plan's output left there; `inventedInfo` with a stand-in that
+## takes a spacing of 0 for 1.
 ## The regions of interest: seen to fail with the refusal of a shift taken out of
 ## `layout.tileComponent`, and with a shift of 0 refused there too.
 ## The High-throughput styles: seen to fail with their bit read only behind a CAP.
@@ -362,7 +365,12 @@ proc referencePictures() =
     else:
       doAssert peek.status == j2UnsupportedFeature, r.file & ": " & peek.describe
       unseen.del name
-    doAssert info.output.width == r.width and info.output.height == r.height, r.file
+    # The manifest gives the size on the reference grid.
+    let spacing = if name == "rgb53all2x2": 2 else: 1
+    let width = (r.width + spacing - 1) div spacing
+    let height = (r.height + spacing - 1) div spacing
+    doAssert info.pixelSpacing == spacing, r.file
+    doAssert info.output.width == width and info.output.height == height, r.file
     if r.reduction == 0:
       doAssert info.image.width == r.width and info.image.height == r.height, r.file
     info.checkComponents(r, hasPalette = feature == j2fPalette)
@@ -373,7 +381,7 @@ proc referencePictures() =
       colours.add space.kind
     doAssert colours == r.colourOf, r.file
     let size = outputSize(info, options)
-    doAssert size == r.width * r.height * info.pixelStride, r.file
+    doAssert size == width * height * info.pixelStride, r.file
     if not name.has(["sub", "all2x2", "mixed", "depths"]):
       # Those have other bytes in the manifest: planes of their own size, or 16 bits for all.
       doAssert size == r.byteLen, r.file
@@ -443,6 +451,67 @@ proc regions() =
   let none = J2kOptions(region: J2kRect(x: 1, y: 1, width: 1, height: 1), reduce: 2)
   doAssert peekJ2k(data, none).ok and outputSize(info, none) == 0
 
+proc spacedPictures() =
+  ## All components of the first picture are spaced 2 by 2, so it is shown at half the size of
+  ## its reference grid. It is refused, and its size is told all the same.
+  let data = reference("rgb53all2x2.j2k", 0).fileBytes
+  let whole = peekJ2k(data)
+  let info = whole.info
+  doAssert whole.status == j2UnsupportedFeature and whole.feature == j2fSubsampling
+  doAssert info.image == J2kRect(width: 31, height: 23) and info.pixelSpacing == 2
+  doAssert info.output == J2kRect(width: 16, height: 12)
+  doAssert outputSize(info) == 16 * 12 * 3
+  for reduce in 0 .. int(info.mainLevels):
+    for region in [
+      J2kRect(),
+      J2kRect(x: 3, y: 5, width: 9, height: 7),
+      J2kRect(x: 30, y: 22, width: 1, height: 1),
+      J2kRect(x: 1, y: 1, width: 1, height: 1),
+    ]:
+      let options = J2kOptions(region: region, reduce: reduce)
+      let peek = peekJ2k(data, options)
+      doAssert peek.feature == j2fSubsampling, peek.describe
+      let output = peek.info.output
+      doAssert outputSize(info, options) == 3 * output.width * output.height,
+        $options.region
+      doAssert outputSize(peek.info) == 16 * 12 * 3,
+        "the options of the peek do not matter"
+  let part = J2kOptions(region: J2kRect(x: 3, y: 5, width: 9, height: 7))
+  doAssert peekJ2k(data, part).info.output == J2kRect(x: 2, y: 3, width: 4, height: 3)
+  let none = J2kOptions(region: J2kRect(x: 1, y: 1, width: 1, height: 1))
+  let nothing = peekJ2k(data, none).info.output
+  doAssert nothing.width == 0 and nothing.height == 0
+
+  # A decode refuses it as well, and leaves the buffer alone.
+  var pixels = newSeq[byte](outputSize(info))
+  let refused = decodeJ2k(data, pixels)
+  doAssert refused.feature == j2fSubsampling and refused.written == 0
+  doAssert refused.info == info and pixels == newSeq[byte](pixels.len)
+
+  # Samples are counted in pixels, the sides on the reference grid.
+  let least = J2kOptions(maxSamples: 16 * 12 * 3, maxWidth: 31, maxHeight: 23)
+  doAssert peekJ2k(data, least).feature == j2fSubsampling
+  doAssert outputSize(info, least) == 16 * 12 * 3
+  for options in [
+    J2kOptions(maxSamples: 16 * 12 * 3 - 1),
+    J2kOptions(maxWidth: 30),
+    J2kOptions(maxHeight: 22),
+  ]:
+    doAssert peekJ2k(data, options).status == j2LimitReached
+    doAssert outputSize(info, options) == 0
+
+  # The first component alone does not tell the spacing, nor do two of one.
+  for (components, spacing) in {
+    @["\x07\x02\x02", "\x07\x04\x04", "\x07\x04\x04"]: 2'i64,
+    @["\x07\x04\x04", "\x07\x04\x04", "\x07\x02\x02"]: 2,
+    @["\x07\x04\x04", "\x07\x04\x04", "\x07\x01\x01"]: 1,
+    @["\x07\x02\x01", "\x07\x02\x01", "\x07\x02\x01"]: 1,
+  }:
+    let r = siz(16, 9, components).stream.expect(j2UnsupportedFeature, j2fSubsampling)
+    doAssert r.info.pixelSpacing == spacing
+    doAssert r.info.output.width == 16 div spacing
+    doAssert r.info.output.height == (9 + spacing - 1) div spacing
+
 proc badRequests() =
   let data = file()
   let info = data.peek.info
@@ -475,7 +544,7 @@ proc badRequests() =
     doAssert data.expect(j2InvalidRequest, options = options).info == J2kInfo()
     doAssert outputSize(info, options) == 0
 
-proc told(info: J2kInfo): array[10, int64] =
+proc told(info: J2kInfo): array[11, int64] =
   ## How much of each thing is known.
   var profile = 0'i64
   for space in info.colourSpaces:
@@ -491,6 +560,7 @@ proc told(info: J2kInfo): array[10, int64] =
     info.outputChannels.len,
     info.output.width * info.output.height,
     int64(ord(info.wrapper != j2wUnknown)),
+    info.pixelSpacing,
   ]
 
 proc prefixes() =
@@ -675,6 +745,7 @@ proc brands() =
     let info = file(brand = brand).expect(j2UnsupportedFeature, feature).info
     doAssert info.wrapper == wrapper
     doAssert info.image == J2kRect(width: 1, height: 9), "the wrapper tells the size"
+    doAssert info.pixelSpacing == 0 and info.output == J2kRect(), "but not the pixels"
     doAssert info.colourSpaces.len == 1 and info.components.len == 0
     doAssert outputSize(info) == 0, "without the channels no size can be said"
     # Cut behind the brand, it is cut, not refused.
@@ -861,6 +932,10 @@ proc inventedInfo() =
     var made = info
     made.mainLevels = levels
     doAssert outputSize(made) == 0
+  for spacing in [0'i64, -1, 256, high(int64), low(int64)]:
+    var made = info
+    made.pixelSpacing = spacing
+    doAssert outputSize(made) == 0
   for depth in [0'i64, -3, 39, high(int64)]:
     var made = info
     made.outputChannels[0].depth = depth
@@ -873,6 +948,7 @@ proc main*() =
   offsets()
   moreThanTheLevels()
   regions()
+  spacedPictures()
   badRequests()
   prefixes()
   hugeClaims()

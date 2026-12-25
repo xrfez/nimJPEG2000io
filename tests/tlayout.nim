@@ -11,6 +11,8 @@
 ## swapped or rounded down, with the region left unclipped to the tile, with several tiles
 ## let through, and with a bad spacing let through by `tileComponent`. The test of spacings across
 ## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
+## `testAllSpaced` and `testPixels` were seen to fail with the output left on the reference grid,
+## and `testPixels` also with its reduction left out.
 ## The test of regions of interest was seen to fail without the refusal of a shift, without that of
 ## a style of Part 2, and with a region without a shift refused. That of the other refusals was
 ## seen to fail without the one of a change of the packet order.
@@ -354,7 +356,9 @@ proc testNoSample() =
       "A component without a sample in the region needs nothing"
 
 proc testAllSpaced() =
-  # On samples of its own, a picture spaced 2 by 2 throughout is a dense one of half the size.
+  # A picture spaced 2 by 2 throughout is a dense one of half the size, in samples and pixels.
+  let square = spaced(rect(0, 0, 16, 16), [(2'i64, 2'i64), (2'i64, 2'i64)])
+  doAssert planned(square, styled(coding(1, wave53))).output == rect(0, 0, 8, 8)
   let canvas = spaced(Offset, [(2'i64, 2'i64), (2'i64, 2'i64)])
   let half = scaled(Offset, 2, 2)
   let dense = oneTile(half)
@@ -362,18 +366,41 @@ proc testAllSpaced() =
   for reduce in 0 .. 2:
     for region in [Offset, rect(6, 4, 7, 5), rect(7, 5, 12, 9)]:
       let made = planned(canvas, styles, request(Offset, region, reduce))
-      doAssert made.output == scaled(region, 1'i64 shl reduce, 1'i64 shl reduce),
-        "The output stays on the reference grid"
-      let expected = planned(dense, styles, request(half, scaled(region, 2, 2), reduce))
-        .component(dense, styles)
+      let small = planned(dense, styles, request(half, scaled(region, 2, 2), reduce))
+      doAssert made.output == small.output
+      let expected = small.component(dense, styles)
       for i in 0 .. 1:
         let tc = made.component(canvas, styles, i)
         doAssert tc.bounds == expected.bounds and tc.window == expected.window
         doAssert tc.windows == expected.windows
 
+proc testPixels() =
+  # Counts the points of the grid that are pixels, in every region. Offset starts and ends
+  # between the multiples of each spacing, and many regions lie between two pixels.
+  let styles = styled(coding(5, wave53))
+  for (spacings, spacing) in {
+    @[(1'i64, 1'i64), (2'i64, 2'i64)]: 1'i64,
+    @[(2'i64, 2'i64), (4'i64, 4'i64)]: 2,
+    @[(2'i64, 1'i64), (2'i64, 1'i64)]: 1,
+    @[(3'i64, 6'i64), (9'i64, 3'i64)]: 3,
+    @[(4'i64, 4'i64)]: 4,
+  }:
+    let canvas = spaced(Offset, spacings)
+    var between = 0
+    for reduce in 0 .. 5:
+      let step = spacing shl reduce
+      for region in regions(Offset):
+        let output = planned(canvas, styles, request(Offset, region, reduce)).output
+        let pixels = samplesUnder(region, step, step)
+        doAssert output.holds(pixels),
+          $spacings & " at reduction " & $reduce & " of " & $region & ": " & $output
+        if pixels.count == 0:
+          inc between
+    doAssert between > 0, "No region between two pixels was tried"
+
 proc testUnwrittenSpacings() =
-  # The plan's output is on the reference grid, so no picture with a wider spacing may be let
-  # through: its samples would not fill it.
+  # A component spaced wider than the pixels has too few samples to fill the output, so no
+  # picture with a wider spacing may be let through.
   const
     dense = (1'i64, 1'i64)
     wide = [(2'i64, 2'i64), (2'i64, 1'i64), (1'i64, 2'i64), (3'i64, 5'i64)]
@@ -853,6 +880,7 @@ testSpacings()
 testSpacedBands()
 testNoSample()
 testAllSpaced()
+testPixels()
 testUnwrittenSpacings()
 testWidestSpacing()
 testTiledExample()

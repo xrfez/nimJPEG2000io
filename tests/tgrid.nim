@@ -7,6 +7,9 @@
 ## They also fail if a failed precinct lookup overwrites the caller's block grid.
 ## The test of `sampleRect` was seen to fail with each of its index, ordered, negative and
 ## component checks removed.
+## `pixelSpacings` was seen to fail with only the first component or only the spacing across
+## counted, and with the check of a component removed; `outputRects` with the picture left on the
+## reference grid, with the reduction left out, and with the check for no spacing removed.
 ## The sample oracle also fails if the precinct or block lattice starts at the tile.
 
 import std/assertions
@@ -266,6 +269,70 @@ block sampleRects:
   c.components[0].dx = 0
   doAssert sampleRect(c, 0, c.image, bounds) == j2BadHeader and bounds == sentinel,
     "spacing that cannot be divided by"
+
+func spaced(image: Rect, spacings: openArray[(int64, int64)]): Canvas =
+  ## One tile whose components have these spacings, across and down.
+  result = canvas(image, image.x0, image.y0, image.x1 - image.x0, image.y1 - image.y0)
+  result.components = @[]
+  for (dx, dy) in spacings:
+    result.components.add component(dx, dy)
+
+block pixelSpacings:
+  let image = rect(0, 0, 16, 16)
+  for (spacings, expected) in {
+    @[(1'i64, 1'i64), (2'i64, 2'i64), (2'i64, 2'i64)]: 1'i64,
+    @[(2'i64, 2'i64), (2'i64, 2'i64)]: 2,
+    @[(2'i64, 2'i64), (4'i64, 4'i64), (4'i64, 4'i64)]: 2,
+    @[(4'i64, 4'i64), (4'i64, 4'i64)]: 4,
+    @[(2'i64, 1'i64), (2'i64, 1'i64)]: 1, # The shape is kept, not every sample's width.
+    @[(4'i64, 4'i64), (4'i64, 6'i64)]: 2,
+    @[(6'i64, 6'i64), (10'i64, 10'i64), (15'i64, 15'i64)]: 1, # No two of them give 1.
+    @[(255'i64, 255'i64)]: 255,
+  }:
+    doAssert spaced(image, spacings).pixelSpacing == expected, $spacings
+  doAssert spaced(image, []).pixelSpacing == 0, "no components"
+  for bad in [0'i64, -2, 256, low(int64), high(int64)]:
+    doAssert spaced(image, [(2'i64, 2'i64), (bad, 2'i64)]).pixelSpacing == 0
+    doAssert spaced(image, [(2'i64, bad), (2'i64, 2'i64)]).pixelSpacing == 0
+
+block outputRects:
+  # T.800 I.5.3.1.1: one reference grid shown with four sets of spacings.
+  let image = rect(0, 0, 1019, 1021)
+  for (spacings, size) in {
+    @[(1'i64, 1'i64), (2'i64, 2'i64)]: rect(0, 0, 1019, 1021),
+    @[(2'i64, 2'i64), (2'i64, 2'i64)]: rect(0, 0, 510, 511),
+    @[(4'i64, 4'i64), (4'i64, 4'i64)]: rect(0, 0, 255, 256),
+    @[(2'i64, 1'i64), (2'i64, 1'i64)]: rect(0, 0, 1019, 1021),
+  }:
+    var bounds: Rect
+    doAssert outputRect(spaced(image, spacings), image, 0, bounds) == j2Ok
+    doAssert bounds == size, $spacings & " gave " & $bounds
+  const edge = (1'i64 shl 32) - 1
+  let four = spaced(rect(0, 0, 1017, 1020), [(4'i64, 4'i64)])
+  let wide = spaced(rect(0, 0, edge, edge), [(255'i64, 255'i64)])
+  var bounds: Rect
+  doAssert outputRect(four, four.image, 0, bounds) == j2Ok
+  doAssert bounds == rect(0, 0, 255, 255)
+  # The position is absolute: points 3 to 9 hold the multiples 4 and 8.
+  doAssert outputRect(four, rect(3, 5, 10, 8), 0, bounds) == j2Ok
+  doAssert bounds == rect(1, 2, 3, 2), "two columns, and no row between 4 and 8"
+  doAssert outputRect(four, four.image, 3, bounds) == j2Ok
+  doAssert bounds == rect(0, 0, 32, 32)
+  doAssert outputRect(wide, wide.image, 0, bounds) == j2Ok
+  doAssert bounds == rect(0, 0, 16_843_009, 16_843_009)
+  doAssert outputRect(wide, wide.image, 32, bounds) == j2Ok
+  doAssert bounds == rect(0, 0, 1, 1)
+
+  let sentinel = bounds
+  for reduce in [-1, 33, high(int), low(int)]:
+    doAssert outputRect(four, four.image, reduce, bounds) == j2InvalidRequest and
+      bounds == sentinel, "reduction " & $reduce
+  for region in [rect(2, 0, 1, 1), rect(-1, 0, 1, 1), rect(0, 0, 1, edge + 1)]:
+    doAssert outputRect(four, region, 0, bounds) == j2InvalidRequest and
+      bounds == sentinel, "region " & $region
+  for none in [spaced(four.image, []), spaced(four.image, [(0'i64, 4'i64)])]:
+    doAssert outputRect(none, four.image, 0, bounds) == j2BadHeader and
+      bounds == sentinel, "nothing to divide by"
 
 proc checkSampling(region: Rect, dx, dy: int64) =
   var c = canvas(region, region.x0, region.y0, 9, 9)

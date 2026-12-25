@@ -19,7 +19,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `jpx.nim` judges whether the header boxes that only JPX has leave the first picture one that a JP2 file could hold, and says which of their boxes replace those of the JP2 header box.
 - `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity, also from the opacity box of JPX.
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
-- `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
+- `grid.nim` maps SIZ geometry to tiles, components, output pixels, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer, charges the samples and the memory of the list of channels, and tells whether a layout is the one for given channels.
 - `coding.nim` holds the records of a header's settings, keeps those of single components in three lists sorted once a header, with the charge of their memory, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order and where the packet headers of a tile stand. It reads no bytes and imports only `budget.nim` and `types.nim`; every module that needs a setting imports it.
 - `codingbytes.nim` reads the segments COD, COC, QCD, QCC and RGN into those records. It imports `coding.nim`, which knows nothing of it. Only the readers of headers import it: `markers.nim` and `parts.nim` for these segments, and `changes.nim` for the opening of a segment and the width of a component's number.
@@ -80,8 +80,8 @@ buffer untouched. A fault in the packets ends step 1, and the others go on with 
 block with a wrong segmentation symbol keeps the bit-planes above it, and the tile goes on. The first fault is
 the status. The driver has no formula of its own: each belongs to a stage.
 
-`outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that number of
-levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.
+`outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size, that pixel spacing
+and that number of levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.
 
 ## Layers and import rules
 The library uses the standard library only, and no module reads a file or the clock: the caller hands in the
