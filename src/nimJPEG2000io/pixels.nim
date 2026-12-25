@@ -35,19 +35,44 @@ func sampleBytes(depth: int64): int64 =
   of 33 .. 38: 8
   else: 0
 
-func pixelBytes[T: Component | ChannelSource](
-    channels: openArray[T], stride: var int64
+func measure[T: Component | ChannelSource](
+    output: Rect, channels: openArray[T], sizes: var PixelFormat
 ): J2kStatus =
-  # The sum cannot overflow: a channel adds at most 8 bytes and takes more than that in memory.
-  if channels.len == 0:
-    return j2BadHeader
-  stride = 0
-  for channel in channels:
-    let bytes = sampleBytes(channel.depth)
-    if bytes == 0:
-      return j2BadHeader
-    stride += bytes
-  result = j2Ok
+  ## Fills all of `sizes` but its list, and changes it only for `j2Ok` and `j2LimitReached`.
+  if output.x0 < 0 or output.y0 < 0 or output.x1 < output.x0 or output.y1 < output.y0:
+    result = j2InvalidRequest
+  elif channels.len == 0:
+    result = j2BadHeader
+  else:
+    # The sum cannot overflow: a channel adds at most 8 bytes and takes more than that in memory.
+    var pixelStride = 0'i64
+    for channel in channels:
+      let bytes = sampleBytes(channel.depth)
+      if bytes == 0:
+        return j2BadHeader
+      pixelStride += bytes
+    let width = output.x1 - output.x0
+    let height = output.y1 - output.y0
+    var rowStride, totalBytes: int64
+    # Only a limit can stop these two steps. A size past int64 leaves its variable at zero.
+    result = checkedMul(width, pixelStride, rowStride)
+    if result == j2Ok:
+      result = checkedMul(rowStride, height, totalBytes)
+    sizes = PixelFormat(
+      width: width,
+      height: height,
+      pixelStride: pixelStride,
+      rowStride: rowStride,
+      totalBytes: totalBytes,
+    )
+
+func placed[T: Component | ChannelSource](channel: T, offset: int64): J2kOutputChannel =
+  J2kOutputChannel(
+    offset: offset,
+    depth: channel.depth,
+    signed: channel.signed,
+    bytes: sampleBytes(channel.depth),
+  )
 
 func interleaved[T: Component | ChannelSource](
     channels: openArray[T]
@@ -55,50 +80,71 @@ func interleaved[T: Component | ChannelSource](
   result = newSeqOfCap[J2kOutputChannel](channels.len)
   var offset = 0'i64
   for channel in channels:
-    let bytes = sampleBytes(channel.depth)
-    result.add J2kOutputChannel(
-      offset: offset, depth: channel.depth, signed: channel.signed, bytes: bytes
-    )
-    offset += bytes
+    result.add placed(channel, offset)
+    offset += result[^1].bytes
+
+func channelListBytes*(count: int64, bytes: var int64): J2kStatus {.raises: [].} =
+  ## Counts the memory of the list that `pixelFormat` makes for `count` channels. A negative
+  ## count returns `j2InvalidRequest`, a size beyond int64 `j2LimitReached`, and both leave
+  ## `bytes` unchanged.
+  checkedMul(count, sizeof(J2kOutputChannel), bytes)
 
 func pixelFormat*[T: Component | ChannelSource](
     output: Rect, channels: openArray[T], budget: var Budget, format: var PixelFormat
 ): J2kStatus {.raises: [].} =
-  ## Works out the layout of the `output` rectangle and charges its samples, over all channels,
-  ## to `budget`. `channels` are in output order: the sources of a picture's channels, or its
-  ## components where each is the channel in its place. The spacing of components plays no part.
+  ## Works out the layout of the `output` rectangle and charges to `budget` its samples, over
+  ## all channels, and the memory of `channelListBytes` for its list. That memory stays charged
+  ## for as long as `budget` is used: whoever adds up a decode does not count it again.
+  ## `channels` are in output order: the sources of a picture's channels, or its components
+  ## where each is the channel in its place. The spacing of components plays no part.
   ##
   ## An empty rectangle gives a layout of zero bytes. Reversed or negative bounds return
   ## `j2InvalidRequest`. No channels, or a depth outside 1 to 38, return `j2BadHeader`. More
-  ## samples than the budget has left, or a size beyond int64, return `j2LimitReached`.
+  ## samples or memory than the budget has left, or a size beyond int64, return
+  ## `j2LimitReached`.
   ##
   ## On `j2LimitReached`, `format` is filled all the same, with zero for a `rowStride` or
-  ## `totalBytes` beyond int64. Any other failure leaves `format` unchanged, and every failure
-  ## leaves `budget` unchanged.
-  if output.x0 < 0 or output.y0 < 0 or output.x1 < output.x0 or output.y1 < output.y0:
-    result = j2InvalidRequest
-  else:
-    let width = output.x1 - output.x0
-    let height = output.y1 - output.y0
-    var pixelStride, rowStride, totalBytes: int64
-    result = pixelBytes(channels, pixelStride)
-    if result == j2Ok:
-      # Only a limit can stop these three steps. A size past int64 leaves its variable at zero.
-      result = checkedMul(width, pixelStride, rowStride)
-      if result == j2Ok:
-        result = checkedMul(rowStride, height, totalBytes)
+  ## `totalBytes` beyond int64, and with no list in `channels` when its memory was refused. Any
+  ## other failure leaves `format` unchanged, and every failure leaves `budget` unchanged: a
+  ## list made before another limit was met is not charged.
+  var made: PixelFormat
+  result = measure(output, channels, made)
+  if result in {j2Ok, j2LimitReached}:
+    var listBytes = 0'i64
+    var listed = channelListBytes(channels.len, listBytes)
+    if listed == j2Ok:
+      listed = budget.charge(costMemory, listBytes)
+    if listed != j2Ok:
+      result = listed
+    else:
       if result == j2Ok:
         # A sample takes at least one byte, so this product is at most totalBytes.
-        result = budget.charge(costOutputSamples, width * height * int64(channels.len))
-      # Also past a limit: the layout of a picture too large to decode can still be told.
-      format = PixelFormat(
-        width: width,
-        height: height,
-        channels: interleaved(channels),
-        pixelStride: pixelStride,
-        rowStride: rowStride,
-        totalBytes: totalBytes,
-      )
+        result = budget.charge(
+          costOutputSamples, made.width * made.height * int64(channels.len)
+        )
+      made.channels = interleaved(channels)
+      if result != j2Ok:
+        discard budget.releaseMemory(listBytes) # Cannot fail: it was just charged.
+    format = made
+
+func describes*[T: Component | ChannelSource](
+    format: PixelFormat, output: Rect, channels: openArray[T]
+): bool {.raises: [].} =
+  ## Tells whether `format` is what `pixelFormat` makes of `output` and `channels` when no
+  ## limit is met. Nothing is allocated or charged.
+  var sizes: PixelFormat
+  result =
+    measure(output, channels, sizes) == j2Ok and format.width == sizes.width and
+    format.height == sizes.height and format.pixelStride == sizes.pixelStride and
+    format.rowStride == sizes.rowStride and format.totalBytes == sizes.totalBytes and
+    format.channels.len == channels.len
+  if result:
+    var offset = 0'i64
+    for i, channel in channels:
+      let expected = placed(channel, offset)
+      if format.channels[i] != expected:
+        return false
+      offset += expected.bytes
 
 func refusal*(
     components: openArray[Component],

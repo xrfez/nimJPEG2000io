@@ -189,18 +189,6 @@ func checkSources(
       if not sound:
         result = j2InvalidRequest
 
-func checkTarget(
-    sources: openArray[ChannelSource], output: Rect, format: PixelFormat
-): J2kStatus =
-  ## Accepts what `pixelFormat` makes of `output` and `sources`. The samples were charged
-  ## when the caller asked it, so here they count against no limit.
-  var unlimited: Budget
-  var expected: PixelFormat
-  discard initBudget(0, 0, high(int64), unlimited) # Only a negative limit fails.
-  result = pixelFormat(output, sources, unlimited, expected)
-  if result != j2Ok or format != expected:
-    result = j2InvalidRequest
-
 func fits[T: Sample](plane: WaveScratch[T], window: Rect): bool =
   ## Tells whether the plane holds the samples of `window`, which is not empty.
   let place = plane.rebuilt
@@ -569,18 +557,23 @@ proc emit*[T: Sample](
   ## in the coordinates of the windows, and `format` what `pixelFormat` made of it and of the
   ## sources.
   ##
-  ## Charges one work unit a sample written and the memory of `scratchBytes` for the window's width,
+  ## Charges one work unit a source of `channels`, before they are looked at and also for an
+  ## empty window, one a sample written, and the memory of `scratchBytes` for the window's width,
   ## after giving back the charge of the call before: call `release` when the next one uses
-  ## another budget. Storage of another size is dropped, also for an empty window.
+  ## another budget. Storage of another size is dropped, also for an empty window. The list in
+  ## `format` was charged by `pixelFormat`, and no second one is made.
   ##
   ## Returns what `refusal` does, `j2BufferTooSmall` for a `dst` shorter than the picture,
   ## `j2LimitReached` past the budget, and `j2InvalidRequest` for arguments that do not belong
   ## together. Nothing is written then.
   result = scratch.release(budget)
   if result == j2Ok:
-    result = refusal(components, channels.sources, transform, feature)
+    # A file can name very many sources, and every tile has them walked.
+    result = budget.charge(costWork, int64(channels.sources.len))
   if result == j2Ok:
-    result = checkTarget(channels.sources, output, format)
+    result = refusal(components, channels.sources, transform, feature)
+  if result == j2Ok and not format.describes(output, channels.sources):
+    result = j2InvalidRequest
   if result == j2Ok:
     result = checkSources(components, channels, data.len)
   if result == j2Ok and planes.len != components.len:

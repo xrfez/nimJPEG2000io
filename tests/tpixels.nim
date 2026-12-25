@@ -6,7 +6,8 @@
 ## spacing with the first channel's instead of 1 by 1 accepts a grid shared by all. Taking a
 ## channel's depth from its component instead of its source, or judging a component that no
 ## channel needs, fails testSources. Filling the format only on success loses the layout of a
-## picture past a limit.
+## picture past a limit. A list not charged, made past its limit or kept charged by a refusal
+## fails testListCharged, and `describes` without one of its comparisons fails testDescribes.
 
 import std/assertions
 import nimJPEG2000io/[budget, channels, grid, pixels, types]
@@ -27,7 +28,7 @@ func sized(width, height: int64): Rect =
   Rect(x1: width, y1: height)
 
 proc sampleBudget(samples: int64): Budget =
-  doAssert initBudget(0, 0, samples, result) == j2Ok
+  doAssert initBudget(high(int64), 0, samples, result) == j2Ok
 
 proc formatOf(output: Rect, channels: openArray[Component]): PixelFormat =
   var budget = sampleBudget(high(int64))
@@ -227,6 +228,65 @@ proc testInvalidInput() =
   doAssert budget.charge(costOutputSamples, 100) == j2Ok,
     "Invalid input leaves the budget unchanged"
 
+proc testListCharged() =
+  # The list takes memory, so it is charged, and a refused one is not made.
+  let channels = [channel(8), channel(16), channel(38)]
+  var listed = -1'i64
+  doAssert channelListBytes(3, listed) == j2Ok
+  doAssert listed == 3 * sizeof(J2kOutputChannel)
+  doAssert channelListBytes(-1, listed) == j2InvalidRequest
+  doAssert channelListBytes(high(int64), listed) == j2LimitReached
+  doAssert listed == 3 * sizeof(J2kOutputChannel)
+  var budget: Budget
+  var format: PixelFormat
+  doAssert initBudget(listed, 0, high(int64), budget) == j2Ok
+  doAssert pixelFormat(sized(4, 3), channels, budget, format) == j2Ok
+  doAssert budget.charge(costMemory, 1) == j2LimitReached, "The list is not charged"
+  doAssert initBudget(listed - 1, 0, high(int64), budget) == j2Ok
+  doAssert pixelFormat(sized(4, 3), channels, budget, format) == j2LimitReached
+  doAssert format.channels.len == 0, "A list past the limit was made"
+  doAssert format.pixelStride == 11 and format.totalBytes == 132,
+    "The sizes are told without the list"
+  doAssert budget.charge(costMemory, listed - 1) == j2Ok
+  # Past the sample limit the list is told and not kept charged.
+  doAssert initBudget(listed, 0, 35, budget) == j2Ok
+  doAssert pixelFormat(sized(4, 3), channels, budget, format) == j2LimitReached
+  doAssert format.channels.len == 3
+  doAssert budget.charge(costMemory, listed) == j2Ok, "A refusal kept memory"
+
+proc testDescribes() =
+  let channels = [channel(12, signed = true), channel(8)]
+  let output = Rect(x0: 5, y0: 7, x1: 15, y1: 11)
+  let format = formatOf(output, channels)
+  doAssert format.describes(output, channels)
+  template differs(change: untyped) =
+    block:
+      var other {.inject.} = format
+      change
+      doAssert not other.describes(output, channels), astToStr(change)
+
+  differs(inc other.width)
+  differs(inc other.height)
+  differs(inc other.pixelStride)
+  differs(inc other.rowStride)
+  differs(inc other.totalBytes)
+  differs(inc other.channels[1].offset)
+  differs(inc other.channels[1].depth)
+  differs:
+    other.channels[1].signed = true
+  differs(inc other.channels[1].bytes)
+  differs(other.channels.setLen(1))
+  differs(other.channels.add other.channels[1])
+  # What `pixelFormat` refuses is described by nothing.
+  let none: seq[Component] = @[]
+  doAssert not PixelFormat().describes(Rect(), none)
+  doAssert not PixelFormat().describes(Rect(x0: 1), channels)
+  let wide = sized(high(int64), 2)
+  var budget = sampleBudget(high(int64))
+  var past: PixelFormat
+  doAssert pixelFormat(wide, [channel(8)], budget, past) == j2LimitReached
+  doAssert not past.describes(wide, [channel(8)])
+
 proc doRefuse(channels: openArray[Component], expected: J2kFeature) =
   var feature = j2fUnspecified
   doAssert refusal(channels, feature) == j2UnsupportedFeature,
@@ -283,6 +343,8 @@ proc main*() =
   testChannelCounts()
   testSampleLimit()
   testLayoutPastLimit()
+  testListCharged()
+  testDescribes()
   testOverflow()
   testEmptyRectangle()
   testInvalidInput()

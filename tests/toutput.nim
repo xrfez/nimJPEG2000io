@@ -852,22 +852,22 @@ proc testBudget() =
 
   # One unit too few of either.
   var budget: Budget
-  doAssert initBudget(14, 60, 0, budget) == j2Ok
+  doAssert initBudget(14, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2LimitReached
   doAssert dst == default(array[60, byte])
   doAssert budget.charge(costMemory, 14) == j2Ok, "A refusal keeps no memory"
-  doAssert initBudget(15, 59, 0, budget) == j2Ok
+  doAssert initBudget(15, 62, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2LimitReached
   doAssert dst == default(array[60, byte])
-  doAssert initBudget(134, 60, 0, budget) == j2Ok
+  doAssert initBudget(134, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget, ctReversible) == j2LimitReached
   doAssert dst == default(array[60, byte])
-  doAssert initBudget(135, 60, 0, budget) == j2Ok
+  doAssert initBudget(135, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget, ctReversible) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Rows not charged"
   doAssert scratch.release(budget) == j2Ok
   # The next tile replaces the memory's charge and adds to the work.
-  doAssert initBudget(15, 120, 0, budget) == j2Ok
+  doAssert initBudget(15, 126, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Memory not charged"
   doAssert rgb.run(budget) == j2Ok
@@ -877,17 +877,17 @@ proc testBudget() =
   doAssert scratch.release(budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Given back twice"
   # A grey picture after an RGB one is charged nothing for rows.
-  doAssert initBudget(15, 80, 0, budget) == j2Ok
+  doAssert initBudget(15, 84, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   doAssert single.run(budget) == j2Ok
   doAssert budget.charge(costMemory, 15) == j2Ok, "One channel needs no memory"
   # Nor is a narrower one charged for what a wider one left.
   let narrow = picture(rect(0, 0, 2, 4), 3)
   let slim = plane(narrow.output, newSeq[int64](8))
-  doAssert initBudget(15, 60, 0, budget) == j2Ok
+  doAssert initBudget(15, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   doAssert scratch.release(budget) == j2Ok
-  doAssert initBudget(6, 24, 0, budget) == j2Ok
+  doAssert initBudget(6, 27, 0, budget) == j2Ok
   doAssert scratch.emit(
     [slim, slim, slim],
     narrow.components,
@@ -913,7 +913,7 @@ proc testBudget() =
     for _ in components:
       tile.add plane(other.output, newSeq[int64](8))
     var room = newSeq[byte](int(other.format.totalBytes))
-    doAssert initBudget(rows, 8 * int64(components.len), 0, budget) == j2Ok
+    doAssert initBudget(rows, 9 * int64(components.len), 0, budget) == j2Ok
     doAssert scratch.emit(
       tile, components, ctNone, other.output, other.format, budget, room, feature
     ) == j2Ok
@@ -923,12 +923,12 @@ proc testBudget() =
   dst = default(array[60, byte])
   # A tile without samples needs nothing, however wide it is.
   let nothing = samePlanes(rect(0, 0, 5, 0), newSeq[int64](0))
-  doAssert initBudget(0, 0, 0, budget) == j2Ok
+  doAssert initBudget(0, 3, 0, budget) == j2Ok
   doAssert scratch.emit(
     nothing, rgb.components, ctNone, window, rgb.format, budget, dst, feature
   ) == j2Ok
   # A budget that never saw the charge cannot take it back.
-  doAssert initBudget(15, 60, 0, budget) == j2Ok
+  doAssert initBudget(15, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   var other: Budget
   doAssert rgb.run(other) == j2InvalidRequest

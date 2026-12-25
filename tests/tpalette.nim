@@ -8,7 +8,8 @@
 ## the tile fails testPositions. Looking at a plane that no channel needs fails testUnused. Each
 ## check of a palette or a source has a case in testHostile or testExtremes, and each refusal one in
 ## testRefusals. An index row left out of the count, or charged where there is none, fails
-## testScratch.
+## testScratch. Sources not charged, or charged after they are walked, fail testSourceCharges, a
+## second list made to compare a format fails testFormatMismatch.
 
 import std/assertions
 import
@@ -639,8 +640,8 @@ proc testScratch() =
     doAssert needed == plain
     doAssert scratchBytes(5, format.channels, sources, ctReversible, needed) == j2Ok
     doAssert needed == plain + 120
-    # `emit` charges that count, and a unit of work for each sample it writes.
-    let work = 10 * int64(sources.len)
+    # `emit` charges that count, and a unit of work for each source and each sample it writes.
+    let work = 11 * int64(sources.len)
     let planes = [planeOf[int64](window, newSeq[int64](10))]
     var dst = newSeq[byte](int(format.totalBytes))
     for (memory, units, expected) in [
@@ -661,7 +662,79 @@ proc testScratch() =
   ) == j2LimitReached
   doAssert needed == 7
 
+proc testSourceCharges() =
+  # A file can name a great many channels, and every tile asks for each of them.
+  const Count = 1000
+  var picture = Picture(components: @[component(8)])
+  for _ in 0 ..< Count:
+    picture.addDirect(0)
+  let
+    sources = picture.channels.sources
+    window = rect(0, 0, 4, 3)
+    planes = [planeOf[int64](rect(0, 0, 0, 0), [])]
+  var
+    scratch: RowScratch
+    budget: Budget
+    format: PixelFormat
+    feature = j2fUnspecified
+    dst = newSeq[byte](12 * Count)
+  doAssert initBudget(0, 0, high(int64), budget) == j2Ok
+  doAssert pixelFormat(window, sources, budget, format) == j2LimitReached,
+    "The list of channels is memory"
+  doAssert initBudget(high(int64), 0, high(int64), budget) == j2Ok
+  doAssert pixelFormat(window, sources, budget, format) == j2Ok
+
+  proc run(budget: var Budget): J2kStatus =
+    scratch.emit(
+      planes, picture.components, picture.channels, ctNone, window, format,
+      picture.data, budget, dst, feature,
+    )
+
+  doAssert initBudget(0, 0, 0, budget) == j2Ok
+  doAssert run(budget) == j2LimitReached, "A tile without samples still has sources"
+  # A thousand empty tiles cost a unit a source each.
+  doAssert initBudget(0, Count * Count, 0, budget) == j2Ok
+  for tile in 0 ..< Count:
+    doAssert run(budget) == j2Ok, "Tile " & $tile
+  doAssert budget.charge(costWork, 1) == j2LimitReached
+  # The units are taken before anything looks at the sources.
+  picture.channels.sources[^1].component = 1
+  doAssert initBudget(0, Count - 1, 0, budget) == j2Ok
+  doAssert run(budget) == j2LimitReached, "Sources walked before they were charged"
+
+proc testFormatMismatch() =
+  # The format is compared as it stands: no second list is made of a quarter of a million.
+  const Count = 1 shl 18
+  # Made at their size: a list that grew leaves free room, which would hide another one.
+  var picture = Picture(components: @[component(8)])
+  picture.channels.sources = newSeq[ChannelSource](Count)
+  for source in picture.channels.sources.mitems:
+    source = ChannelSource(column: NoColumn, depth: 8)
+  let
+    window = rect(0, 0, 1, 1)
+    planes = [planeOf[int64](window, [0'i64])]
+  var
+    scratch: RowScratch
+    budget = unlimited()
+    format: PixelFormat
+    feature = j2fUnspecified
+    dst = newSeq[byte](Count)
+  doAssert pixelFormat(window, picture.channels.sources, budget, format) == j2Ok
+  format.channels[^1].signed = true
+  let occupied = getOccupiedMem()
+  when declared(getMaxMem): # Only Nim's own allocator keeps the peak.
+    let peak = getMaxMem()
+  doAssert scratch.emit(
+    planes, picture.components, picture.channels, ctNone, window, format, picture.data,
+    budget, dst, feature,
+  ) == j2InvalidRequest
+  doAssert getOccupiedMem() == occupied, "The comparison kept memory"
+  when declared(getMaxMem):
+    doAssert getMaxMem() == peak, "The comparison allocated"
+
 proc main*() =
+  testSourceCharges()
+  testFormatMismatch()
   testByHand()
   testColumns()
   testIndexRange()
