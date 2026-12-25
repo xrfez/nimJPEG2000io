@@ -788,4 +788,4 @@ block referencePictures:
         inc whole
   for (file, _) in RefusedPictures:
     doAssert file in seen, file & " is not in the manifest"
-  doAssert whole == PicturesRead, $whole & " pictures read"
+  doAssert whole == PicturesRead, $whole & " pictures read, not " & $PicturesRead

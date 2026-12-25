@@ -738,7 +738,7 @@ proc testPictures() =
       doAssert file in seen, file & " is not in the manifest"
   for (file, _) in SeveralTiles:
     doAssert file in seen, file & " is not in the manifest"
-  doAssert pictures == PicturesRead, $pictures & " pictures read"
+  doAssert pictures == PicturesRead, $pictures & " pictures read, not " & $PicturesRead
 
 proc testComponentSettings() =
   # The components of mixed53.j2k have 8, 12 and 5 bits and steps of their own: the last two by
