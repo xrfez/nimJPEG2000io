@@ -106,7 +106,8 @@ type
     cod*: Cod
     hasQuant*: bool
     quant*: Quantisation
-    components*: seq[ComponentCoding] ## At most one entry per component ID.
+    components*: seq[ComponentCoding]
+      ## In ascending order of id, one entry an id. `resolve` relies on it.
 
   TileCoding* = object ## Overrides from the first tile-part header of the tile.
     id*: uint16
@@ -114,7 +115,8 @@ type
 
   CodingSet* = object ## Signalled styles from the main header and tiles with overrides.
     main*: CodingHeader
-    tiles*: seq[TileCoding] ## At most one entry per tile ID.
+    tiles*: seq[TileCoding]
+      ## In ascending order of id, one entry an id. `resolve` relies on it.
 
   Style* = object ## Effective coding and quantisation for one tile-component.
     packets*: PacketStyle
@@ -318,13 +320,21 @@ proc readQcd*(
 proc findOverride[T](
     records: openArray[T], id: uint16, budget: var Budget, index: var int
 ): J2kStatus {.raises: [].} =
-  result = budget.charge(costWork, records.len)
-  if result == j2Ok:
-    index = -1
-    for i, record in records:
-      if record.id == id:
-        index = i
-        break
+  # Bisects by index, as a record is large. `records` is in ascending order of id.
+  index = -1
+  result = j2Ok
+  var first = 0
+  var past = records.len
+  while result == j2Ok and index < 0 and first < past:
+    result = budget.charge(costWork, 1)
+    if result == j2Ok:
+      let middle = first + (past - first) div 2
+      if records[middle].id < id:
+        first = middle + 1
+      elif records[middle].id > id:
+        past = middle
+      else:
+        index = middle
 
 proc apply(
     header: CodingHeader, component: uint16, budget: var Budget, style: var Style

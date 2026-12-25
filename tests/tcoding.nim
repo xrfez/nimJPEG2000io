@@ -1,6 +1,8 @@
 ## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim taken out
 ## alone, with tile overrides applied before the main header's, with equation E-5 counting
 ## sub-bands instead of levels, and with the default precinct exponent 14.
+## The override lookup was seen to fail when it scanned the list, did not charge its steps, or
+## bisected one entry off.
 
 import std/assertions
 import ../src/nimJPEG2000io/[budget, coding, types]
@@ -410,3 +412,72 @@ block workLimits:
   s.tiles = @[TileCoding(id: 0)]
   doAssert initBudget(0, 4, 0, budget) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "tile work bypassed"
+
+proc overrides(ids: openArray[uint16]): seq[ComponentCoding] =
+  ## One coding override a component, told apart by its code-block width.
+  result = @[]
+  for i, id in ids:
+    result.add ComponentCoding(
+      id: id, hasCoding: true, coding: codingParams(uint8(3 + i))
+    )
+
+block overrideLookup:
+  # Below, on, between and above the entries of an empty list, one entry and several.
+  for ids in [newSeq[uint16](), @[10'u16], @[10'u16, 20, 30, 40, 50]]:
+    var inComponents = CodingSet(
+      main: CodingHeader(
+        hasCod: true,
+        cod: Cod(coding: codingParams(2)),
+        hasQuant: true,
+        quant: quantisation(2),
+        components: overrides(ids),
+      )
+    )
+    var inTiles = inComponents
+    inTiles.main.components = @[]
+    for i, id in ids:
+      let header =
+        CodingHeader(hasCod: true, cod: Cod(coding: codingParams(uint8(3 + i))))
+      inTiles.tiles.add TileCoding(id: id, header: header)
+    for id in [0'u16, 9, 10, 11, 20, 29, 30, 40, 50, 51, high(uint16)]:
+      let at = ids.find(id)
+      let width =
+        if at < 0:
+          2
+        else:
+          3 + at
+      var budget = ampleBudget()
+      var style: Style
+      doAssert resolve(inComponents, 0, id, budget, style) == j2Ok
+      doAssert int(style.coding.blockWidth) == width, "wrong component override"
+      doAssert resolve(inTiles, id, 0, budget, style) == j2Ok
+      doAssert int(style.coding.blockWidth) == width, "wrong tile override"
+
+block lookupWork:
+  const
+    Components = 16384
+    Tiles = 4
+    # A bisection of n entries takes at most floor(log2 n) + 1 steps: 15 for the components
+    # in the main header, 15 in the tile's, 3 for the tiles, and 1 unit for the only step.
+    Bound = int64(Tiles * Components) * (15 + 15 + 3 + 1)
+  var list = newSeq[ComponentCoding](Components)
+  for i in 0 ..< Components:
+    list[i] = ComponentCoding(id: uint16(i))
+  var s = CodingSet(
+    main: CodingHeader(
+      hasCod: true,
+      cod: Cod(coding: codingParams(2)),
+      hasQuant: true,
+      quant: quantisation(1),
+      components: list,
+    )
+  )
+  for tile in 0 ..< Tiles:
+    s.tiles.add TileCoding(id: uint16(tile), header: CodingHeader(components: list))
+  var budget: Budget
+  doAssert initBudget(0, Bound, 0, budget) == j2Ok
+  var style: Style
+  for tile in 0 ..< Tiles:
+    for component in 0 ..< Components:
+      doAssert resolve(s, uint16(tile), uint16(component), budget, style) == j2Ok,
+        "lookup work grows with the length of the list"
