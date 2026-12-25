@@ -9,14 +9,18 @@ import std/[math, os, sequtils, strformat, strutils]
 
 const
   Folder = currentSourcePath().parentDir / "fixtures"
-  # Our tolerance against OpenJPEG for lossy pictures, per channel. From 8 bits up it does not
-  # grow with the depth, as a sound decoder's rounding does not in these files: it is never more
-  # than 2 off, with a mean squared error of at most 0.233. A wider limit would hide a decoder
-  # that drops the lowest bit-planes.
+  # Our tolerance against OpenJPEG for lossy pictures, per channel, for this library's decoder
+  # (midpoint, float64, a half to the even number, as OpenJPEG). From 8 bits up it does not grow
+  # with the depth, as that decoder's rounding does not in these files: it is never more than 2
+  # off, with a mean squared error of at most 0.233. A wider limit would hide a decoder that
+  # drops the lowest bit-planes. A picture of step 1 without a wavelet level is equal to
+  # OpenJPEG's or refused: there the limits test how a half is rounded.
   LossyLargest = 2
   LossyMse = 0.30
-  # Below 8 bits a sound decoder rounds some samples to the unit beside OpenJPEG's, with a mean
+  # Below 8 bits that decoder rounds some samples to the unit beside OpenJPEG's, with a mean
   # squared error below 0.07; without the lowest bit-plane it is 0.26 or more.
+  # The figures here were measured with a stand-in decoder; they are to be measured again with
+  # this library's own when it decodes these files.
   LowDepthLargest = 1
   LowDepthMse = 0.10
 

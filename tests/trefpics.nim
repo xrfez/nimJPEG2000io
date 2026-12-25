@@ -146,7 +146,7 @@ block lossy_limits_at_every_depth:
   var depths: set[1 .. 16]
   for r in references():
     let samples = r.width * r.height
-    # in a picture of a few samples one of them alone passes the mean squared error
+    # in a picture of a few samples one sample alone exceeds the limit on the mean squared error
     if r.kind == kLossy and r.channels == 1 and samples > 100:
       let
         depth = r.layout[0].depth
