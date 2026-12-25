@@ -91,8 +91,11 @@ type
       ## Full-resolution rectangle relative to the image origin. All zero selects
       ## the whole picture. One that reaches past the right or lower edge is clipped to the
       ## image. A negative position, one outside the image, and a width or height that is
-      ## negative or alone zero are an invalid request. With a reduction, a region narrower or
-      ## lower than 2^reduce can hold no sample: the status is j2Ok and the output empty.
+      ## negative or alone zero are an invalid request.
+      ##
+      ## It is given in points of the reference grid, whatever J2kInfo.pixelSpacing is. A region
+      ## narrower or lower than pixelSpacing times 2^reduce can lie between two output pixels and
+      ## hold none: the status is j2Ok and the output empty.
     stop*: proc(): bool {.gcsafe, raises: [].}
       ## Optional callback; nil asks nothing. A decode calls it on the calling thread: while the
       ## packets are read, at least once for each 2^20 units of the work that `maxWork` bounds
@@ -181,7 +184,9 @@ type
     ## Sample format and spacing of one codestream component (T.800 A.5.1).
     depth*: int64 ## Bits per sample, including its sign bit if signed.
     signed*: bool ## Whether samples can be negative.
-    xSpacing*, ySpacing*: int64 ## Sample separation in reference-grid units.
+    xSpacing*, ySpacing*: int64
+      ## Reference-grid points from one sample to the next, 1 to 255. A sample stands on each point
+      ## of the image whose position is a multiple of them (T.800 B.2).
 
   J2kChannelKind* = enum
     ## Interpretation of the samples in a channel (T.800 I.5.3.6).
@@ -213,6 +218,14 @@ type
       ## the image and its tiles are placed on; positions increase to the right
       ## and down (T.800 B.2). When only the wrapper could be read, the size it gives, at
       ## origin 0 and unchecked; else the codestream's, whatever the wrapper says.
+      ## This is the size in pixels only when pixelSpacing is 1. `output` of a request for the
+      ## whole picture always is.
+    pixelSpacing*: int64
+      ## Reference-grid points from one output pixel to the next at full size, along both axes:
+      ## the greatest common divisor of all spacings of all components (T.800 I.5.3.1.1). It is
+      ## above 1 only when no component has a sample on every point: a picture of 16 by 16 points
+      ## with every component spaced 2 by 2 has 8 by 8 pixels. Zero when the codestream's header
+      ## was not read.
     firstTile*: J2kRect ## Tile-grid origin and nominal tile size on the reference grid.
     tilesAcross*, tilesDown*: int64 ## Tile counts along the two axes.
     components*: seq[J2kComponent]
@@ -233,8 +246,9 @@ type
       ## j2chUnspecified with association 65535 past them.
       ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
     output*: J2kRect
-      ## Output rectangle of the request. Its position is absolute on the reduced reference grid,
-      ## not relative to the image origin. All zero for a request that is not valid. When the
+      ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
+      ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
+      ## by 2^reduce, each bound rounded up. All zero for a request that is not valid. When the
       ## picture is refused, a reduction is judged by mainLevels alone.
     outputChannels*: seq[J2kOutputChannel]
       ## One record per output channel, in output order, with the depth and sign of the component

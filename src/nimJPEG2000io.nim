@@ -116,6 +116,7 @@ proc readWrapper(made: var Prepared, data: openArray[byte], r: var J2kResult) =
 proc tellCanvas(canvas: Canvas, budget: var Budget, info: var J2kInfo): J2kStatus =
   ## Copies what SIZ says. `canvas` is valid.
   info.image = canvas.image.rect
+  info.pixelSpacing = canvas.pixelSpacing
   info.firstTile = J2kRect(
     x: canvas.tileX, y: canvas.tileY, width: canvas.tileWidth, height: canvas.tileHeight
   )
@@ -308,7 +309,8 @@ proc decodeJ2k*(
   result = decoder.decodeJ2k(data, dst, options)
 
 func standIn(info: J2kInfo, canvas: var Canvas, styles: var CodingSet): J2kStatus =
-  ## Makes the simplest picture of the size and levels in `info`: one component in one tile.
+  ## Makes the simplest picture of the size, pixel spacing and levels in `info`: one component in
+  ## one tile. A spacing that no header can give is left to `plan` to refuse.
   let image = info.image
   var right, lower = 0'i64
   result = checkedAdd(image.x, image.width, right)
@@ -323,7 +325,8 @@ func standIn(info: J2kInfo, canvas: var Canvas, styles: var CodingSet): J2kStatu
       tileY: image.y,
       tileWidth: image.width,
       tileHeight: image.height,
-      components: @[Component(dx: 1, dy: 1, precision: 8)],
+      components:
+        @[Component(dx: info.pixelSpacing, dy: info.pixelSpacing, precision: 8)],
     )
     styles.main = CodingHeader(
       hasCod: true,
@@ -338,7 +341,7 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
   ## options.
   ##
   ## Returns 0 when no pixels would come of it: the region or reduction is not valid for the
-  ## picture or holds no sample, a limit is negative, the picture passes `maxWidth`,
+  ## picture or holds no pixel, a limit is negative, the picture passes `maxWidth`,
   ## `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives
   ## `j2LimitReached`), or the peek did not get as far as the channels.
   ## Whether the picture is decoded at all is not judged here: one that a peek refuses for a

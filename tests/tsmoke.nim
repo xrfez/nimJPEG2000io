@@ -1,7 +1,8 @@
 ## The package's public entry point compiles and answers: a first user, who sees nothing but
 ## `import nimJPEG2000io`, asks about the worked example of T.800 J.10.
 ## Without the calls it does not compile; seen to fail with the sample sizes swapped, and with
-## `written` left at zero.
+## `written` left at zero. Also with `pixelSpacing` not filled, and with a picture spaced 2 by 2
+## told in points of the reference grid.
 
 import nimJPEG2000io
 
@@ -17,6 +18,7 @@ proc main*() =
   let peek = peekJ2k(Example)
   doAssert peek.ok and peek.status == j2Ok, peek.describe
   doAssert peek.info.image == J2kRect(width: 1, height: 9)
+  doAssert peek.info.pixelSpacing == 1 and peek.info.output == peek.info.image
   doAssert peek.info.wrapper == j2wCodestream
   doAssert peek.info.components[0].depth == 8 and not peek.info.components[0].signed
   doAssert outputSize(peek.info) == 9
@@ -37,6 +39,17 @@ proc main*() =
   let lower = pixels[2 .. 4]
   doAssert decoder.decodeJ2k(Example, pixels, part).written == 3
   doAssert pixels[0 .. 2] == lower
+
+  # The same picture with its one component spaced 2 by 2 has half as many pixels a side.
+  const SpacingAt = 43 # XRsiz and YRsiz (T.800 A.5.1).
+  var spaced = Example
+  spaced[SpacingAt] = 2
+  spaced[SpacingAt + 1] = 2
+  let sparse = peekJ2k(spaced)
+  doAssert sparse.feature == j2fSubsampling and sparse.info.pixelSpacing == 2
+  doAssert sparse.info.image == J2kRect(width: 1, height: 9)
+  doAssert sparse.info.output == J2kRect(width: 1, height: 5)
+  doAssert outputSize(sparse.info) == 5
 
   doAssert peekJ2k([1'u8, 2, 3]).status == j2NotJpeg2000
 
