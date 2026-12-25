@@ -33,6 +33,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs.
 - `passes.nim` decodes the coding passes of one code-block into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
+- `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
+- `output.nim` turns a tile's samples into bytes, transformed, level shifted, rounded and clipped, at their place in the caller's buffer.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
