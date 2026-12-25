@@ -15,7 +15,8 @@
 import std/[assertions, math]
 import
   nimJPEG2000io/[budget, channels, coding, colour, grid, pixels, rows, synthesis, types]
-import nimJPEG2000io/output {.all.} # `emitAccepted`, `nextRow`
+import nimJPEG2000io/output {.all.} # `emitAccepted`
+import nimJPEG2000io/spacedoutput {.all.} # `nextRow`
 
 const
   Canary = 0xA5'u8

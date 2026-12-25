@@ -1,5 +1,5 @@
 ## The rows that a tile's samples pass through on their way to the caller's buffer: how many a
-## picture needs, how large they are, and their storage. What is in them is for `output.nim`.
+## picture needs, how large they are, and their storage. What is in them is for `emit`.
 
 import ./[budget, channels, coding, grid, palette, pixels, sampling, synthesis, types]
 
