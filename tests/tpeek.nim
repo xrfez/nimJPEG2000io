@@ -249,6 +249,9 @@ proc shortStreams() =
   Example[0 .. 4].expect(j2CutData)
   file(codestream = "").expect(j2CutData)
   "GIF89a".expect(j2NotJpeg2000)
+  # The size is there, but not how the tiles are coded.
+  let sized = Example[0 .. 50].expect(j2CutData).info
+  doAssert sized.image.height == 9 and sized.output == J2kRect()
 
 proc orderOfFaults() =
   let tiled = siz(2, 9, @[Grey8], tileWidth = 1)
@@ -261,7 +264,7 @@ proc orderOfFaults() =
   )
   doAssert r.marker == 0xFF70
   # So does a change of the packet order come before a reduction and what the pixels refuse,
-  # but the plan that refuses it knows no marker.
+  # but the tiles that it is refused with know no marker.
   let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
   let changed = siz(1, 9, @[Deep, Deep]) & poc & Quant & Coding & Tile
   let c = changed.expect(j2UnsupportedFeature, j2fPoc, options = J2kOptions(reduce: 9))
@@ -285,9 +288,9 @@ proc orderOfFaults() =
   (three & Coding[0 .. 7] & "\x01" & Coding[9 .. ^1] & unlike & Tile).expect(
     j2BadHeader
   )
-  # Layout, pixels, output, tiles.
+  # Pixels, output, tiles, and last that there are several.
   let two = siz(2, 9, @[Deep], tileWidth = 1).stream
-  file(opacity, two).expect(j2UnsupportedFeature, j2fMultipleTiles)
+  file(opacity, two).expect(j2UnsupportedFeature, j2fSampleDepth)
   let deep = siz(1, 9, @[Deep]).stream
   file(opacity, deep).expect(j2UnsupportedFeature, j2fSampleDepth)
   let transformed = Coding[0 .. 7] & "\x01" & Coding[9 .. ^1]

@@ -179,28 +179,35 @@ proc layOutPixels(
 proc planRequest(
     made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
 ) =
-  ## Goes on from a canvas: channels, plan, pixel layout, and what each stage refuses.
+  ## Goes on from a canvas: channels, plan, pixel layout, and what stands in the way of the tiles.
   var feature: J2kFeature
   r.note made.tellChannels(data, r.info)
-  var planned = plan(
-    made.canvas, made.styles, options, made.limits, made.budget, made.plan, feature
-  )
+  r.note plan(made.canvas, options, made.limits, made.plan)
+  let request = made.plan
+    # The tiles are asked for this one, also when no pixels come of it.
+  var standing = j2Ok
+    # What is told after what the settings of the tiles have in the way.
   if options.reduce > r.info.mainLevels:
-    # The plan names what it refuses before it looks at the levels, and it goes by those of
-    # the tile, which can have more than the bound that `J2kOptions.reduce` promises.
+    # The plan knows no levels, and a tile can have more than the bound that
+    # `J2kOptions.reduce` promises.
     made.plan = Plan()
-    if planned == j2Ok:
-      planned = j2InvalidRequest
-  r.note(planned, feature)
+    standing = j2InvalidRequest
+  elif not (made.styles.main.hasCod and made.styles.main.hasQuant):
+    # The main header ended early, which has been noted: nothing says how the tiles are coded.
+    made.plan = Plan()
   r.info.output = made.plan.output.rect
   let pixels = made.layOutPixels(r.info, feature)
-  r.note(pixels, feature)
+  if standing == j2Ok:
+    standing = pixels
   if r.ok:
     let tiles = checkTiles(
-      made.canvas, made.styles, made.plan, made.format, made.channels, made.budget,
-      feature,
+      made.canvas, made.styles, made.index, request, made.format, made.channels,
+      standing, options.stop, made.budget, feature,
     )
     r.note(tiles, feature)
+    if tiles == j2InvalidRequest:
+      # Also for a tile with fewer levels than the main header, and than the request skips.
+      r.info.output = J2kRect()
   made.decodable = r.ok
 
 proc prepare(
@@ -210,10 +217,10 @@ proc prepare(
   ## `r` gets the status, and the information as far as the headers could be read.
   ##
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
-  ## tile-parts, the channels' boxes, the plan, then what is not built of the pixels, of the
-  ## output and of the tiles, and their memory. Only a cut or a fault among the
-  ## tile-parts waits until the end: what stands before it can be decoded, unless one of the
-  ## others is in the way.
+  ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
+  ## of the main header, the pixels, then what else is not built of the tiles, their memory, and
+  ## that there are several of them. Only a cut or a fault among the tile-parts waits until the end:
+  ## what stands before it can be decoded, unless one of the others is in the way.
   r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
@@ -243,6 +250,7 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the
   ## first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
   ## a limit of `options`. `info` is filled in either case, as far as the headers could be read.
+  ## `j2Stopped` says that `options.stop` returned true, before all tiles were checked.
   ## `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or
   ## damaged. They are told when nothing else is in the way.
   ##
@@ -286,7 +294,7 @@ proc decodeJ2k*(
       var
         emitted = false
         feature = j2fUnspecified
-      # The plan refuses pictures of several tiles, so the one is all there is.
+      # `checkTiles` refuses pictures of several tiles, so the one is all there is.
       let status = decoder.work.decodeTile(
         data, made.canvas, made.styles, made.index, made.plan, made.format,
         made.channels, 0, options.stop, made.budget, dst, emitted, feature,
@@ -307,16 +315,14 @@ proc decodeJ2k*(
   var decoder: J2kDecoder
   result = decoder.decodeJ2k(data, dst, options)
 
-func standIn(info: J2kInfo, canvas: var Canvas, styles: var CodingSet): J2kStatus =
-  ## Makes the simplest picture of the size, pixel spacing and levels in `info`: one component in
-  ## one tile. A spacing that no header can give is left to `plan` to refuse.
+func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
+  ## Makes the simplest picture of the size and pixel spacing in `info`: one component in one tile.
+  ## A spacing that no header can give is left to `plan` to refuse.
   let image = info.image
   var right, lower = 0'i64
   result = checkedAdd(image.x, image.width, right)
   if result == j2Ok:
     result = checkedAdd(image.y, image.height, lower)
-  if result == j2Ok and info.mainLevels notin 0'i64 .. int64(MaxDecompositionLevels):
-    result = j2InvalidRequest
   if result == j2Ok:
     canvas = Canvas(
       image: Rect(x0: image.x, y0: image.y, x1: right, y1: lower),
@@ -326,12 +332,6 @@ func standIn(info: J2kInfo, canvas: var Canvas, styles: var CodingSet): J2kStatu
       tileHeight: image.height,
       components:
         @[Component(dx: info.pixelSpacing, dy: info.pixelSpacing, precision: 8)],
-    )
-    styles.main = CodingHeader(
-      hasCod: true,
-      cod: Cod(coding: CodingParams(levels: info.mainLevels, wavelet: wave53)),
-      hasQuant: true,
-      quant: Quantisation(kind: quantNone, count: 1 + 3 * info.mainLevels),
     )
 
 func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
@@ -350,19 +350,21 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
     limits: J2kLimits
     budget: Budget
     canvas: Canvas
-    styles: CodingSet
     request: Plan
     format: PixelFormat
-    feature: J2kFeature
   result = 0
   var status = limitsInForce(options, limits)
   if status == j2Ok:
     # No limit on memory: the lists here are as long as the caller's own.
     status = initBudget(high(int64), high(int64), limits.maxSamples, budget)
   if status == j2Ok:
-    status = standIn(info, canvas, styles)
+    status = standIn(info, canvas)
   if status == j2Ok:
-    status = plan(canvas, styles, options, limits, budget, request, feature)
+    status = plan(canvas, options, limits, request)
+  if status == j2Ok:
+    # The plan knows no levels. More than a header can give are no picture's.
+    if info.mainLevels > MaxDecompositionLevels or options.reduce > info.mainLevels:
+      status = j2InvalidRequest
   if status == j2Ok:
     var sources = newSeqOfCap[ChannelSource](info.outputChannels.len)
     for channel in info.outputChannels:

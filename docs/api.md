@@ -23,7 +23,7 @@ proc peekJ2k(data: openArray[byte]; options = J2kOptions()): J2kResult
 
 Reads the headers in `data` and tells what the picture is and what `options` ask of it. No sample is decoded, nothing is allocated for samples, and `data` is not kept.
 
-The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or damaged. They are told when nothing else is in the way.
+The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or damaged. They are told when nothing else is in the way.
 
 The lists in `info` are copies, and count towards `maxBytes`.
 
@@ -179,7 +179,7 @@ Limit used when maxWork is zero: 2^32 decoding work units, 64 for each sample of
 ```nim fragment
 J2kOptions = object
   reduce*: int ## Highest resolution levels to skip. Each step halves width and height.
-               ## The bound is mainLevels unless a tile or component has fewer.
+               ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
                ## Zero keeps the full resolution. A negative value, or one above the bound, is an
                ## invalid request.
   region*: J2kRect ## Full-resolution rectangle relative to the image origin. All zero selects
@@ -190,17 +190,20 @@ J2kOptions = object
                    ## It is given in points of the reference grid, whatever J2kInfo.pixelSpacing is. A region
                    ## narrower or lower than pixelSpacing times 2^reduce can lie between two output pixels and
                    ## hold none: the status is j2Ok and the output empty.
-  stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback; nil asks nothing. A decode calls it on the calling thread: while the
-                                              ## packets are read, at least once for each 2^20 units of the work that `maxWork` bounds
-                                              ## and for each 65,536 packets, and then before each code-block, before the wavelet of
-                                              ## each component and before the pixels are written. Once it returns true the decode ends
-                                              ## with `j2Stopped`, decodes no more and does not call it again. It is not called after the
-                                              ## pixels are written, so a whole picture is never `j2Stopped`. A peek never calls it.
+  stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
+                                              ## decode call it while they check the tiles of the request: between two tiles, once for
+                                              ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it while the
+                                              ## packets are read, at least once for each 2^20 units and for each 65,536 packets, and then
+                                              ## before each code-block, before the wavelet of each component and before the pixels are
+                                              ## written. Once it returns true the call ends with `j2Stopped`, does no more and does not
+                                              ## call it again; `info` holds what the headers told. It is not called after the pixels are
+                                              ## written, so a whole picture is never `j2Stopped`.
                                               ## 
-                                              ## A step that has begun is finished, so a decode can end later than a deadline by the time
-                                              ## of one step. `stop` is not called
-                                              ## - until the headers are read and the packets counted, which takes longest with very many
-                                              ##   components and levels;
+                                              ## A step that has begun is finished, so a call can end later than a deadline by the time of
+                                              ## one step. `stop` is not called
+                                              ## - until the headers are read;
+                                              ## - while one tile is checked and its packets counted, which takes longest with very many
+                                              ##   components and levels. A picture of one tile brings no call before its packets are read;
                                               ## - while the states of the precincts of a file with several layers are made, after the
                                               ##   packets are counted;
                                               ## - while the memory for the samples is made, before the first code-block;
@@ -226,7 +229,9 @@ J2kOptions = object
                   ## 2026-12-25 with -d:release, on one desktop processor). A whole picture took up to 28
                   ## units a sample at 8 bits and 52 at 16 bits. A small region or a reduced size can take
                   ## hundreds or more, so do not work the limit out from the size of the output: use `stop`
-                  ## to bound the time. A decode can reach the limit half way: `written` is then 0.
+                  ## to bound the time. A peek takes work too: some 250 to 13000 units for each component of
+                  ## each tile that the request touches. A decode can reach the limit half way: `written` is
+                  ## then 0.
 ```
 
 Selects the region, resolution, and resource limits for an operation.
@@ -371,8 +376,9 @@ J2kInfo = object
                              ## The entries are in no fixed order: `index` tells which channel each one is about.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
-                   ## by 2^reduce, each bound rounded up. All zero for a request that is not valid. When the
-                   ## picture is refused, a reduction is judged by mainLevels alone.
+                   ## by 2^reduce, each bound rounded up. All zero for a request that is not valid, also
+                   ## when only a tile shows it, by fewer levels than `reduce`. When something else refuses the
+                   ## picture, a reduction is judged by mainLevels alone.
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order, with the depth and sign of the component
                                          ## or palette column it comes from. Told also for a picture that is refused.
   pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed.

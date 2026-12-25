@@ -134,8 +134,7 @@ proc planned(
     plan: Plan
     feature: J2kFeature
     tc: TileComponent
-  doAssert plan(canvas, styles, options, limitsOf(options), budget, plan, feature) ==
-    j2Ok
+  doAssert plan(canvas, options, limitsOf(options), plan) == j2Ok
   doAssert canvas.components.len == 1
   doAssert plan.tileComponent(canvas, styles, 0, 0, budget, tc, feature) == j2Ok
   @[tc]
@@ -358,10 +357,7 @@ proc firstTile(r: Reference): seq[TileComponent] =
   doAssert unwrap(data, budget, wrapper) == j2Ok, r.file
   var status = readMainHeader(data, wrapper.codestream, budget, canvas, styles, header)
   if status == j2Ok:
-    status = plan(canvas, styles, J2kOptions(), limitsOf(), budget, plan, feature)
-    # Several tiles are refused, but the plan is made, and answers for each of them.
-    if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
-      status = j2Ok
+    status = plan(canvas, J2kOptions(), limitsOf(), plan)
   for c in 0 ..< canvas.components.len:
     if status == j2Ok:
       var tc: TileComponent

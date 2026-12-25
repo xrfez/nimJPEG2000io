@@ -98,10 +98,7 @@ block regionPictures:
     doAssert index.tiles.len == shifts.len and canvas.components.len == shifts[0].len
     var wanted: Plan
     var feature: J2kFeature
-    let planned =
-      plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature)
-    doAssert planned == j2UnsupportedFeature, name
-    doAssert feature == (if shifts.len == 1: j2fRgn else: j2fMultipleTiles), name
+    doAssert plan(canvas, J2kOptions(), limitsOf(), wanted) == j2Ok, name
     for tile, own in shifts:
       for component, shift in own:
         let message = name & ", tile " & $tile & ", component " & $component
@@ -181,8 +178,12 @@ block releasedRecords:
       feature: J2kFeature
     doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok
     doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok
-    doAssert plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature) ==
-      j2UnsupportedFeature and feature == j2fRgn, $released
+    template ofTile(): J2kStatus =
+      var tc: TileComponent
+      wanted.tileComponent(canvas, styles, 0, 1, budget, tc, feature)
+
+    doAssert plan(canvas, J2kOptions(), limitsOf(), wanted) == j2Ok
+    doAssert ofTile() == j2UnsupportedFeature and feature == j2fRgn, $released
     let status =
       case released
       of mainHeader:
@@ -192,14 +193,13 @@ block releasedRecords:
       of wholeIndex:
         release(index, styles, budget)
     doAssert status == j2Ok, $released
-    let planned =
-      plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature)
-    doAssert planned == j2BadHeader, $released & ": " & $planned
+    let asked = ofTile()
+    doAssert asked == j2BadHeader, $released & ": " & $asked
     if released == wholeIndex:
       # Read again, the tiles are there again.
       doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok
-      doAssert plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature) ==
-        j2UnsupportedFeature and feature == j2fRgn, "tiles stay released"
+      doAssert ofTile() == j2UnsupportedFeature and feature == j2fRgn,
+        "tiles stay released"
 
 block anotherBudget:
   # A budget that the index is not charged to gives nothing back, and the index keeps its charge.

@@ -12,6 +12,8 @@
 ## from the first component in place of the output, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
 ## bypass or TERMALL let through by the packets.
+## `workOfATile` was seen to fail without any one of the charges for a component, for its levels and
+## for the precincts, and with the first of them behind `resolve`.
 ## `sourcesAreCharged` was seen to fail without the charge for the sources, and with it behind
 ## `refusal`.
 ## `rowsOfSpacedPictures` was seen to fail with a pixel spacing of 1 for every picture.
@@ -25,6 +27,11 @@
 ## with the first bytes of the file in place of all.
 ## `wrongSymbol` was seen to fail with a wrong symbol that ended the tile, with the planes above it
 ## not restored, and with the status not told.
+## Those of several tiles were seen to fail with the first tile judged alone, with the rows of the
+## whole output counted for each tile, with a tile without a usable part or styles judged, with the
+## one tile of a picture passed over, and with several tiles refused first or not at all.
+## `whatStandsInTheWay` was seen to fail with a fault of the request told before the components are
+## asked, and with it not told.
 ## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane, and
 ## `onlyPlanesAreHeld` with the rows of the output kept.
 
@@ -36,6 +43,7 @@ import
   ]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 from nimJPEG2000io/output {.all.} import emitAccepted
+from nimJPEG2000io/parts {.all.} import addTile
 from nimJPEG2000io/tile {.all.} import addRows, checkStyle
 import refpics
 from packetstreams import limitsOf
@@ -78,20 +86,7 @@ proc layOutChannels(picture: var Picture) =
   ) == j2Ok
 
 proc planned(picture: var Picture, options: J2kOptions) =
-  ## Plans the request. Several tiles are refused, but the plan is made.
-  var
-    budget = budgetOf()
-    feature: J2kFeature
-  let status = plan(
-    picture.canvas,
-    picture.styles,
-    options,
-    limitsOf(options),
-    budget,
-    picture.plan,
-    feature,
-  )
-  doAssert status == j2Ok or feature == j2fMultipleTiles, $status
+  doAssert plan(picture.canvas, options, limitsOf(options), picture.plan) == j2Ok
   picture.channels = Channels()
   for c in 0 ..< picture.canvas.components.len:
     picture.channels.sources.add direct(picture.canvas.components, c)
@@ -114,31 +109,34 @@ proc opened(file: string, options = J2kOptions()): Picture =
   result.planned(options)
 
 proc check(
-    picture: Picture, budget: var Budget
+    picture: Picture, budget: var Budget, standing = j2Ok
 ): tuple[status: J2kStatus, feature: J2kFeature] =
   result.status = checkTiles(
-    picture.canvas, picture.styles, picture.plan, picture.format, picture.channels,
-    budget, result.feature,
+    picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
+    picture.channels, standing, nil, budget, result.feature,
   )
 
 proc check(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
   var budget = budgetOf()
   picture.check(budget)
 
+func isAccepted(got: tuple[status: J2kStatus, feature: J2kFeature]): bool =
+  ## Whether nothing but the number of tiles is in the way.
+  got.status == j2Ok or got == (j2UnsupportedFeature, j2fMultipleTiles)
+
 proc counted(picture: Picture): int64 =
-  ## The least memory that is enough.
+  ## The least memory that is enough, of a picture whose tiles are accepted.
   var short = 0'i64 # Not enough.
   result = Ample
   while result - short > 1:
     let middle = short + (result - short) div 2
     var budget = budgetOf(memory = middle)
-    case picture.check(budget).status
-    of j2Ok:
+    let got = picture.check(budget)
+    if got.isAccepted:
       result = middle
-    of j2LimitReached:
-      short = middle
     else:
-      doAssert false, "only the memory is short here"
+      doAssert got.status == j2LimitReached, "only the memory is short here"
+      short = middle
     doAssert budget.freeMemory == middle, "memory stays charged"
 
 proc components(picture: Picture, tile = 0'i64): seq[TileComponent] =
@@ -273,7 +271,7 @@ proc sumOfOtherDepths() =
   doAssert bytes.counted - bytes.withDepths([8'i64, 12, 8]).counted == 3 * 61
 
 proc handMade(width: int64, tileWidth: int64, levels = 1): Picture =
-  ## A picture of tiles in a row, without a file, 64 samples high.
+  ## A picture of tiles in a row, without a file, 64 samples high. Each tile has a usable part.
   result.canvas = Canvas(
     image: Rect(x1: width, y1: 64),
     tileWidth: tileWidth,
@@ -293,6 +291,8 @@ proc handMade(width: int64, tileWidth: int64, levels = 1): Picture =
     hasQuant: true,
     quant: quant,
   )
+  for tile in 0 ..< ceilDiv(int(width), int(tileWidth)):
+    result.index.addTile TileParts(tile: uint16(tile), count: 1, usable: 1)
   result.planned(J2kOptions())
 
 proc through(picture: Picture, sources: openArray[ChannelSource]): Picture =
@@ -369,8 +369,8 @@ proc rowsOfSpacedPictures() =
         doAssert planes[c].layOut(tc.bounds, levels, tc.resolution, tc.window, budget) ==
           j2Ok
       doAssert addRows(
-        picture.canvas, picture.plan, picture.format, picture.channels.sources,
-        transform, counted,
+        picture.canvas, picture.plan, components, picture.format,
+        picture.channels.sources, transform, counted,
       ) == j2Ok
       let before = budget.freeMemory
       doAssert rows.emitAccepted(
@@ -431,7 +431,8 @@ proc hostileSources() =
     doAssert told(sources)[0] == j2Ok, $depth
 
 proc largestTileCounts() =
-  # The tiles are as wide as two blocks, so that all of one size have as many blocks.
+  # The tiles are as wide as two blocks, so that all of one size have as many blocks. The rows of
+  # the output are those of the tile.
   let whole = handMade(128, 128).counted
   doAssert handMade(320, 128).counted == whole, "tiles are not added up"
   # The image starts in the middle of the first tile, which is then the smaller one.
@@ -444,33 +445,180 @@ proc largestTileCounts() =
   last.planned(J2kOptions(region: J2kRect(x: 256, width: 64, height: 64)))
   doAssert last.counted < whole
 
+proc withOwn(picture: Picture, tile: int, own: CodingHeader): Picture =
+  result = picture
+  result.styles.tiles = @[TileCoding(id: uint16(tile), header: own)]
+
+proc rowsOfTheTile() =
+  ## The rows are as wide as the pixels that `emit` writes at once: those of the tile, or all of
+  ## them when a channel has fewer samples.
+  proc rows(picture: Picture): int64 =
+    picture.through(@[picture.channels.sources[0], picture.channels.sources[0]]).counted -
+      picture.counted
+
+  doAssert handMade(320, 128).rows == 2 * 128
+  var spaced = handMade(320, 128)
+  spaced.canvas.components.add Component(dx: 2, dy: 2, precision: 8)
+  spaced.planned(J2kOptions())
+  let second = direct(spaced.canvas.components, 1)
+  # A row of the pixels of both channels, and one of stored values.
+  doAssert spaced.counted - spaced.through([direct(spaced.canvas.components, 0)]).counted ==
+    2 * 320 + 160
+  doAssert spaced.through([second]).counted -
+    spaced.through([direct(spaced.canvas.components, 0)]).counted == 320 + 160
+
+proc everyTileIsAsked() =
+  ## The settings of its own that one tile among four has, wherever it lies.
+  let
+    row = handMade(512, 128)
+    main = row.styles.main
+    plain = row.counted
+  for tile in 0 .. 3:
+    let name = "tile " & $tile
+    var deeper = handMade(128, 128, levels = 3).styles.main
+    doAssert row.withOwn(tile, deeper).counted > plain, name & " with more levels"
+    var small = main
+    for r in 0 .. 1:
+      small.cod.coding.precincts[r] = Precinct(x: 4, y: 4)
+    small.cod.packets.layers = 2 # The states of all precincts are kept.
+    doAssert row.withOwn(tile, small).counted > plain, name & " with small precincts"
+    var bypass = main
+    bypass.cod.coding.blockFlags = {flagBypass}
+    doAssert row.withOwn(tile, bypass).check == (j2UnsupportedFeature, j2fBypass), name
+    # With no levels, it cannot be had at half the size.
+    var flat = row.withOwn(tile, handMade(128, 128, levels = 0).styles.main)
+    doAssert flat.check.isAccepted, name
+    flat.planned(J2kOptions(reduce: 1))
+    doAssert flat.check.status == j2InvalidRequest, name & " with fewer levels"
+    # Tiles 1 and 2 hold the region.
+    flat.planned(J2kOptions(reduce: 1, region: J2kRect(x: 130, width: 200, height: 9)))
+    doAssert (flat.check.status == j2InvalidRequest) == (tile in 1 .. 2), name
+
+proc tilesWithoutParts() =
+  ## Nothing is decoded of a tile without a usable part or without its settings, so nothing of it
+  ## is in the way. Without its one tile a picture is judged by the main header.
+  proc change(picture: var Picture, tile, kind: int) =
+    case kind
+    of 0:
+      picture.index.tiles[tile].usable = 0
+    of 1:
+      picture.index.tiles[tile].stylesLost = true
+    else:
+      let kept = picture.index.tiles
+      picture.index = PartIndex()
+      for own in kept:
+        if int(own.tile) != tile:
+          picture.index.addTile(TileParts(tile: own.tile, count: 1, usable: own.usable))
+
+  for kind in 0 .. 2:
+    for tile in 0 .. 2:
+      var deeper = handMade(320, 128)
+      deeper = deeper.withOwn(tile, handMade(128, 128, levels = 0).styles.main)
+      deeper.planned(J2kOptions(reduce: 1))
+      doAssert deeper.check.status == j2InvalidRequest
+      deeper.change(tile, kind)
+      doAssert deeper.check.isAccepted, "tile " & $tile & ", way " & $kind
+    var only = handMade(128, 128)
+    let counted = only.counted
+    only.change(0, kind)
+    doAssert only.counted == counted
+    only.styles.main.cod.packets.progression = progRlcp
+    doAssert only.check == (j2UnsupportedFeature, j2fRlcp), "way " & $kind
+
+proc severalTilesComeLast() =
+  ## Also after the memory, and wherever the request lies.
+  var row = handMade(320, 128)
+  doAssert row.check == (j2UnsupportedFeature, j2fMultipleTiles)
+  var short = budgetOf(memory = row.counted - 1)
+  doAssert row.check(short).status == j2LimitReached
+  row.planned(J2kOptions(region: J2kRect(x: 5, width: 9, height: 9)))
+  doAssert row.check == (j2UnsupportedFeature, j2fMultipleTiles)
+  row.styles.main.cod.packets.progression = progRlcp
+  doAssert row.check == (j2UnsupportedFeature, j2fRlcp)
+
 proc workIsLimited() =
   let picture = opened("rgb53.jp2")
   var none = budgetOf(work = 0)
   doAssert picture.check(none).status == j2LimitReached
   doAssert none.freeMemory == Ample, "memory stays charged"
 
+proc leastWork(picture: Picture): int64 =
+  ## The least work that is enough, of a picture whose tiles are accepted.
+  var short = 0'i64 # Not enough.
+  result = 1'i64 shl 30
+  while result - short > 1:
+    let middle = short + (result - short) div 2
+    var budget = budgetOf(work = middle)
+    if picture.check(budget).status == j2LimitReached:
+      short = middle
+    else:
+      result = middle
+
+proc workOfATile() =
+  ## A component of a tile costs 200 units and 25 a level, beside the 1 + 3 a level that `resolve`
+  ## charges for its steps, 40 for each precinct that is looked at, and 4 for its channel.
+  func expected(levels, precincts: int64): int64 =
+    200 + 25 * levels + (1 + 3 * levels) + 40 * precincts + 4
+
+  for levels in [0, 1, 5, 32]:
+    let one = handMade(128, 128, levels)
+    doAssert one.leastWork == expected(levels, levels + 1), $levels
+    if levels <= 5:
+      # With more, the tiles behind the first have no sample in the lowest ones.
+      doAssert handMade(5 * 128, 128, levels).leastWork == 5 * one.leastWork, $levels
+    var two = one
+    two.canvas.components.add two.canvas.components[0]
+    two.planned(J2kOptions())
+    doAssert two.leastWork == 2 * one.leastWork, $levels
+  # 128 by 64 samples: 8 by 4 precincts of 16 by 16 in resolution 1, 4 by 2 in resolution 0.
+  var small = handMade(128, 128)
+  for r in 0 .. 1:
+    small.styles.main.cod.coding.precincts[r] = Precinct(x: 4, y: 4)
+  doAssert small.leastWork == expected(1, 9 + 8)
+  # The first 200 are paid before the settings are looked at, which are missing here.
+  var none = handMade(128, 128)
+  none.styles = CodingSet()
+  var short = budgetOf(work = 199)
+  doAssert none.check(short).status == j2LimitReached
+  var enough = budgetOf(work = 200)
+  doAssert none.check(enough).status == j2BadHeader
+
 proc sourcesAreCharged() =
-  ## One unit for each source, before any is looked at.
+  ## Four units for each source, before any is looked at.
   func many(count: int): seq[ChannelSource] =
     for _ in 0 ..< count:
       result.add ChannelSource(column: NoColumn, depth: 8)
 
-  proc leastWork(picture: Picture): int64 =
-    var budget = budgetOf(work = result)
-    while picture.check(budget).status == j2LimitReached:
-      inc result
-      budget = budgetOf(work = result)
-
   let picture = opened("grey53.jp2")
   let one = picture.leastWork
-  doAssert picture.through(many(300)).leastWork - one == 299
+  doAssert picture.through(many(300)).leastWork - one == 4 * 299
   var absent = picture.through(many(300))
   absent.channels.sources[0].component = 7
-  var budget = budgetOf(work = one + 298)
+  var budget = budgetOf(work = one + 4 * 299 - 1)
   doAssert absent.check(budget).status == j2LimitReached,
     "looked at before it was paid for"
   doAssert absent.check.status == j2InvalidRequest
+
+proc whatStandsInTheWay() =
+  ## A fault of the request or its pixels is told, but after a component that cannot be had, of any
+  ## tile. The same goes for the memory of the records, and neither takes any.
+  proc told(picture: Picture, memory: int64, standing = j2Ok): J2kStatus =
+    var budget = budgetOf(memory = memory)
+    result = picture.check(budget, standing).status
+    doAssert budget.freeMemory == memory, "memory stays charged"
+
+  let plain = handMade(320, 128)
+  doAssert plain.told(0, j2InvalidRequest) == j2InvalidRequest
+  doAssert plain.told(0) == j2LimitReached
+  var other = plain.styles.main
+  other.changes = @[OrderChange()]
+  for tile in 0 .. 2:
+    let changed = plain.withOwn(tile, other)
+    doAssert changed.told(0, j2InvalidRequest) == j2UnsupportedFeature, $tile
+    doAssert changed.told(0) == j2UnsupportedFeature, $tile
+    var absent = changed
+    absent.index.tiles[tile].usable = 0
+    doAssert absent.told(0) == j2LimitReached, $tile
 
 template coding(picture: Picture): untyped =
   picture.styles.main.cod.coding
@@ -709,7 +857,7 @@ proc ownSettings() =
       coding.wavelet = wave97,
   )
   doAssert unlike.check == (j2UnsupportedFeature, j2fCoc)
-  doAssert TileUnsupportedFeatures == {j2fCoc}
+  doAssert TileUnsupportedFeatures == {j2fCoc, j2fMultipleTiles}
 
 proc decoded(
     picture: Picture,
@@ -931,7 +1079,13 @@ proc main*() =
   widerSpacing()
   hostileSources()
   largestTileCounts()
+  rowsOfTheTile()
+  everyTileIsAsked()
+  tilesWithoutParts()
+  severalTilesComeLast()
   workIsLimited()
+  workOfATile()
+  whatStandsInTheWay()
   sourcesAreCharged()
   stylesAreAsked()
   blockStyles()

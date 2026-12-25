@@ -5,6 +5,9 @@
 ## the sample limit of `outputSize`. Also with the channels' list charged twice by the entry module.
 ## `memoryOfOtherChannels` was seen to fail with the copy of the output's channels in `J2kInfo`
 ## charged by the number of components.
+## `workOfManyTiles` was seen to fail without the charge of `tileComponent`. `stopInAPeek` was seen to
+## fail with nothing asked, with a question before every tile, with one after the last tile, and
+## with the answer passed over.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -13,6 +16,7 @@ import
     [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile]
 import decoding except file, stream
 import peeking, refpics
+from packetstreams import limitsOf
 
 proc listsAndTile(data: string, memory: int64): J2kStatus =
   ## Whether `memory` holds what a decode has when its tile starts: the lists of the headers,
@@ -46,12 +50,14 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     canvas.components.len * sizeof(J2kComponent) +
       channels.sources.len * sizeof(J2kOutputChannel) + colours * sizeof(J2kColourSpace),
   )
-  step plan(canvas, styles, J2kOptions(), budget, request, feature)
+  step plan(canvas, J2kOptions(), limitsOf(), request)
   step pixelFormat(
     request.output, canvas.components, channels.sources, request.pixelSpacing, budget,
     format,
   )
-  step checkTiles(canvas, styles, request, format, channels, budget, feature)
+  step checkTiles(
+    canvas, styles, index, request, format, channels, j2Ok, nil, budget, feature
+  )
 
 proc hugeClaims() =
   # In little memory, so nothing is made for the samples or components a file only claims.
@@ -166,6 +172,86 @@ proc limits() =
   doAssert r.info.outputChannels.len == 1
   file().expect(j2Ok, options = J2kOptions(maxBytes: 150_000))
 
+func manyTiles(count, components: int): string =
+  ## Tiles of 1 by 9 points in a row, each with a tile-part without data.
+  result = siz(count, 9, newSeqWith(components, Grey8), tileWidth = 1) & Quant & Coding
+  for tile in 0 ..< count:
+    result.add "\xFF\x90\x00\x0A" & be(tile, 2) & be(14, 4) & "\x00\x01\xFF\x93"
+  result.add "\xFF\xD9"
+
+proc leastWork(data: string): int64 =
+  ## The smallest `maxWork` that is no limit for a peek at `data`.
+  least(
+    proc(work: int64): bool =
+      data.peek(J2kOptions(maxWork: work)).status != j2LimitReached
+  )
+
+proc workOfManyTiles() =
+  ## What a peek may do grows with the tiles and the components, not with the bytes of the file.
+  let
+    one = manyTiles(1, 20).leastWork
+    many = manyTiles(200, 20).leastWork
+  doAssert many - one in 199 * 20 * 225 .. 199 * 20 * 500, $(many - one)
+  manyTiles(200, 20).expect(j2LimitReached, options = J2kOptions(maxWork: many - 1))
+  manyTiles(200, 20).expect(
+    j2UnsupportedFeature, j2fMultipleTiles, options = J2kOptions(maxWork: many)
+  )
+  # A megabyte can claim 65,535 tiles of 16,384 components each. The default limit ends such a
+  # peek after some 14 million of these components, this one after 16 thousand.
+  manyTiles(3000, 200).expect(j2LimitReached, options = J2kOptions(maxWork: 5_000_000))
+
+proc stopInAPeek() =
+  ## It is asked between tiles, once for each 2^20 units.
+  const Step = 1 shl 20
+  var
+    asked = 0
+    last = high(int) ## The question that is answered with true.
+  let options = J2kOptions(
+    stop: proc(): bool {.gcsafe, raises: [].} =
+      {.cast(gcsafe).}:
+        inc asked
+        asked == last
+  )
+  # As many units for each tile as for the next.
+  let perTile = manyTiles(3, 300).leastWork - manyTiles(2, 300).leastWork
+  let data = manyTiles(50, 300)
+  let whole = data.expect(j2UnsupportedFeature, j2fMultipleTiles)
+  doAssert data.peek(options) == whole
+  let questions = int(49 * perTile div Step)
+  doAssert questions > 3 and asked == questions, $asked & " instead of " & $questions
+  for stopAt in [1, questions]:
+    asked = 0
+    last = stopAt
+    var told = data.expect(j2Stopped, options = options)
+    doAssert asked == stopAt, "asked again after it said true"
+    doAssert told.info == whole.info, "the headers are told"
+    # A decode is refused by the same look at the tiles.
+    asked = 0
+    var nothing: seq[byte]
+    told = decodeJ2k(data.toOpenArrayByte(0, data.high), nothing, options)
+    doAssert told.status == j2Stopped and asked == stopAt and told.written == 0
+  # Before a file is called cut.
+  asked = 0
+  last = 1
+  data[0 .. ^9].expect(j2Stopped, options = options)
+  # Also when what the pixels refuse is told last.
+  asked = 0
+  last = 1
+  let deep = data.replace("\x07\x01\x01", Deep)
+  deep.expect(j2UnsupportedFeature, j2fSampleDepth)
+  deep.expect(j2Stopped, options = options)
+  doAssert asked == 1
+  # A tile that takes more than a step has one question behind it, and the last has none.
+  asked = 0
+  last = high(int)
+  let large = manyTiles(3, 4000)
+  doAssert large.leastWork > 3 * Step
+  large.expect(j2UnsupportedFeature, j2fMultipleTiles, options = options)
+  doAssert asked == 2
+  asked = 0
+  manyTiles(1, 4000).expect(j2Ok, options = options)
+  doAssert asked == 0, "a picture of one tile"
+
 proc main*() =
   hugeClaims()
   listsAreCharged()
@@ -173,6 +259,8 @@ proc main*() =
   memoryOfOtherChannels()
   memoryOfASample()
   limits()
+  workOfManyTiles()
+  stopInAPeek()
 
 when isMainModule:
   main()

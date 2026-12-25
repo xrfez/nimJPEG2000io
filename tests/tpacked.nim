@@ -112,7 +112,7 @@ proc refusal(r: Opened, tile: int): J2kFeature =
     tc: TileComponent
     feature: J2kFeature
   doAssert initBudget(Ample, Ample, Ample, budget) == j2Ok
-  discard plan(r.canvas, r.styles, J2kOptions(), limitsOf(), budget, plan, feature)
+  doAssert plan(r.canvas, J2kOptions(), limitsOf(), plan) == j2Ok
   let status =
     plan.tileComponent(r.canvas, r.styles, int64(tile), 0, budget, tc, feature)
   doAssert status in {j2Ok, j2UnsupportedFeature}, $status

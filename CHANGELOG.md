@@ -18,6 +18,13 @@
 - `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
 - Pictures whose tile is split into several tile-parts decode. When a part is missing, damaged or out of
   order, the picture is made from the parts before it.
+- A picture of several tiles is still refused, but `j2fMultipleTiles` is now told last: a peek first names what
+  else is in the way in any tile that the request touches, such as the packet order.
+- `peekJ2k` asks `stop` too, between two tiles, and can end with `j2Stopped`. `info` then holds what the headers
+  told.
+- `maxWork` counts more for each component of each tile, so that many tiny tiles cannot keep a peek busy for
+  minutes: some 250 to 13,000 units, depending on levels and precincts. A picture of one tile with three
+  components and five levels takes 1,656 units more in a peek, and 2,631 in a decode.
 - `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
 
 ## 0.1.0 - 2026-12-25

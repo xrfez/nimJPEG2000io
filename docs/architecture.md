@@ -35,7 +35,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `packets.nim` reads the packet headers of a tile, layer by layer and precinct by precinct, and keeps where the bytes of each needed code-block lie, a span for each layer that brings some. It takes the tile's packets as a list of spans of the file, one for each tile-part, and joins nothing. With several layers it keeps the tag trees and block states of every precinct to the end of the tile, with one layer those of the precinct at hand. It imports `packetcounts.nim`, takes the shape of each precinct and the sizes it charges from there, and exports its `packetMemory`, `TileBlock` and `PacketsUnsupportedFeatures` again, so that a caller needs `packets.nim` alone.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
-- `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
+- `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
   precincts and blocks it needs. It refuses a tile whose packet headers stand apart from its packets or whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
@@ -43,7 +43,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette. A component with fewer samples than there are pixels goes through all of that at its own width, and the stored bytes are repeated after it.
 - `rows.nim` counts, charges and holds the rows that `output.nim` works in.
-- `tile.nim` asks each stage of a tile for what it refuses, and adds up the memory they hold together.
+- `tile.nim` goes over the tiles that a request touches and that have packets to decode, asks each stage for what it refuses, and adds up the memory they hold together. The largest tile counts. A picture of several tiles is refused here, after everything else.
 - `decode.nim` runs the stages of a tile, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
 
 ## The order of the stages
@@ -55,10 +55,13 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 4. `parts.nim`: the tile-parts, the coding styles and packet orders of single tiles, and where the packet
    headers stand that are not in the packets.
 5. `channels.nim`: what each channel is and where it comes from.
-6. `layout.nim`: the region and reduction, checked against the headers.
+6. `layout.nim`: the region and reduction, checked against the size, and the tiles they touch.
 7. `pixels.nim`: how the channels lie in the caller's buffer.
-8. `tile.nim`: what the output, the packets, their order and the coding passes refuse, and whether the memory
-   a tile takes is within the limit. Each stage counts its own memory; only the sum is made here.
+8. `tile.nim`, for each of these tiles, with `stop` asked between two of them: its settings, also that it has
+   fewer levels than the request skips, what the output, the packets, their order and the coding passes refuse,
+   and the memory it takes. Each stage counts its own memory; only the sum is made here. The largest tile has
+   to be within the limit. What the settings of a component refuse is told before a reduction above the levels
+   of the main header and before what `pixels.nim` refuses, and then nothing else is asked.
    Components of different wavelets are refused here, because `output.nim` takes one sample type.
 
 A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
@@ -81,8 +84,9 @@ buffer untouched. A fault in the packets ends step 1, and the others go on with 
 block with a wrong segmentation symbol keeps the bit-planes above it, and the tile goes on. The first fault is
 the status. The driver has no formula of its own: each belongs to a stage.
 
-`outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size, that pixel spacing
-and that number of levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.
+`outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that pixel spacing
+with the same `layout.nim` and `pixels.nim`, so that both calls give one size, and compares the reduction with
+the levels itself.
 
 ## Layers and import rules
 The library uses the standard library only, and no module reads a file or the clock: the caller hands in the
