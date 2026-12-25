@@ -14,8 +14,9 @@ type PixelFormat* = object
   width*, height*: int64 ## Size in pixels.
   channels*: seq[J2kOutputChannel] ## In the order they are stored.
   pixelStride*: int64 ## Bytes from one pixel to the next.
-  rowStride*: int64 ## Bytes from one row to the next.
-  totalBytes*: int64 ## Bytes of the whole picture. Zero for an empty one.
+  rowStride*: int64 ## Bytes from one row to the next. Zero when beyond int64.
+  totalBytes*: int64
+    ## Bytes of the whole picture. Zero for an empty one, and when beyond int64.
 
 func sampleBytes(depth: int64): int64 =
   # T.800 Table A.11 allows depths of 1 to 38 bits. Zero stands for any other depth.
@@ -60,7 +61,10 @@ func pixelFormat*(
   ## An empty rectangle gives a layout of zero bytes. Reversed or negative bounds return
   ## `j2InvalidRequest`. No channels, or a depth outside 1 to 38, return `j2BadHeader`. More
   ## samples than the budget has left, or a size beyond int64, return `j2LimitReached`.
-  ## On failure, leaves `budget` and `format` unchanged.
+  ##
+  ## On `j2LimitReached`, `format` is filled all the same, with zero for a `rowStride` or
+  ## `totalBytes` beyond int64. Any other failure leaves `format` unchanged, and every failure
+  ## leaves `budget` unchanged.
   if output.x0 < 0 or output.y0 < 0 or output.x1 < output.x0 or output.y1 < output.y0:
     result = j2InvalidRequest
   else:
@@ -69,13 +73,14 @@ func pixelFormat*(
     var pixelStride, rowStride, totalBytes: int64
     result = pixelBytes(channels, pixelStride)
     if result == j2Ok:
+      # Only a limit can stop these three steps. A size past int64 leaves its variable at zero.
       result = checkedMul(width, pixelStride, rowStride)
-    if result == j2Ok:
-      result = checkedMul(rowStride, height, totalBytes)
-    if result == j2Ok:
-      # A sample takes at least one byte, so this product is at most totalBytes.
-      result = budget.charge(costOutputSamples, width * height * int64(channels.len))
-    if result == j2Ok:
+      if result == j2Ok:
+        result = checkedMul(rowStride, height, totalBytes)
+      if result == j2Ok:
+        # A sample takes at least one byte, so this product is at most totalBytes.
+        result = budget.charge(costOutputSamples, width * height * int64(channels.len))
+      # Also past a limit: the layout of a picture too large to decode can still be told.
       format = PixelFormat(
         width: width,
         height: height,

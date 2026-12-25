@@ -1,7 +1,8 @@
 ## Checks how channels are packed into pixels and rows, the sample limit, and which layouts are
 ## named as not built. Without pixels.nim the import fails. Dropping a rectangle, channel, depth,
 ## overflow or budget check accepts a layout refused here, and dropping a name from
-## PixelsUnsupportedFeatures, or the test for it, loses a refusal.
+## PixelsUnsupportedFeatures, or the test for it, loses a refusal. Filling the format only on
+## success loses the layout of a picture past a limit.
 
 import std/assertions
 import nimJPEG2000io/[budget, grid, pixels, types]
@@ -76,28 +77,62 @@ proc testSampleLimit() =
     var format: PixelFormat
     doAssert pixelFormat(sized(4, 3), channels, budget, format) == expected,
       "Wrong outcome at limit " & $limit
+    doAssert format == formatOf(sized(4, 3), channels),
+      "The layout is the same on both sides of the limit"
     if expected == j2Ok:
       doAssert budget.charge(costOutputSamples, limit - 24) == j2Ok
       doAssert budget.charge(costOutputSamples, 1) == j2LimitReached,
         "Every output sample is charged once"
     else:
-      doAssert format == PixelFormat(), "A refusal leaves the format unchanged"
       doAssert budget.charge(costOutputSamples, limit) == j2Ok,
         "A refusal leaves the budget unchanged"
+
+proc testLayoutPastLimit() =
+  const limit = 1'i64 shl 26
+  let rgb = [channel(8), channel(8), channel(8)]
+  var budget = sampleBudget(limit)
+  # What an earlier picture left in the record must not show through.
+  var format = formatOf(sized(1, 1), [channel(38)])
+  doAssert pixelFormat(sized(20_000, 20_000), rgb, budget, format) == j2LimitReached
+  doAssert format ==
+    PixelFormat(
+      width: 20_000,
+      height: 20_000,
+      channels: @[
+        J2kOutputChannel(offset: 0, depth: 8, bytes: 1),
+        J2kOutputChannel(offset: 1, depth: 8, bytes: 1),
+        J2kOutputChannel(offset: 2, depth: 8, bytes: 1),
+      ],
+      pixelStride: 3,
+      rowStride: 60_000,
+      totalBytes: 1_200_000_000,
+    ), "A picture past the sample limit still has its whole layout"
+  doAssert budget.charge(costOutputSamples, limit) == j2Ok,
+    "A refusal leaves the budget unchanged"
 
 proc testOverflow() =
   # The budget allows every count an int64 can hold, so only the arithmetic can refuse.
   const side = (1'i64 shl 32) - 1
-  for (output, depth) in [
-    (sized(side, side), 33'i64), # The picture's bytes pass an int64.
-    (sized(side, side), 8'i64), # So do its samples.
-    (sized(high(int64), 1), 33'i64), # A single row does.
+  for (output, depth, bytes, rowStride) in [
+    # The picture's bytes pass an int64, with one byte a sample or eight.
+    (sized(side, side), 33'i64, 8'i64, 8 * side),
+    (sized(side, side), 8'i64, 1'i64, side),
+    # A single row does.
+    (sized(high(int64), 1), 33'i64, 8'i64, 0'i64),
   ]:
     var budget = sampleBudget(high(int64))
-    var format: PixelFormat
+    var format = formatOf(sized(1, 1), [channel(16), channel(16)])
     doAssert pixelFormat(output, [channel(depth)], budget, format) == j2LimitReached,
       "A size beyond int64 must not wrap"
-    doAssert format == PixelFormat()
+    doAssert format ==
+      PixelFormat(
+        width: output.x1,
+        height: output.y1,
+        channels: @[J2kOutputChannel(depth: depth, bytes: bytes)],
+        pixelStride: bytes,
+        rowStride: rowStride,
+        totalBytes: 0,
+      ), "What fits an int64 is told, and the rest is zero"
     doAssert budget.charge(costOutputSamples, high(int64)) == j2Ok
   doAssert formatOf(sized(high(int64), 1), [channel(8)]).totalBytes == high(int64)
 
@@ -114,8 +149,9 @@ proc testEmptyRectangle() =
       "An empty picture still has a pixel layout"
 
 proc testInvalidInput() =
+  let before = formatOf(sized(2, 2), [channel(8)])
   var budget = sampleBudget(100)
-  var format: PixelFormat
+  var format = before
   for output in [
     Rect(x0: 2, x1: 1, y1: 1),
     Rect(y0: 2, x1: 1, y1: 1),
@@ -135,7 +171,7 @@ proc testInvalidInput() =
   for depth in [low(int64), -1, 0, 39, high(int64)]:
     doAssert pixelFormat(sized(1, 1), [channel(8), channel(depth)], budget, format) ==
       j2BadHeader, "No such depth: " & $depth
-  doAssert format == PixelFormat()
+  doAssert format == before, "Invalid input leaves the format unchanged"
   doAssert budget.charge(costOutputSamples, 100) == j2Ok,
     "Invalid input leaves the budget unchanged"
 
@@ -188,6 +224,7 @@ proc main*() =
   testDepths()
   testChannelCounts()
   testSampleLimit()
+  testLayoutPastLimit()
   testOverflow()
   testEmptyRectangle()
   testInvalidInput()
