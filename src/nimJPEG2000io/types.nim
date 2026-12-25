@@ -27,35 +27,20 @@ type
     # Image and tile geometry (T.800 A.4.2 and A.5.1).
     j2fMultipleTiles = "images with multiple tiles"
     j2fMultipleTileParts = "tiles split into multiple parts"
-    j2fComponentCount = "component counts other than one or three"
     j2fSampleDepth = "sample depths of more than 16 bits"
-    j2fSignedSamples = "signed samples"
-    j2fMixedDepths = "mixed component bit depths"
     j2fSubsampling = "subsampled components"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fTileCod = "tile-specific coding defaults (COD)"
     j2fMultipleLayers = "multiple quality layers"
     j2fRlcp = "RLCP packet order"
     j2fRpcl = "RPCL packet order"
     j2fPcrl = "PCRL packet order"
     j2fCprl = "CPRL packet order"
     j2fPoc = "packet order changes (POC)"
-    j2fPrecinctSizes = "explicit precinct sizes"
     j2fBypass = "selective arithmetic coding bypass (BYPASS)"
-    j2fReset = "resetting coding contexts after each pass (RESET)"
     j2fTermAll = "termination after every coding pass (TERMALL)"
-    j2fVerticallyCausal = "vertically causal coding contexts (VSC)"
-    j2fPredictableTermination = "predictable coding termination (PTERM)"
-    j2fSegmentationSymbols = "segmentation symbols (SEGSYM)"
     # Functional, pointer, and packet marker segments (T.800 A.6 to A.8).
     j2fCoc = "component-specific coding styles (COC)"
     j2fRgn = "regions of interest encoded with Maxshift (RGN)"
-    j2fTileQcd = "tile-specific quantisation defaults (QCD)"
-    j2fDerivedQuantization = "scalar derived quantisation"
-    j2fQcc = "component-specific quantisation (QCC)"
-    j2fTlm = "tile-part lengths in the main header (TLM)"
-    j2fPlm = "packet lengths in the main header (PLM)"
-    j2fPlt = "packet lengths in a tile-part header (PLT)"
     j2fPpm = "packed packet headers in the main header (PPM)"
     j2fPpt = "packed packet headers in a tile-part (PPT)"
     j2fSop = "start-of-packet markers (SOP)"
@@ -66,9 +51,6 @@ type
     j2fChannelDefinition = "explicit channel definitions (cdef)"
     j2fOpacity = "opacity channels"
     j2fPremultipliedOpacity = "premultiplied opacity channels"
-    j2fSycc = "the sYCC colour space"
-    j2fIccProfile = "embedded ICC colour profiles"
-    j2fOtherColourSpace = "the specified colour space"
     j2fBroadcast = "the JPEG 2000 broadcast media format"
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
@@ -101,8 +83,8 @@ const
     ## Limit used when maxHeight is zero: 2^32 - 1 points on the reference grid.
   DefaultMaxSamples* = 67_108_864'i64
     ## Limit used when maxSamples is zero: 2^26 output samples.
-  DefaultMaxBytes* = 536_870_912'i64
-    ## Limit used when maxBytes is zero: 512 MiB of live workspace.
+  DefaultMaxBytes* = 1_073_741_824'i64
+    ## Limit used when maxBytes is zero: 1 GiB of live workspace.
   DefaultMaxWork* = 4_294_967_296'i64
     ## Limit used when maxWork is zero: 2^32 decoding work units.
 
@@ -145,7 +127,7 @@ type
       ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
       ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
       ## output sample today (8 without a wavelet level), and up to 28 with the smallest
-      ## code-blocks. At 19 the default ends at 28 million samples, before DefaultMaxSamples.
+      ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
       ## A decode can reach the limit after a peek did not: the lists that grow with the packets
       ## are in no header. `written` is then 0.
     maxWork*: int64
