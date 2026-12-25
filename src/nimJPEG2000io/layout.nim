@@ -4,7 +4,7 @@
 ## here: a module that allocates counts and charges its own, and the module that runs a tile
 ## adds the counts up.
 
-import ./[budget, coding, grid, lift53, lift97, tables, types]
+import ./[budget, coding, grid, lift53, lift97, sampling, tables, types]
 
 const LayoutUnsupportedFeatures* =
   {j2fMultipleTiles, j2fPpm, j2fPpt, j2fPoc, j2fRgn, j2fPart2AnnexA, j2fPart2AnnexL}
@@ -21,9 +21,13 @@ type
     reduce*: int ## Resolution levels to skip.
     output*: Rect
       ## The region in output pixels: each bound divided by `pixelSpacing` of the canvas and by
-      ## 2^reduce, rounded up. Empty when the region lies between two pixels. A component spaced
-      ## wider than the pixels has fewer samples there, those of its `TileComponent.window`;
-      ## `pixels.refusal` refuses to write such a picture.
+      ## 2^reduce, rounded up. Empty when the region lies between two pixels. In a component
+      ## spaced wider than the pixels several of them show one sample: `sampling.sampleOf` tells
+      ## which, and `TileComponent.window` holds them all. `pixels.refusal` refuses to write such
+      ## a picture.
+    pixelSpacing*: int64
+      ## That of the canvas. The spacing of a component divided by it is the number of pixels
+      ## that show one sample, along each axis and at every reduction.
     tiles*: TileRange ## The tiles the region touches.
 
   TileComponent* = object ## What a request needs of one tile-component.
@@ -31,8 +35,11 @@ type
     bounds*: Rect ## The whole tile-component, in its samples.
     resolution*: int ## The highest resolution to decode.
     window*: Rect
-      ## The wanted samples of that resolution, in its coordinates: those that stand on points of
-      ## the region. Empty when the component has none there.
+      ## The samples of that resolution that the pixels of `Plan.output` show, in its coordinates,
+      ## as far as they lie in this tile. Each pixel shows the last sample at or before it, on
+      ## the output grid, and those before the picture's first sample show that one. So the first
+      ## sample can stand left of or above the output. Empty for an empty output, and for a
+      ## component without any sample.
     windows*: BandWindows
       ## The coefficients to decode in each band: what the wavelet reaches from `window`.
 
@@ -116,6 +123,38 @@ func styleRefusal(style: Style, feature: var J2kFeature): J2kStatus =
   else:
     result = j2Ok
 
+func clip(r, bounds: Rect): Rect =
+  Rect(
+    x0: clamp(r.x0, bounds.x0, bounds.x1),
+    y0: clamp(r.y0, bounds.y0, bounds.y1),
+    x1: clamp(r.x1, bounds.x0, bounds.x1),
+    y1: clamp(r.y1, bounds.y0, bounds.y1),
+  )
+
+func sampleWindow(
+    plan: Plan, canvas: Canvas, component: int64, levels: int, tc: var TileComponent
+): J2kStatus =
+  ## Fills `tc.window`, from the bounds and the resolution that stand in `tc`.
+  let sampling = canvas.components[int(component)]
+  let spacing = plan.pixelSpacing
+  # Judged before the division: a hand-built plan can hold any number.
+  if spacing < 1 or sampling.dx mod spacing != 0 or sampling.dy mod spacing != 0:
+    result = j2InvalidRequest
+  else:
+    var whole, samples, ofTile: Rect
+    # The first sample of the picture, not that of the tile, is the one that pixels before it
+    # repeat. T.800 B-12 and B-14.
+    result = componentRect(canvas, component, whole)
+    if result == j2Ok:
+      result = resolutionRect(whole, levels, tc.resolution, samples)
+    if result == j2Ok:
+      result = resolutionRect(tc.bounds, levels, tc.resolution, ofTile)
+    if result == j2Ok:
+      let shown = samplesOf(
+        plan.output, sampling.dx div spacing, sampling.dy div spacing, samples
+      )
+      tc.window = clip(shown, ofTile)
+
 proc tileComponent*(
     plan: Plan,
     canvas: Canvas,
@@ -128,14 +167,19 @@ proc tileComponent*(
   ## Works out what the plan needs of one tile-component. `canvas` and `styles` are the ones the
   ## plan was made from. The style is resolved here, which charges its work to `budget`.
   ##
-  ## An absent tile or component, or fewer levels than the plan skips, return
-  ## `j2InvalidRequest`. A tile with packet headers in PPM or PPT or with changes of the packet
-  ## order, a Part 2 wavelet and a region of interest, with a shift or of Part 2, return
-  ## `j2UnsupportedFeature` with the name in `feature`. A bad tile lattice, a bad spacing or depth
-  ## of this component and a style that does not resolve return `j2BadHeader`, a budget without the
-  ## work to resolve it `j2LimitReached`. On failure `tc` is unchanged.
+  ## The window holds the samples that the pixels of `plan.output` show: with k pixels to a
+  ## sample along an axis, pixel m shows sample m div k, held within the samples that the
+  ## component has in the whole picture at that resolution. A region that starts between two
+  ## samples needs the one before it.
+  ##
+  ## An absent tile or component, fewer levels than the plan skips, or a `plan.pixelSpacing` that
+  ## does not divide the component's spacing, return `j2InvalidRequest`. A tile with packet headers
+  ## in PPM or PPT or with changes of the packet order, a Part 2 wavelet and a region of interest,
+  ## with a shift or of Part 2, return `j2UnsupportedFeature` with the name in `feature`. A bad tile
+  ## lattice, a bad spacing or depth of this component and a style that does not resolve return
+  ## `j2BadHeader`, a budget without the work to resolve it `j2LimitReached`. On failure `tc` is
+  ## unchanged.
   var part: TileComponent
-  var wanted: Rect
   var reach = 0'i64
   result = tileComponentRect(canvas, tile, component, part.bounds)
   if result == j2Ok:
@@ -145,20 +189,13 @@ proc tileComponent*(
   if result == j2Ok:
     result = waveletReach(part.style.coding.wavelet, reach, feature)
   if result == j2Ok:
-    result = tileWindow(canvas, tile, plan.region, wanted)
-  if result == j2Ok:
     let levels = int(part.style.coding.levels)
-    var samples: Rect
     # Judged before the subtraction, which a hand-built plan could overflow.
     if plan.reduce notin 0 .. levels:
       result = j2InvalidRequest
     else:
       part.resolution = levels - plan.reduce
-      # T.800 B-12, with the region clipped to the tile in place of the tile.
-      result = sampleRect(canvas, component, wanted, samples)
-    if result == j2Ok:
-      # T.800 B-14. Rounding up twice gives the samples that are left on points of the region.
-      result = resolutionRect(samples, levels, part.resolution, part.window)
+      result = plan.sampleWindow(canvas, component, levels, part)
     if result == j2Ok:
       result = bandWindows(
         part.bounds, levels, part.resolution, part.window, reach, part.windows
@@ -217,6 +254,11 @@ func locate(canvas: Canvas, options: J2kOptions, plan: var Plan): J2kStatus =
     # This refuses reductions outside 0..32.
     result = outputRect(canvas, plan.region, options.reduce, plan.output)
   if result == j2Ok:
+    plan.pixelSpacing = canvas.pixelSpacing
+    # This holds every sample that is needed while a picture has one tile. A sample lies in the
+    # tile of its own reference point, so with several tiles the first pixels of one can show a
+    # sample of the tile to the left or above: decoding them takes the range here from the
+    # region widened to the points of the samples in the windows.
     result = tilesTouched(canvas, plan.region, plan.tiles)
 
 func checkSide(size, value, defaultLimit: int64): J2kStatus =
@@ -269,7 +311,7 @@ proc plan*(
   ##
   ## A region narrower or lower than `pixelSpacing` of the canvas times 2^reduce can hold no pixel:
   ## the status is j2Ok and the output empty. A component with a wider spacing can have no sample
-  ## in a region where another has some: the status is j2Ok and its window empty.
+  ## in the whole picture where another has some: the status is j2Ok and its window empty.
   ##
   ## `plan` is filled as well on `j2LimitReached` and `j2UnsupportedFeature`, so that the output of
   ## a refused picture can be told. Other failures leave it unchanged.
