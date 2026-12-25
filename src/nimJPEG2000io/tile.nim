@@ -149,6 +149,9 @@ proc checkTile(
   ## Fills `components` with those of `tile`, asks each stage, and counts the tile's memory.
   result = plan.tileComponents(canvas, styles, tile, budget, components, feature)
   if result == j2Ok:
+    # A file can name very many sources, and every tile has them walked.
+    result = budget.charge(costWork, int64(channels.sources.len))
+  if result == j2Ok:
     result = refusal(
       canvas.components, channels.sources, components[0].style.transform, feature
     )
@@ -196,7 +199,7 @@ proc checkTiles*(
   ## the blocks' spans, and the bytes of a block that several packets bring.
   ##
   ## The memory is charged and given back, so that `budget` has as much left as before. The work
-  ## to resolve each style stays charged.
+  ## stays charged: that to resolve each style, and one unit a tile for each source.
   ##
   ## Returns, for the first tile where one applies:
   ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for

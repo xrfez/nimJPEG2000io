@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Pictures with a palette, with components mapped to channels, with colours in another order than R, G, B and
+  with opacity decode. The channels come out in the file's order, nothing is moved, multiplied or divided, and
+  `info.channels` tells [which channel is which](docs/guide/decode.md#which-channel-is-which). A program that
+  took the first three channels for R, G and B has to look there now.
+- `j2fPalette`, `j2fComponentMapping`, `j2fChannelDefinition`, `j2fOpacity` and `j2fPremultipliedOpacity` are
+  gone from `J2kFeature`: no picture is refused for them any more.
 - Pictures whose components have different spacings decode, such as colour at half size (4:2:0, 4:2:2).
   Each sample is repeated, unchanged, over the pixels it covers; nothing is smoothed.
   `J2kOutputChannel.xRepeat` and `yRepeat` tell over how many, across and down: [colour at half

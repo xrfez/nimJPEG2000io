@@ -89,17 +89,12 @@ proc check(
   var
     budget: Budget
     channels: Channels
-    feature: J2kFeature
   doAssert initBudget(memory, work, 0, budget) == j2Ok
-  result = readChannels(data, wrapper, canvas, budget, channels, feature)
-  doAssert result in {j2Ok, j2UnsupportedFeature, j2BadBox, j2CutData, j2LimitReached}
+  result = readChannels(data, wrapper, canvas, budget, channels)
+  doAssert result in {j2Ok, j2BadBox, j2CutData, j2LimitReached}
   doAssert result != j2CutData or (wrapper.cut and wrapper.form == j2wJpx)
-  if result == j2UnsupportedFeature:
-    doAssert feature in ChannelsUnsupportedFeatures
-  else:
-    doAssert feature == j2fUnspecified
   checkSources(channels, canvas, data.len)
-  if result in {j2Ok, j2UnsupportedFeature}:
+  if result == j2Ok:
     checkDefinitions(channels)
   else:
     doAssert channels.definitions.len == 0

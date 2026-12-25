@@ -47,7 +47,43 @@ two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 6
 `info.colourSpaces` says what the channels mean. It is empty for a bare codestream. For an ICC profile
 (`j2cIcc`), `iccProfile.offset` and `iccProfile.len` say where the profile stands in the bytes you gave.
 
-`info.channels` says which channel is a colour and which is opacity.
+## Which channel is which
+
+`info.channels` says what each channel holds: `index` is its place in `info.outputChannels`, `kind` says
+whether it is a colour or opacity, and `association` gives the number of the colour. A file can store its
+channels in any order, such as B, G, R, and they come out in that order. In an sRGB picture the colours 1, 2
+and 3 are R, G and B:
+
+```nim fragment
+var places = [-1, -1, -1] # of R, G and B in `info.outputChannels`
+for channel in info.channels:
+  if channel.kind == j2chColour and channel.association in 1'u16 .. 3'u16:
+    places[int(channel.association) - 1] = int(channel.index)
+if -1 in places:
+  quit "This picture does not name three colours."
+for place in places:
+  let channel = info.outputChannels[place]
+  echo sample(pixels, at + int(channel.offset), channel)
+```
+
+A grey picture has colour 1 alone. A bare codestream names nothing: every `kind` is `j2chUnspecified`, and
+what the channels mean, you have to know.
+
+A palette is already looked up: you get its colours, not the numbers of its entries.
+
+## Opacity
+
+A channel of kind `j2chOpacity` or `j2chPremultipliedOpacity` says how opaque a pixel is, from 0 for not at
+all to `2^depth - 1` for fully. It is usually the last channel, but look at `index`. Its `association` says
+what it belongs to: 0 is the whole picture, and any other number up to 65534 the colour of that number alone.
+One channel can have several rows in `info.channels`, one for each colour it belongs to.
+
+The samples are those of the file, and nothing is blended. To show the picture over a background, with the
+opacity `a` as a number from 0 to 1:
+
+- `j2chOpacity`: the colours are stored as they are. A pixel is `colour * a + background * (1 - a)`.
+- `j2chPremultipliedOpacity`: the colours are already multiplied by `a`. A pixel is
+  `colour + background * (1 - a)`.
 
 ## Colour at half size
 
@@ -57,8 +93,9 @@ over the pixels it covers. Nothing is smoothed, so colour edges look blocky when
 `xRepeat` and `yRepeat` say over how many pixels across and down; both are 1 when each pixel has a sample of
 its own.
 
-To get a channel's stored samples alone, take the pixels where the position counted from the picture's
-origin is a multiple of both. They are the samples of the file, and the pixels to their right and below
+To get a channel's stored samples alone, take the pixels whose position on the output grid is a multiple of
+both: `info.output.x` plus the column and `info.output.y` plus the row, not counted from the picture's corner.
+They are the samples of the file, and the pixels to their right and below
 repeat them.
 
 ```nim fragment

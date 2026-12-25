@@ -6,13 +6,6 @@ import ./[budget, grid, jp2, jpx, source, types]
 
 const
   NoColumn* = -1 ## The column of a channel that is a component as it stands.
-  ChannelsUnsupportedFeatures* = {
-    j2fPalette, j2fComponentMapping, j2fChannelDefinition, j2fOpacity,
-    j2fPremultipliedOpacity,
-  }
-    ## What `readChannels` tells and no stage decodes yet: a channel from a palette,
-    ## channels that are not the components in their order, colours in another order, and
-    ## opacity of either sort.
 
   MaxEntries = 1024'u16 # T.800 Table I.12.
   MaxColumns = 255
@@ -21,8 +14,7 @@ const
   PaletteMapping = 1'u8
   MappingLen = 4 # CMP, MTYP and PCOL.
   DefinitionLen = 6 # Cn, Typ and Asoc.
-  WholePicture = 0'u16 # T.800 Table I.17.
-  NoAssociation = high(uint16)
+  NoAssociation = high(uint16) # T.800 Table I.17.
   ClaimBytes = 12
     # A claim, and its share of the buffer half as long that `sort` allocates.
   HolderBits = 18 # Of a claim: a channel's number and its kind.
@@ -391,61 +383,20 @@ proc listWithOpacity(
     elif kind == LastPremultipliedOpacity:
       definitions[last] = J2kChannel(index: last, kind: j2chPremultipliedOpacity)
 
-func usesPalette(sources: seq[ChannelSource]): bool =
-  result = false
-  for source in sources:
-    if source.column != NoColumn:
-      return true
-
-func inPlace(sources: seq[ChannelSource], components: int): bool =
-  ## Whether the channels are the components, each in its place.
-  result = sources.len == components
-  for i, source in sources:
-    if source.component != i:
-      return false
-
-func inColourOrder(definitions: seq[J2kChannel]): bool =
-  ## Whether every channel that holds one certain colour stands in that colour's place.
-  result = true
-  for row in definitions:
-    if row.kind == j2chColour and row.association notin [WholePicture, NoAssociation]:
-      if int64(row.association) != row.index + 1:
-        return false
-
-func has(definitions: seq[J2kChannel], kind: J2kChannelKind): bool =
-  result = false
-  for row in definitions:
-    if row.kind == kind:
-      return true
-
-func checkBuilt(
-    channels: Channels, components: int, feature: var J2kFeature
-): J2kStatus =
-  result = j2UnsupportedFeature
-  if channels.sources.usesPalette:
-    feature = j2fPalette
-  elif not channels.sources.inPlace(components):
-    feature = j2fComponentMapping
-  elif not channels.definitions.inColourOrder:
-    feature = j2fChannelDefinition
-  elif channels.definitions.has(j2chOpacity):
-    feature = j2fOpacity
-  elif channels.definitions.has(j2chPremultipliedOpacity):
-    feature = j2fPremultipliedOpacity
-  else:
-    result = j2Ok
-
 proc readChannels*(
     data: openArray[byte],
     wrapper: Wrapper,
     canvas: Canvas,
     budget: var Budget,
     channels: var Channels,
-    feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Fills `channels` anew from the boxes that `unwrap` recorded for the same `data`, and from
   ## a valid `canvas`. Without boxes, component i is channel i. In a bare codestream all
   ## channels are unspecified.
+  ##
+  ## With a cmap box the channels stand in the order of its entries, any number of them for one
+  ## component, and a component may have none. What a channel is, a colour in any order or
+  ## opacity, does not change its place.
   ##
   ## Without a cdef box channel i holds colour i + 1, up to the number of colours of
   ## `wrapper.colour`. That is 1 for grey, 4 for CMYK and 3 for sRGB, sYCC and the like, for
@@ -471,25 +422,19 @@ proc readChannels*(
   ## unit and 12 bytes a row, and that memory is given back. A JPX file's rows are not
   ## compared.
   ##
-  ## - `j2UnsupportedFeature`: `channels` is complete, but decoding it takes `feature`, one of
-  ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several
-  ##   apply, `feature` is the first of: a palette, a mapping, another order of the colours,
-  ##   opacity, premultiplied opacity.
   ## - `j2BadBox`: a pclr, cmap, cdef or opct box is too short for what it claims, holds a
   ##   value that is not legal, or names a component, column or channel that is not there.
   ##   Also a palette without a cmap box to say who uses it. Except in a JPX file (form
   ##   `j2wJpx`, not one that is read as JP2), also a cdef box that gives one colour, or its
   ##   opacity, to two channels, or both sorts of opacity to one colour (T.800 I.5.3.6). A
-  ##   JPX file may do so (T.801 M.11.7.5): it is complete in `channels`, and refused, where
-  ##   that is not built, by the name of the feature.
+  ##   JPX file may do so (T.801 M.11.7.5).
   ## - `j2CutData`: what else is `j2BadBox`, in a JPX file (form `j2wJpx`) that ends too
   ##   early (`wrapper.cut`): the lost bytes may have held the box that is missing, or one in
   ##   place of the box that is wrong. Every bad box beside `cut` is told so, also where no
   ##   lost byte could mend it.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
-  ## On the last three `channels` keeps what was read before. `feature` changes only when a
-  ## feature is refused.
+  ## On each of these `channels` keeps what was read before.
   channels = Channels()
   result = j2Ok
   var columns: Columns
@@ -532,7 +477,5 @@ proc readChannels*(
         budget,
         channels.definitions,
       )
-  if result == j2Ok:
-    result = checkBuilt(channels, canvas.components.len, feature)
-  elif result == j2BadBox and wrapper.cut and wrapper.form == j2wJpx:
+  if result == j2BadBox and wrapper.cut and wrapper.form == j2wJpx:
     result = j2CutData

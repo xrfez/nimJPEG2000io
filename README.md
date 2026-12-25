@@ -62,16 +62,18 @@ checks, which are a second net for files you do not trust.
 - Components at different spacings, as colour at half size (4:2:0, 4:2:2): each sample is repeated over its
   pixels, not smoothed. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
+- Palettes, components mapped to channels, colours in another order than R, G, B, and opacity, straight or
+  premultiplied. The channels come out as the file has them, nothing moved or blended, and `info.channels`
+  says [which is which](docs/guide/decode.md#which-channel-is-which).
 
 The words for the parts of a file (tile, quality layer, precinct, packet order, code-block) are in
 [Words of the file](docs/limits.md#words-of-the-file).
 
 ## What is refused
 
-Several tiles or tile-parts; the other packet orders and changes of the order; palettes; opacity channels;
-channels in another order than the codestream's; regions of interest; packed packet headers; SOP and EPH
-markers; the code-block styles BYPASS and TERMALL; samples of more than 16 bits; High-throughput (Part 15);
-the extensions of Part 2.
+Several tiles or tile-parts; the other packet orders and changes of the order; regions of interest;
+packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL; samples of more than 16
+bits; High-throughput (Part 15); the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 

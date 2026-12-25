@@ -562,13 +562,13 @@ proc fillRow[T: Sample](
     samples = int(window.x1 - window.x0)
     size = int(channel.bytes)
     pixels = int(channel.offset * format.width) # Where the row of pixels starts.
+    # Where the row of samples is written: when each is repeated, behind the rows of pixels, which
+    # take one rowStride together.
     start =
-      # Where the row of samples is written.
       if repeats == 1:
         pixels
       else:
         int(format.rowStride)
-          # Behind the rows of pixels, which take one rowStride together.
     indexBytes =
       if source.column == NoColumn:
         0
@@ -738,8 +738,7 @@ proc emit*[T: Sample](
   ## When each channel's component has a sample for every pixel, all planes hold one window of
   ## `output`, and that is written. When one has fewer, the tile is the whole picture: each
   ## plane holds the samples of its component that `output` shows, and each sample is written to
-  ## all pixels whose `sampleOf` it is. A component without any sample gives zeros. `refusal`
-  ## refuses such a picture.
+  ## all pixels whose `sampleOf` it is. A component without any sample gives zeros.
   ##
   ## Each sample is clipped to the depth and sign of its own component, and level shifted when
   ## that is unsigned. A float64 sample is rounded to the nearest whole number, a half to the

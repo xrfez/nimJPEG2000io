@@ -113,11 +113,6 @@ J2kFeature = enum
   j2fPpt = "packed packet headers in a tile-part (PPT)",
   j2fSop = "start-of-packet markers (SOP)",
   j2fEph = "end-of-packet-header markers (EPH)",
-  j2fPalette = "palette colours (pclr)",
-  j2fComponentMapping = "component-to-channel mapping (cmap)",
-  j2fChannelDefinition = "explicit channel definitions (cdef)",
-  j2fOpacity = "opacity channels",
-  j2fPremultipliedOpacity = "premultiplied opacity channels",
   j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)",
   j2fJpx = "the JPX file format",
   j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)",
@@ -316,7 +311,8 @@ Interpretation of the samples in a channel (T.800 I.5.3.6).
 
 ```nim fragment
 J2kChannel = object
-  index*: int64              ## Zero-based channel index. Several definitions may refer to one channel.
+  index*: int64 ## Zero-based channel index, as in `J2kInfo.outputChannels`. Several definitions may refer
+                ## to one channel.
   kind*: J2kChannelKind      ## What the samples mean.
   association*: uint16       ## Colour index, with 0 for the whole image and 65535 for no association.
 ```
@@ -373,6 +369,7 @@ J2kInfo = object
                              ## (T.800 I.5.3.6), as many as the colour space has where that is known, and
                              ## j2chUnspecified with association 65535 past them.
                              ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
+                             ## The entries are in no fixed order: `index` tells which channel each one is about.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
                    ## by 2^reduce, each bound rounded up. All zero for a request that is not valid. When the

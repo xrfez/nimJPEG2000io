@@ -5,11 +5,13 @@
 ## it, and that nothing goes on after it; the check of the buffer before the decode; that a limit
 ## or a stop comes in place of a fault and takes its marker away; and that `written` follows the
 ## pixels and not the status.
+## `damagedBoxes` was seen to fail with a palette's index not held to its entries, and with a row of
+## cdef for a channel that is not there let in.
 ## `wrongSymbols` was seen to fail with a wrong symbol that ended the tile, and with one not told.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
-import decoding, refpics
+import channelmodel, decoding, refpics
 
 const
   Small = ["grey53size2x2.jp2", "grey97u2.j2k", "grey53s1.j2k"]
@@ -23,6 +25,10 @@ const
   ]
     ## Components spaced wider than the pixels. Not mixed53sub: like mixed53, which is not
     ## spaced, it needs more than the first piece of spans.
+  Mapped = [
+    "pal53rgb.jp2", "pal53depths.jp2", "pal53direct.jp2", "rgb53bgr.jp2",
+    "rgb53alpha.jp2",
+  ] ## Channels that are not the components in their order, or hold opacity.
 
 proc least(isEnough: proc(limit: int64): bool): int64 =
   ## The smallest limit that is enough.
@@ -99,6 +105,45 @@ proc damagedBytes() =
         written.incl got.r.status
   doAssert written == {j2Ok, j2BadHeader, j2BadPacket, j2CutData}, $written
   doAssert {j2UnsupportedFeature, j2NotJpeg2000} <= seen, $seen
+
+proc damagedBoxes() =
+  ## Every byte of the boxes that make the channels, their lengths and types too, with other
+  ## values. A value that cannot be is a bad box, and nothing is written; every other gives
+  ## the whole picture, as the boxes now make it of the same components. `decode` checks the
+  ## buffer.
+  const Head = 8
+  var
+    decoder: J2kDecoder
+    seen: set[J2kStatus]
+    changed = 0
+  for name in ["pal53depths.jp2", "pal53direct.jp2", "pal53bgr.jp2", "rgb53alpha.jp2"]:
+    let
+      data = fixture(name)
+      text = data.toText
+      components = text.codestream.toBytes.decode
+      whole = components.throughBoxes(text)
+    for kind in ["pclr", "cmap", "cdef"]:
+      let content = text.contentAt(kind)
+      if content.len > 0:
+        for i in content.a - Head .. content.b:
+          for flip in [0x01'u8, 0x02, 0x10, 0x80, 0xFF]:
+            var bad = data
+            bad[i] = bad[i] xor flip
+            let
+              got = decoder.decode(bad)
+              place = name & ", " & kind & " at " & $(i - content.a)
+            seen.incl got.r.status
+            if got.r.ok:
+              for row in got.r.info.channels:
+                doAssert row.index in 0 ..< got.r.info.outputChannels.len, place
+              doAssert got.pixels == components.throughBoxes(bad.toText), place
+              if got.pixels != whole:
+                inc changed
+            else:
+              doAssert got.r.status == j2BadBox and got.pixels.len == 0,
+                place & ": " & got.r.describe
+  doAssert seen == {j2Ok, j2BadBox}, $seen
+  doAssert changed > 100, $changed
 
 proc damageStaysInItsBlock() =
   ## A changed byte near the end lies in the last block, and the others are decoded as before.
@@ -252,7 +297,10 @@ proc stopsInThePackets() =
 proc workLimits() =
   ## From the least that a peek accepts upward, one by one or in steps.
   for (name, step) in [
-    ("grey53size2x2.jp2", 1'i64), ("grey53s1.j2k", 41), ("rgb97mct.jp2", 1009)
+    ("grey53size2x2.jp2", 1'i64),
+    ("grey53s1.j2k", 41),
+    ("rgb97mct.jp2", 1009),
+    ("pal53direct.jp2", 31),
   ]:
     let data = fixture(name)
     let peeked = least(
@@ -279,7 +327,7 @@ proc memoryLimits() =
   ## A peek counts all but the list of the blocks' spans, 24 bytes each: the first piece holds
   ## 64 of them, and each next one is twice as large. Also with the rows of spaced channels.
   for name in @["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"] & @Later &
-      @Spaced:
+      @Spaced & @Mapped:
     let data = fixture(name)
     let peeked = least(
       proc(limit: int64): bool =
@@ -378,7 +426,7 @@ proc decoderIsUsedAgain() =
     (large, J2kOptions(maxWork: work + 9000), j2LimitReached),
     (large, J2kOptions(maxBytes: memory), j2LimitReached),
     (large[0 ..< 900], J2kOptions(), j2CutData),
-    (fixture("rgba53.jp2"), J2kOptions(), j2UnsupportedFeature),
+    (fixture("grey53bypass.j2k"), J2kOptions(), j2UnsupportedFeature),
     (@[1'u8, 2, 3], J2kOptions(), j2NotJpeg2000),
   ]:
     asked = 0
@@ -391,6 +439,7 @@ proc main*() =
   prefixes()
   cutJpxFiles()
   damagedBytes()
+  damagedBoxes()
   damageStaysInItsBlock()
   wrongSymbols()
   questions()

@@ -329,12 +329,11 @@ proc readBoth(data: string, components = 1): J2kStatus =
       canvas = Canvas(components: @[])
       budget: Budget
       channels: Channels
-      feature: J2kFeature
     for _ in 0 ..< components:
       canvas.components.add Component(dx: 1, dy: 1, precision: 8)
     doAssert initBudget(1 shl 20, AmpleWork, 0, budget) == j2Ok
     result = readChannels(
-      data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels, feature
+      data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels
     )
 
 block everyPrefix:
@@ -465,40 +464,35 @@ block ownBoxes:
       let got = sound(data).header
       doAssert got.components == 3 and got.bpc == 11 and got.colourUnknown
 
-proc channelsOf(data: string, components: int, feature: J2kFeature): seq[J2kChannel] =
-  ## The channels of a picture that unwraps and is then refused for `feature`.
+proc channelsOf(data: string, components: int): seq[J2kChannel] =
+  ## The channels of a sound picture.
   let wrapper = read(data)
   var
     canvas = Canvas(components: @[])
     budget: Budget
     channels: Channels
-    got: J2kFeature
   for _ in 0 ..< components:
     canvas.components.add Component(dx: 1, dy: 1, precision: 8)
   doAssert initBudget(1 shl 20, AmpleWork, 0, budget) == j2Ok
-  let status = readChannels(
-    data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels, got
-  )
-  doAssert status == j2UnsupportedFeature and got == feature, $status & " " & $got
+  let status =
+    readChannels(data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels)
+  doAssert status == j2Ok, $status
   result = channels.definitions
 
 block opacity:
   func colour(index: int): J2kChannel =
     J2kChannel(index: index, kind: j2chColour, association: uint16(index + 1))
-  for (kind, feature, meaning) in [
-    ("\0", j2fOpacity, j2chOpacity),
-    ("\1", j2fPremultipliedOpacity, j2chPremultipliedOpacity),
-  ]:
+  for (kind, meaning) in [("\0", j2chOpacity), ("\1", j2chPremultipliedOpacity)]:
     let own = box("jplh", box("cgrp", enumerated(16)) & box("opct", kind) & ChromaKey)
     # A cdef in jp2h says nothing about this layer, not even that it has no opacity.
     for header in [Header, box("jp2h", imageHeader() & Grey & Definitions)]:
       for data in arrangements(header, "", own):
-        doAssert channelsOf(data, 4, feature) ==
+        doAssert channelsOf(data, 4) ==
           @[colour(0), colour(1), colour(2), J2kChannel(index: 3, kind: meaning)]
         doAssert not read(data).channelDefinitions.recorded
   # Between the colours of the space and the opacity a channel holds neither.
   let wide = Start & Header & box("jplh", box("opct", "\0")) & Stream
-  doAssert channelsOf(wide, 3, j2fOpacity)[1].kind == j2chUnspecified
+  doAssert channelsOf(wide, 3)[1].kind == j2chUnspecified
   # A chroma key is a feature of JPX itself.
   for data in arrangements(Header, "", box("jplh", ChromaKey)):
     refused(data)
@@ -518,13 +512,11 @@ block sharedColours:
     rgb = box("cgrp", enumerated(16))
     jp2List = Signature & box("ftyp", "jpx " & be(0, 4) & "jpx jp2 ")
     jp2File = Signature & box("ftyp", "jp2 " & be(0, 4) & "jp2 ")
-  for (cdef, components, feature) in [
-    (bayer, 4, j2fChannelDefinition), (opacities, 3, j2fOpacity)
-  ]:
+  for (cdef, components) in [(bayer, 4), (opacities, 3)]:
     let inHeader = box("jp2h", imageHeader() & enumerated(16) & cdef)
     for data in arrangements(Header, "", box("jplh", rgb & cdef)) &
         @[Start & inHeader & Stream]:
-      doAssert channelsOf(data, components, feature).len == components
+      doAssert channelsOf(data, components).len == components
     for start in [jp2List, jp2File]:
       doAssert readBoth(start & inHeader & Stream, components) == j2BadBox
 
@@ -534,7 +526,7 @@ block palettes:
     "jpch", box("pclr", "\0\1\3\7\7\7abc") & box("cmap", "\0\0\1\0\0\0\1\1\0\0\1\2")
   )
   for data in arrangements(Header, own, box("jplh", box("cgrp", enumerated(16)))):
-    doAssert channelsOf(data, 1, j2fPalette).len == 3
+    doAssert channelsOf(data, 1).len == 3
 
 block writers:
   # As Kakadu writes it: the colour stands in the group of the layer alone.

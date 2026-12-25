@@ -46,9 +46,11 @@ func imageHeader(height: int): string =
 func start(brand: string): string =
   Signature & box("ftyp", brand & be(0, 4) & brand)
 
-func file*(codestream: string): string =
-  ## A grey JP2 file of 1 by 9.
-  start("jp2 ") & box("jp2h", imageHeader(9) & GreyColour) & box("jp2c", codestream)
+func file*(codestream: string, boxes = ""): string =
+  ## A grey JP2 file of 1 by 9, with more boxes in its header. The size of another codestream
+  ## counts in place of that.
+  start("jp2 ") & box("jp2h", imageHeader(9) & GreyColour & boxes) &
+    box("jp2c", codestream)
 
 func ownHeaders*(codestream: string): seq[string] =
   ## Grey JPX files of 1 by 9 whose first codestream and first layer have a header of their own:

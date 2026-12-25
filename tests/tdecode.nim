@@ -4,11 +4,13 @@
 ## Without the call it does not compile. Seen to fail with each of these taken out alone: the place
 ## of a band, the style and the depth of the block's own component, and the refusal of a decode
 ## that a peek refuses. With the refusal of spaced components put back into `pixels.refusal`,
-## `referencePictures` counts 82 pictures decoded instead of 103.
+## `referencePictures` counts 21 pictures fewer. With palettes, mappings, colours in another order
+## and opacity refused again in channels.nim, it counts 13 fewer, and `throughTheBoxes`,
+## `spacedThroughBoxes`, `leftOutComponents` and `manyChannels` fail.
 
 import std/[assertions, random, sequtils, strutils]
 import nimJPEG2000io
-import decoding, refpics
+import channelmodel, decoding, refpics
 
 proc workedExample() =
   # T.800 J.10.5.
@@ -48,8 +50,8 @@ proc referencePictures() =
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 103, $decoded
-  doAssert refused == 64, $refused
+  doAssert decoded == 116, $decoded
+  doAssert refused == 51, $refused
   doAssert spaced == 21, $spaced
 
 proc jpxFiles() =
@@ -114,7 +116,7 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 2800, $compared
+  doAssert compared == 3320, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc spacedRegions() =
@@ -203,6 +205,96 @@ proc withoutWrapper() =
     let verdict = sameSamples(got.pixels, reference(name, 0))
     doAssert verdict.same, verdict.why
 
+proc sameThroughBoxes(name, file: string, options: J2kOptions) =
+  ## The picture is what the boxes make of the components, which the bare codestream gives.
+  let
+    got = file.toBytes.decode(options)
+    components = file.codestream.toBytes.decode(options)
+  doAssert got.r.ok and components.r.ok, name & ": " & got.r.describe
+  doAssert got.pixels == components.throughBoxes(file),
+    name & " at " & $options.reduce & ": " & $options.region
+
+func requests(info: J2kInfo): seq[J2kOptions] =
+  ## The whole picture, a part of the middle, one pixel and an odd corner, at each size.
+  let (width, height) = (info.image.width, info.image.height)
+  result = @[]
+  for reduce in 0 .. int(info.mainLevels):
+    for region in [
+      J2kRect(),
+      J2kRect(x: 3, y: 5, width: width div 2, height: height div 3),
+      J2kRect(x: width div 2, y: height div 2, width: 1, height: 1),
+      J2kRect(x: width - 5, y: height - 3, width: 5, height: 3),
+    ]:
+      result.add J2kOptions(reduce: reduce, region: region)
+
+proc throughTheBoxes() =
+  ## Every picture with a palette, a mapping, channel definitions or opacity, at each size.
+  ##
+  ## T.800 I.5.3.4 and I.5.3.5 make a channel from the decoded samples of a component: the sample
+  ## is the index. They say nothing of a reduced size, where the wavelet's low band holds
+  ## averages of neighbouring indices. So such a pixel shows the entry of an averaged index,
+  ## which can be a colour that is nowhere near, and never an average of colours.
+  var pictures, palettes = 0
+  for r in references():
+    if r.meaning.len > 0 or r.file in ["greyalpha53.jp2", "rgba53.jp2"]:
+      let file = r.fileBytes.toText
+      for options in peekJ2k(r.fileBytes).info.requests:
+        sameThroughBoxes(r.file, file, options)
+      inc pictures
+      if "pclr" in file:
+        inc palettes
+  doAssert pictures == 18, $pictures
+  doAssert palettes == 7, $palettes
+
+proc spacedThroughBoxes() =
+  ## A palette, a mapping and opacity over components of a wider spacing, of other depths and
+  ## with negative samples, which select the first entry.
+  let boxes =
+    palette(200, [8, 12, 3]) & mapping([(1, 1), (0, -1), (2, -1), (1, 0), (2, 2)]) &
+    definitions([(0, 0, 3), (1, 0, 1), (2, 1, 0), (3, 0, 2), (4, 2, 1)])
+  for name in [
+    "rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k",
+    "rgb97sub2x2.j2k", "mixed53sub.j2k", "mixed53.j2k", "rgb53mct.jp2",
+  ]:
+    let own = fixture(name).toText
+    let file = file(if name.endsWith("j2k"): own else: own.codestream, boxes)
+    for options in peekJ2k(file.toBytes).info.requests:
+      sameThroughBoxes(name, file, options)
+
+proc leftOutComponents() =
+  ## A component that feeds no channel changes nothing, whatever its depth and spacing.
+  let
+    packets = repeat(LowPacket, 2) & repeat(HighPacket, 2)
+    plain = Example.toBytes.decode.pixels
+  for other in ["\x25\x01\x01", "\xA5\x01\x01", "\x10\x01\x01", "\x07\x01\x01"]:
+    let got = file(stream([other, Grey8], packets), mapping([(1, -1)])).toBytes.decode
+    doAssert got.r.ok and got.pixels == plain, got.r.describe
+  doAssert file(stream([Grey8, "\x10\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode.r.feature ==
+    j2fSampleDepth
+
+proc manyChannels() =
+  ## A small file with the most components a codestream may have as channels, all from its one
+  ## component through the largest palette. Each limit holds to the last unit.
+  const
+    Channels = 16_384
+    Columns = 255
+    Pixels = 9
+  var columns: seq[(int, int)]
+  for c in 0 ..< Channels:
+    columns.add (0, c mod Columns)
+  let
+    boxes = palette(1024, newSeqWith(Columns, 8)) & mapping(columns)
+    data = file(Example, boxes).toBytes
+    got = data.decode(J2kOptions(maxSamples: Pixels * Channels))
+  doAssert got.r.ok and got.pixels.len == Pixels * Channels, got.r.describe
+  doAssert got.pixels == Example.toBytes.decode.throughBoxes(data.toText)
+  for options in [
+    J2kOptions(maxSamples: Pixels * Channels - 1),
+    J2kOptions(maxWork: 2 * Channels),
+    J2kOptions(maxBytes: 2 * Channels),
+  ]:
+    doAssert data.decode(options).r.status == j2LimitReached
+
 proc unlikeWavelets() =
   ## Refused by name, and by the peek as well, which `decode` compares.
   let
@@ -220,6 +312,10 @@ proc main*() =
   spacedRegions()
   ownSettings()
   withoutWrapper()
+  throughTheBoxes()
+  spacedThroughBoxes()
+  leftOutComponents()
+  manyChannels()
   unlikeWavelets()
 
 when isMainModule:
