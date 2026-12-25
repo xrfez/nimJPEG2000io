@@ -46,12 +46,12 @@ type
     j2fVerticallyCausal = "vertically causal coding contexts (VSC)"
     j2fPredictableTermination = "predictable coding termination (PTERM)"
     j2fSegmentationSymbols = "segmentation symbols (SEGSYM)"
-    # Functional, pointer, and packet marker segments (T.800 A.6–A.8).
+    # Functional, pointer, and packet marker segments (T.800 A.6 to A.8).
     j2fCoc = "component-specific coding styles (COC)"
     j2fRgn = "regions of interest encoded with Maxshift (RGN)"
-    j2fTileQcd = "tile-specific quantization defaults (QCD)"
-    j2fDerivedQuantization = "scalar derived quantization"
-    j2fQcc = "component-specific quantization (QCC)"
+    j2fTileQcd = "tile-specific quantisation defaults (QCD)"
+    j2fDerivedQuantization = "scalar derived quantisation"
+    j2fQcc = "component-specific quantisation (QCC)"
     j2fTlm = "tile-part lengths in the main header (TLM)"
     j2fPlm = "packet lengths in the main header (PLM)"
     j2fPlt = "packet lengths in a tile-part header (PLT)"
@@ -111,12 +111,16 @@ type
     reduce*: int
       ## Highest resolution levels to skip. Each step halves width and height.
       ## The bound is mainLevels unless a tile or component has fewer.
-      ## Zero keeps the full resolution.
+      ## Zero keeps the full resolution. A negative value, or one above the bound, is an
+      ## invalid request.
     region*: J2kRect
       ## Full-resolution rectangle relative to the image origin. All zero selects
-      ## the whole picture. With a reduction, a region narrower or lower than 2^reduce can
-      ## hold no sample: the status is j2Ok and the output empty.
-    stop*: proc(): bool {.gcsafe, raises: [].} ## Optional callback. Return true to stop.
+      ## the whole picture. One that reaches past the right or lower edge is clipped to the
+      ## image. A negative position, one outside the image, and a width or height that is
+      ## negative or alone zero are an invalid request. With a reduction, a region narrower or
+      ## lower than 2^reduce can hold no sample: the status is j2Ok and the output empty.
+    stop*: proc(): bool {.gcsafe, raises: [].}
+      ## Optional callback. Return true to stop. A peek never calls it.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
       ## A negative value is an invalid request.
@@ -133,6 +137,12 @@ type
       ## Maximum decoding work units. Zero means DefaultMaxWork.
       ## A negative value is an invalid request.
 
+  J2kLimits* = object ## The limits of J2kOptions as they apply, from `limitsInForce`.
+    maxWidth*, maxHeight*: int64 ## Points on the reference grid.
+    maxSamples*: int64 ## Output samples across all channels.
+    maxBytes*: int64 ## Live workspace bytes.
+    maxWork*: int64 ## Decoding work units.
+
   J2kWrapper* = enum
     ## Container identified in the input.
     j2wUnknown ## Not read yet, or a brand other than those below.
@@ -142,41 +152,42 @@ type
 
   J2kColourKind* = enum
     ## Colour space identified from the file's declaration.
-    j2cUnknown
-    j2cSrgb
-    j2cGrey
-    j2cSycc
-    j2cIcc
+    j2cUnknown ## A number that T.800 does not define: see enumCs.
+    j2cSrgb ## sRGB, EnumCS 16.
+    j2cGrey ## Greyscale with the tone curve of sRGB, EnumCS 17.
+    j2cSycc ## sYCC, EnumCS 18: luminance and two colour differences from sRGB.
+    j2cIcc ## What iccProfile describes.
 
   J2kColourSpace* = object ## One declared colour specification (T.800 I.5.3.3).
-    kind*: J2kColourKind
+    kind*: J2kColourKind ## Which colour space, or that a profile tells it.
     enumCs*: uint32
       ## Original EnumCS for an enumerated specification, including unknown codes.
       ## Zero for an ICC specification.
     precedence*: int8
-      ## The file's precedence (T.800 I.5.3.3). To be ignored for a JP2; meant for JPX.
+      ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says.
     approximation*: uint8
-      ## The file's approximation (T.800 I.5.3.3). To be ignored for a JP2; meant for JPX.
-    iccProfile*: seq[byte] ## The embedded profile bytes when specified.
+      ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says.
+    iccProfile*: seq[byte]
+      ## A copy of the embedded profile, unchecked. Empty for another kind.
 
   J2kComponent* = object
     ## Sample format and spacing of one codestream component (T.800 A.5.1).
     depth*: int64 ## Bits per sample, including its sign bit if signed.
-    signed*: bool
+    signed*: bool ## Whether samples can be negative.
     xSpacing*, ySpacing*: int64 ## Sample separation in reference-grid units.
 
   J2kChannelKind* = enum
     ## Interpretation of the samples in a channel (T.800 I.5.3.6).
-    j2chUnspecified
-    j2chColour
-    j2chOpacity
-    j2chPremultipliedOpacity
+    j2chUnspecified ## The file does not say, or gives a type that T.800 reserves.
+    j2chColour ## The colour that the association names.
+    j2chOpacity ## Opacity, for colours stored as they are.
+    j2chPremultipliedOpacity ## Opacity that the colours are already multiplied by.
 
   J2kChannel* = object
     ## One definition of a channel after any component mapping (T.800 I.5.3.6).
     index*: int64
       ## Zero-based channel index. Several definitions may refer to one channel.
-    kind*: J2kChannelKind
+    kind*: J2kChannelKind ## What the samples mean.
     association*: uint16
       ## Colour index, with 0 for the whole image and 65535 for no association.
 
@@ -193,34 +204,42 @@ type
     image*: J2kRect
       ## Source origin and size. The reference grid is the full-resolution plane
       ## the image and its tiles are placed on; positions increase to the right
-      ## and down (T.800 B.2).
+      ## and down (T.800 B.2). When only the wrapper could be read, the size it gives, at
+      ## origin 0 and unchecked; else the codestream's, whatever the wrapper says.
     firstTile*: J2kRect ## Tile-grid origin and nominal tile size on the reference grid.
     tilesAcross*, tilesDown*: int64 ## Tile counts along the two axes.
-    components*: seq[J2kComponent] ## In codestream order.
+    components*: seq[J2kComponent]
+      ## In codestream order. Empty when the codestream's own header was not read.
     mainLevels*: int64
       ## Decomposition levels from the main COD default (T.800 A.6.1).
       ## The bound on reduce, unless a tile or component has fewer.
     mainLayers*: int64 ## Quality layers from the main COD default (T.800 A.6.1).
-    wrapper*: J2kWrapper
+    wrapper*: J2kWrapper ## What stands around the codestream.
     colourSpaces*: seq[J2kColourSpace]
-      ## In declaration order. Empty for a bare codestream.
+      ## The one colour that a JP2 reader goes by: the first that T.800 defines, or else the
+      ## first number. Empty for a bare codestream and for a file that names none.
     channels*: seq[J2kChannel]
-      ## Never empty once the header was read. With no channel definition box
-      ## in a JP2, one row a channel: colour 1, 2, 3 in order (T.800 I.5.3.6), as
-      ## many as the colour space has where that is known, and j2chUnspecified
-      ## with association 65535 past them.
-      ## For a bare codestream, one row a channel of kind j2chUnspecified.
-    output*: J2kRect ## Output rectangle on the reduced reference grid.
+      ## Never empty once the main header and the channel boxes were read. With no
+      ## channel definition box in a JP2, one entry per channel: colour 1, 2, 3 in order
+      ## (T.800 I.5.3.6), as many as the colour space has where that is known, and
+      ## j2chUnspecified with association 65535 past them.
+      ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
+    output*: J2kRect
+      ## Output rectangle of the request. Its position is absolute on the reduced reference grid,
+      ## not relative to the image origin. All zero for a request that is not valid.
     outputChannels*: seq[J2kOutputChannel]
-      ## One record per output channel, in output order. Samples of 2, 4 or 8
-      ## bytes are little-endian.
+      ## One record per output channel, in output order, with the depth and sign of the component
+      ## or palette column it comes from. Told also for a picture that is refused.
     pixelStride*: int64 ## Bytes per interleaved pixel. Rows are tightly packed.
     incomplete*: bool ## The codestream legally omits some encoded image contributions.
 
   J2kResult* = object ## Reports the outcome and the image information obtained.
     status*: J2kStatus
-      ## A peek reports the same header-derived status as a decode, including feature refusals.
-      ## A successful peek leaves packet data and decode-time limits to be checked during decode.
+      ## A peek reports the same header-derived status as a decode, including feature refusals
+      ## and the memory that the headers let one count. What only the packets tell is in no
+      ## peek: damage inside them, the work they take, and the memory for the lists of their
+      ## pieces and for a block whose bytes come in several. So a decode can still end in
+      ## j2LimitReached, j2BadPacket, j2CutData or j2DamagedData after a peek with j2Ok.
     info*: J2kInfo ## Filled as far as the headers were read, including on refusal.
     written*: int
       ## Bytes of output produced. A cut or damaged decode keeps the pixels it produced.
@@ -228,7 +247,7 @@ type
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.
-    box*: uint32 ## JP2 box type code at the failure, or zero when unavailable.
+    box*: uint32 ## JP2 box type code at the failure, or zero when it is not known.
 
   Span* = object ## A byte range in the caller's buffer, expressed as offset and length.
     offset*, len*: int64
@@ -237,6 +256,27 @@ func limitInForce*(value, defaultLimit: int64): int64 {.inline, raises: [].} =
   ## The limit in force for one options field. Zero means `defaultLimit`.
   ## A negative value is an invalid request and is returned unchanged.
   if value == 0: defaultLimit else: value
+
+func limitsInForce*(
+    options: J2kOptions, limits: var J2kLimits
+): J2kStatus {.raises: [].} =
+  ## Gives all five limits as they apply, with the default for each that is zero. Returns
+  ## `j2InvalidRequest` when one is negative, and leaves `limits` unchanged then.
+  let asked = J2kLimits(
+    maxWidth: limitInForce(options.maxWidth, DefaultMaxWidth),
+    maxHeight: limitInForce(options.maxHeight, DefaultMaxHeight),
+    maxSamples: limitInForce(options.maxSamples, DefaultMaxSamples),
+    maxBytes: limitInForce(options.maxBytes, DefaultMaxBytes),
+    maxWork: limitInForce(options.maxWork, DefaultMaxWork),
+  )
+  let least = min(
+    [asked.maxWidth, asked.maxHeight, asked.maxSamples, asked.maxBytes, asked.maxWork]
+  )
+  if least < 0:
+    result = j2InvalidRequest
+  else:
+    limits = asked
+    result = j2Ok
 
 func ok*(r: J2kResult): bool {.inline, raises: [].} =
   ## Returns true when the operation succeeded.

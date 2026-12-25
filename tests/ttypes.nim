@@ -1,16 +1,24 @@
 ## Checks default options, decoding limits, feature names, and status and result messages.
+## `limitsInOneCall` was seen to fail with the refusal of a negative limit taken out of
+## `limitsInForce`, and with one limit left out of it or given another's default.
 
 import std/[assertions, enumutils]
 import nimJPEG2000io/types
 
+type Holder = object ## Options as a field of a program's own type.
+  opts: J2kOptions
+
 proc inForce(opts: J2kOptions): array[5, int64] =
+  var limits: J2kLimits
+  doAssert limitsInForce(opts, limits) == j2Ok
   [
-    limitInForce(opts.maxWidth, DefaultMaxWidth),
-    limitInForce(opts.maxHeight, DefaultMaxHeight),
-    limitInForce(opts.maxSamples, DefaultMaxSamples),
-    limitInForce(opts.maxBytes, DefaultMaxBytes),
-    limitInForce(opts.maxWork, DefaultMaxWork),
+    limits.maxWidth, limits.maxHeight, limits.maxSamples, limits.maxBytes,
+    limits.maxWork,
   ]
+
+proc untouched(): J2kOptions =
+  ## Options that are only the implicit result.
+  discard
 
 proc statusMessages() =
   const messages: array[J2kStatus, string] = [
@@ -42,13 +50,39 @@ proc limitsHoweverMade() =
   var many: array[1, J2kOptions]
   let expected =
     [4294967295'i64, 4294967295'i64, 67108864'i64, 536870912'i64, 4294967296'i64]
-  for opts in [bare, constructed, byDefault, many[0]]:
+  for opts in [
+    bare,
+    constructed,
+    byDefault,
+    many[0],
+    newSeq[J2kOptions](1)[0],
+    untouched(),
+    Holder().opts,
+  ]:
     doAssert opts.maxWidth == bare.maxWidth and opts.maxHeight == bare.maxHeight and
       opts.maxSamples == bare.maxSamples and opts.maxBytes == bare.maxBytes and
       opts.maxWork == bare.maxWork,
       "Limits are stored the same however the options are made"
     doAssert inForce(opts) == expected,
       "All forms of default options give the documented limits"
+
+proc limitsInOneCall() =
+  let own =
+    J2kOptions(maxWidth: 1, maxHeight: 2, maxSamples: 3, maxBytes: 4, maxWork: 5)
+  doAssert inForce(own) == [1'i64, 2, 3, 4, 5]
+  for i in 0 ..< 5:
+    var opts = own
+    let field = [
+      addr opts.maxWidth,
+      addr opts.maxHeight,
+      addr opts.maxSamples,
+      addr opts.maxBytes,
+      addr opts.maxWork,
+    ][i]
+    field[] = -1
+    var limits = J2kLimits(maxWidth: 7)
+    doAssert limitsInForce(opts, limits) == j2InvalidRequest, "negative limit " & $i
+    doAssert limits == J2kLimits(maxWidth: 7), "a refusal leaves the limits alone"
 
 proc featureNames() =
   const required = [
@@ -122,6 +156,7 @@ proc main*() =
   statusMessages()
   optionsDefaults()
   limitsHoweverMade()
+  limitsInOneCall()
   featureNames()
   part2Subjects()
   resultMessages()
