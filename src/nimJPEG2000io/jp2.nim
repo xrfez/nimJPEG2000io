@@ -47,7 +47,7 @@ type
     kind*: ColourKind
     number*: uint32
       ## The file's own number of an enumerated colour space: 16 sRGB, 17 grey, 18 sYCC.
-      ## Others are not defined by T.800.
+      ## T.801 Table M.25 defines others, such as 12 for CMYK. Any number is passed on as it is.
     profile*: Span ## The ICC profile, unchecked.
 
   ColourSpec* = object
@@ -591,7 +591,8 @@ proc unwrap*(
   ##   than four bytes, or no data at all. In a JPX file also when the data ends behind the
   ##   codestream, but inside a palette, a component mapping, channel definitions or opacity
   ##   of the first picture, or where its only ihdr may have followed.
-  ## - `j2LimitReached`: `budget` refuses a box, the brand list or the channels of a pixel format box.
+  ## - `j2LimitReached`: `budget` refuses a box, the brand list or the channels of a pixel
+  ##   format box.
   ## - `j2BadBox`: a box length is not legal, or a box that is needed is too short or stands
   ##   in the wrong place.
   ## - `j2UnsupportedFeature`: the file names neither JP2 nor JPX, `wrapper.brand` is its brand

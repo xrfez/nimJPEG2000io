@@ -198,9 +198,41 @@ block coloursOfTheSpace:
     doAssert coloured(byProfile, profile("GRAY", len), 4) == colours(4, 4),
       "cut to " & $len
   doAssert coloured(byProfile, profile("Luv"), 4) == colours(4, 4), "no such space"
-  for number in [0'u32, 12, 19]:
-    doAssert coloured(enumerated(number), "", 4) == colours(4, 4), $number
+  for number in [2'u32, 5, 6, 7, 8, 10, 27, high(uint32)]:
+    doAssert coloured(enumerated(number), "", 5) == colours(5, 5),
+      $number & " is reserved"
   doAssert coloured(Colour(), "", 4) == colours(4, 4)
+
+block enumeratedSpaces:
+  # Every number of T.800 Table I.10 and T.801 Table M.25. Fewer channels than colours are all
+  # told as colours.
+  const Counts = [
+    (0'u32, 1),
+    (1'u32, 3),
+    (3'u32, 3),
+    (4'u32, 3),
+    (9'u32, 3),
+    (11'u32, 3),
+    (12'u32, 4),
+    (13'u32, 4),
+    (14'u32, 3),
+    (15'u32, 1),
+    (16'u32, 3),
+    (17'u32, 1),
+    (18'u32, 3),
+    (19'u32, 3),
+    (20'u32, 3),
+    (21'u32, 3),
+    (22'u32, 3),
+    (23'u32, 3),
+    (24'u32, 3),
+    (25'u32, 3),
+    (26'u32, 1),
+  ]
+  for (number, count) in Counts:
+    for channels in 1 .. 5:
+      doAssert coloured(enumerated(number), "", channels) ==
+        colours(min(count, channels), channels), $number & " with " & $channels
 
 block bareCodestream:
   let got = sound(Boxes(), canvas(8, 8, -16), j2wCodestream)

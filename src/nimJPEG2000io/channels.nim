@@ -320,17 +320,22 @@ proc profileColours(data: openArray[byte], profile: Span): int {.raises: [].} =
       discard
 
 proc colourCount(data: openArray[byte], colour: Colour): int {.raises: [].} =
-  ## The number of colours of the colour space (T.800 Table I.18), or 0 if not known.
+  ## The number of colours of the colour space (T.800 Tables I.10 and I.18, T.801 Tables M.25
+  ## and M.32), or 0 if not known.
   result = 0
   case colour.kind
   of ckEnumerated:
     case colour.number
-    of 16, 18: # sRGB and sYCC
-      result = 3
-    of 17: # Grey
+    of 0, 15, 17, 26: # Bi-level with 1 as black or as white, grey, and scRGB grey
       result = 1
+    of 1, 3, 4, 9, 11, 14, 16, 18 .. 25:
+      # YCbCr (1) to (3), PhotoYCC, CMY, CIELab, sRGB, and from 18 on sYCC, CIEJab, e-sRGB,
+      # ROMM-RGB, YPbPr in two sorts, e-sYCC and scRGB.
+      result = 3
+    of 12, 13: # CMYK and YCCK
+      result = 4
     else:
-      discard
+      discard # Reserved.
   of ckProfile:
     result = profileColours(data, colour.profile)
   of ckNone:
@@ -437,9 +442,10 @@ proc readChannels*(
   ## channels are unspecified.
   ##
   ## Without a cdef box channel i holds colour i + 1, up to the number of colours of
-  ## `wrapper.colour`: 1 for grey, 3 for sRGB and sYCC, and for an ICC profile what its
-  ## header's colour space says: 1 for grey, 4 for CMYK, and 3 for RGB, XYZ, Lab, Luv, YCbCr,
-  ## Yxy, HSV, HLS and CMY. The channels past that number are unspecified, without an
+  ## `wrapper.colour`. That is 1 for grey, 4 for CMYK and 3 for sRGB, sYCC and the like, for
+  ## each number of T.800 Table I.10 and T.801 Table M.25, also in a JP2 file. For an ICC
+  ## profile it is what the colour space in its header says: 1 for grey, 4 for CMYK, and 3 for
+  ## RGB, XYZ, Lab, Luv, YCbCr, Yxy, HSV, HLS and CMY. The channels past that number are unspecified, without an
   ## association. With another colour space, or none, the number has no bound.
   ##
   ## With an opct box of a JPX file the last channel is opacity for the whole picture, and the
