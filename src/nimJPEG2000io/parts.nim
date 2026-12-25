@@ -7,7 +7,7 @@ import ./[budget, coding, grid, markers, source, types]
 
 const
   PartsUnsupportedFeatures* = {
-    j2fCoc, j2fQcc, j2fRgn, j2fPoc, j2fPpt, j2fPlt, j2fPart2AnnexA, j2fPart2AnnexB,
+    j2fCoc, j2fQcc, j2fRgn, j2fPoc, j2fPpt, j2fPart2AnnexA, j2fPart2AnnexB,
     j2fPart2AnnexE, j2fPart2AnnexF, j2fPart2AnnexH, j2fPart2AnnexJ, j2fPart2AnnexK,
   }
     ## What the header of a tile-part can name and `readParts` refuses. Those of Part 2 are the
@@ -216,8 +216,6 @@ proc collect(
       index.refuse(j2fPoc, segment.marker)
     of MarkerPpt:
       index.refuse(j2fPpt, segment.marker)
-    of MarkerPlt:
-      index.refuse(j2fPlt, segment.marker)
     of MarkerSoc, MarkerCap, MarkerSiz, MarkerTlm, MarkerPrf, MarkerPlm, MarkerPpm,
         MarkerCrg, MarkerSot, MarkerSop, MarkerEph, MarkerEoc:
       # T.800 Table A.2: not in the header of a tile-part, or not a second time.
@@ -226,7 +224,8 @@ proc collect(
       var feature: J2kFeature
       if part2Feature(segment.marker, feature):
         index.refuse(feature, segment.marker)
-      # COM and reserved ones are passed over (T.800 A.1).
+      # COM and reserved ones are passed over (T.800 A.1), and so is PLT, which only repeats
+      # lengths that the packets have themselves (T.800 A.7.3).
 
 proc readHeader(
     cursor: var Cursor,
@@ -368,6 +367,7 @@ proc readParts*(
   ##
   ## A part is in the index once its header was read to the end. Whatever stops the walk, the
   ## parts before it stay, and so does one whose data is cut. A refusal does not stop the walk.
+  ## The packet lengths in a PLT are passed over unread.
   ## Bytes behind EOC are not looked at, and a missing EOC is no fault. Nor are a tile without a
   ## part and one with fewer than announced: `find` and `TileParts` tell of them.
   ## Returns

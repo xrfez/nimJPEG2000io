@@ -2,6 +2,7 @@
 ## reference pictures.
 ## Seen to fail without parts.nim, and with each check of parts.nim taken out alone, but for one:
 ## that a refused name is in the exported set shows only once a name is taken out of it.
+## `packetLengths` and `referencePictures` were seen to fail with PLT refused by name.
 
 import std/[assertions, bitops, sets]
 import nimJPEG2000io/[budget, coding, grid, jp2, markers, parts, types]
@@ -448,7 +449,6 @@ block notBuiltYet:
     0xFF5E: j2fRgn,
     0xFF5F: j2fPoc,
     0xFF61: j2fPpt,
-    0xFF58: j2fPlt,
     0xFF5A: j2fPart2AnnexA,
     0xFF5B: j2fPart2AnnexA,
     0xFF70: j2fPart2AnnexB,
@@ -475,9 +475,41 @@ block notBuiltYet:
     refused(read(start & more & Eoc), feature, code, 3, "two refusals")
   doAssert named == PartsUnsupportedFeatures, "a name nothing refuses"
   # What may come in a later part of a tile.
-  for (code, feature) in {0xFF5F: j2fPoc, 0xFF61: j2fPpt, 0xFF58: j2fPlt}:
+  for (code, feature) in {0xFF5F: j2fPoc, 0xFF61: j2fPpt}:
     let later = part(0, 0, 2) & part(0, 1, 2, header = segment(code, @[0'u8, 0]))
     refused(read(later & Eoc), feature, code, 2, "in the second part")
+
+block packetLengths:
+  # T.800 A.7.3: PLT may stand in every part, several times. The first one here holds bytes that
+  # look like an SOD.
+  let plt = segment(0xFF58, @[0'u8] & Sod) & segment(0xFF58, @[1'u8, 0x81, 0])
+  let r = read(
+    part(0, 0, 2, @[7'u8], plt) & part(1, 0, 1, header = Com & plt) &
+      part(0, 1, 2, @[8'u8, 8], plt) & Eoc
+  )
+  r.expect(j2Ok, 3, 0xFFD9, "packet lengths")
+  doAssert r.index.feature == default(J2kFeature) and r.styles.tiles.len == 0
+  for i, (header, data) in [(plt.len, 1), (Com.len + plt.len, 0), (plt.len, 2)]:
+    doAssert r.index.parts[i].header.len == 14 + header
+    doAssert r.index.parts[i].data.len == data
+  # Packet headers that are moved are still refused, also behind the lengths.
+  let moved = part(0, 0, 1, header = plt & segment(0xFF61, @[0'u8, 0]))
+  refused(read(moved & Eoc), j2fPpt, 0xFF61, 1, "PPT behind PLT")
+
+  for length in [0, 1]:
+    let bad = part(1, 0, 1, header = u16(0xFF58) & u16(length))
+    read(part(0, 0, 1) & bad & Eoc).expect(j2BadHeader, 1, 0xFF58, "Lplt " & $length)
+  # Longer than the part, whose bytes and more are there.
+  let long = part(1, 0, 1, header = u16(0xFF58) & u16(9) & @[0'u8, 1])
+  read(part(0, 0, 1) & long & part(2, 0, 1) & Eoc).expect(
+    j2BadHeader, 1, 0xFF58, "PLT past its part"
+  )
+  let whole = part(0, 0, 1, header = plt)
+  for n in 12 ..< whole.len:
+    let cut = read(whole[0 ..< n])
+    let there = int(n == whole.len)
+    doAssert cut.status == j2CutData and cut.index.parts.len == there,
+      "cut PLT, prefix " & $n & ": " & $cut.status
 
 block ownStyles:
   var cod = Cod
@@ -592,14 +624,7 @@ block referencePictures:
       let main = readMainHeader(data, stream, budget, canvas, styles, header)
       doAssert main == j2Ok, r.file & ": " & $main
       let found = read(data, stream, canvas, header)
-      # The one picture that has packet lengths in its part is refused for them.
-      let expected =
-        if wrapper.cut:
-          j2CutData
-        elif r.file == "rgb53plt.jp2":
-          j2UnsupportedFeature
-        else:
-          j2Ok
+      let expected = if wrapper.cut: j2CutData else: j2Ok
       doAssert found.status == expected, r.file & ": " & $found.status
       var offset = header.sot
       for p in found.index.parts:
