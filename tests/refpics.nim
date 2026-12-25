@@ -9,11 +9,16 @@ import std/[math, os, sequtils, strformat, strutils]
 
 const
   Folder = currentSourcePath().parentDir / "fixtures"
-  # Our tolerance against OpenJPEG for lossy pictures of 8 bits, per channel. For another depth
-  # the largest difference is scaled by 2^(depth - 8) and the mean squared error by its square,
-  # so that both stay the same part of the range; below 7 bits no whole unit is left.
+  # Our tolerance against OpenJPEG for lossy pictures, per channel. From 8 bits up it does not
+  # grow with the depth, as a sound decoder's rounding does not in these files: it is never more
+  # than 2 off, with a mean squared error of at most 0.233. A wider limit would hide a decoder
+  # that drops the lowest bit-planes.
   LossyLargest = 2
   LossyMse = 0.30
+  # Below 8 bits a sound decoder rounds some samples to the unit beside OpenJPEG's, with a mean
+  # squared error below 0.07; without the lowest bit-plane it is 0.26 or more.
+  LowDepthLargest = 1
+  LowDepthMse = 0.10
 
 type
   Kind* = enum
@@ -178,11 +183,22 @@ proc compare*(got: openArray[byte], r: Reference): Comparison =
       if result.channels[c].largest > result.channels[result.channel].largest:
         result.channel = c
 
+proc closeEnough(d: Difference, kind: Kind, depth: int): bool =
+  ## Whether a channel of `depth` bits is as near its reference as `kind` asks.
+  case kind
+  of kExact:
+    d.largest == 0
+  of kLossy:
+    if depth < 8:
+      d.largest <= LowDepthLargest and d.mse <= LowDepthMse
+    else:
+      d.largest <= LossyLargest and d.mse <= LossyMse
+
 proc sameSamples*(got: openArray[byte], r: Reference): Verdict =
   ## Whether `got` is close enough to `r`'s samples: equal for an exact reference; for a lossy
-  ## one of 8 bits, in every channel a largest difference of at most 2 and a mean squared error
-  ## of at most 0.30, and for other depths the same scaled to the channel's range. `why` names
-  ## the first channel that is not.
+  ## one, in every channel a largest difference of at most 2 and a mean squared error of at most
+  ## 0.30, or 1 and 0.10 when the channel's depth is below 8 bits. `why` names the first channel
+  ## that is not.
   let
     comparison = compare(got, r)
     name = &"{r.file} (reduction {r.reduction}, {r.kind})"
@@ -191,16 +207,7 @@ proc sameSamples*(got: openArray[byte], r: Reference): Verdict =
   else:
     result = Verdict(same: true)
     for c, d in comparison.channels:
-      let
-        scale = pow(2.0, float(r.layout[c].depth - 8))
-        close =
-          case r.kind
-          of kExact:
-            d.largest == 0
-          of kLossy:
-            float(d.largest) <= LossyLargest * scale and
-              d.mse <= LossyMse * scale * scale
-      if not close:
+      if not d.closeEnough(r.kind, r.layout[c].depth):
         result = Verdict(
           why:
             &"{name}: channel {c}: largest difference {d.largest} at x {d.x}, y {d.y}, " &

@@ -4,8 +4,9 @@
 ## rule, the lossy limit on the largest difference, the one on the mean squared error, the
 ## KeyError of the lookup, and 16-bit samples read with their bytes swapped; signed samples of 8
 ## and of 16 bits read as unsigned; subsampled channels read as interleaved; the manifest's last
-## field ignored; the lossy limits not scaled by the depth, the largest difference or the mean
-## squared error, or scaled by the first channel's depth.
+## field ignored; the lossy limits scaled by the depth; each of the four lossy limits one step
+## wider or narrower; the limits of 8 bits used at 7, those of 7 bits at 8, and those of the first
+## channel for all.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -31,6 +32,25 @@ proc replaced(data: seq[byte], i, bits, value: int): seq[byte] =
   let at = i * (bits div 8)
   for k in 0 ..< bits div 8:
     result[at + k] = byte((value shr (8 * k)) and 0xFF)
+
+proc nudged(r: Reference, count, by: int): seq[byte] =
+  ## The samples of `r`, a picture of one channel, with the first `count` of them off by exactly
+  ## `by`, away from the ends of the stored width.
+  result = r.sampleBytes
+  let
+    samples = planes(result, r)[0]
+    middle =
+      if r.layout[0].signed:
+        0
+      else:
+        1 shl (r.bits - 1)
+  for i in 0 ..< count:
+    let value =
+      if samples[i] < middle:
+        samples[i] + by
+      else:
+        samples[i] - by
+    result = result.replaced(i, r.bits, value)
 
 block samples_files_have_the_size_the_manifest_gives:
   for r in references():
@@ -108,37 +128,48 @@ block subsampled_channels_follow_one_another:
   doAssert worst.mse == 81 / (16 * 23)
   doAssert c.channels[0].largest == 0 and c.channels[1].largest == 0
 
-block lossy_tolerance_follows_the_depth:
-  let
-    r = reference("grey97u12.j2k", 0)
-    want = r.sampleBytes
-    first = planes(want, r)[0][0]
-  doAssert r.kind == kLossy
-  # 2 and 0.30 at 8 bits are 32 and 76.8 at 12
-  doAssert sameSamples(want.replaced(0, 16, first + 32), r).same
-  doAssert not sameSamples(want.replaced(0, 16, first + 33), r).same
-  var everywhere = want
-  for i, v in planes(want, r)[0]:
-    everywhere = everywhere.replaced(
-      i,
-      16,
-      if v < 2048:
-        v + 9
-      else:
-        v - 9,
-    )
-  let tooNoisy = sameSamples(everywhere, r)
-  doAssert not tooNoisy.same
-  doAssert "mean squared error 81.0000" in tooNoisy.why, tooNoisy.why
-  let low = reference("grey97u4.j2k", 0)
-  doAssert low.kind == kLossy
-  doAssert not sameSamples(low.sampleBytes.off(0, 1), low).same
+block lossy_limits_do_not_grow_with_the_depth:
+  # what a decoder that drops the 8 lowest bit-planes gives at 16 bits
+  for file in ["grey97u16.j2k", "grey97s16.j2k"]:
+    let r = reference(file, 0)
+    doAssert not sameSamples(r.nudged(3, 267), r).same, file
+
+block lossy_limits_leave_a_unit_at_low_depths:
+  # where a sound decoder may round one sample the other way
+  for file in ["grey97u2.j2k", "grey97s2.j2k"]:
+    let
+      r = reference(file, 0)
+      verdict = sameSamples(r.nudged(1, 1), r)
+    doAssert verdict.same, verdict.why
+
+block lossy_limits_at_every_depth:
+  var depths: set[1 .. 16]
+  for r in references():
+    let samples = r.width * r.height
+    # in a picture of a few samples one of them alone passes the mean squared error
+    if r.kind == kLossy and r.channels == 1 and samples > 100:
+      let
+        depth = r.layout[0].depth
+        # the most samples off by 1 that keep the mean squared error inside 0.10 or 0.30
+        (largest, most) =
+          if depth < 8:
+            (1, samples div 10)
+          else:
+            (2, samples * 3 div 10)
+      depths.incl depth
+      doAssert sameSamples(r.nudged(1, largest), r).same, r.file
+      doAssert not sameSamples(r.nudged(1, largest + 1), r).same, r.file
+      doAssert sameSamples(r.nudged(most, 1), r).same, r.file
+      let tooNoisy = sameSamples(r.nudged(most + 1, 1), r)
+      doAssert not tooNoisy.same, r.file
+      doAssert "largest difference 1 " in tooNoisy.why, tooNoisy.why
+  doAssert depths == {1, 2, 4, 7, 8, 10, 12, 16}, $depths
 
 block lossy_tolerance_is_each_channels_own:
   var r = reference("rgb97.jp2", 0)
-  r.layout[2].depth = 12
-  doAssert sameSamples(r.sampleBytes.off(2, 3), r).same
-  doAssert not sameSamples(r.sampleBytes.off(0, 3), r).same
+  r.layout[2].depth = 7
+  doAssert not sameSamples(r.sampleBytes.off(2, 2), r).same
+  doAssert sameSamples(r.sampleBytes.off(0, 2), r).same
 
 block manifest_and_folder_name_the_same_files:
   var named = ["manifest.txt"].toHashSet
