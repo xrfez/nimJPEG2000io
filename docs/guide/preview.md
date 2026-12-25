@@ -2,6 +2,7 @@
 
 `reduce` halves the width and height that many times. `region` picks a rectangle, given in pixels of the
 full picture, from its top left corner. Both work together, and neither needs the whole picture in memory.
+The comments show what the program prints when `photo.jp2` is `tests/fixtures/rgb53.jp2`.
 
 ```nim
 import nimJPEG2000io
@@ -22,17 +23,16 @@ if small.written == 0:
   quit small.describe # no picture
 if not small.ok:
   echo "Only part of the picture: ", small.describe
-doAssert small.info.output.width == 16 and small.info.output.height == 11
-doAssert smallPixels.len == 16 * 11 * 3
+echo small.info.output # (x: 0, y: 0, width: 16, height: 11)
 
 # A part: 24 x 16 pixels from column 20, row 10, at half the size.
 let area = J2kRect(x: 20, y: 10, width: 24, height: 16)
 let partOptions = J2kOptions(region: area, reduce: 1)
 var partPixels = newSeq[byte](outputSize(peek.info, partOptions))
 let part = decodeJ2k(data.toOpenArrayByte(0, data.high), partPixels, partOptions)
-doAssert part.ok, part.describe
-doAssert part.info.output == J2kRect(x: 10, y: 5, width: 12, height: 8)
-doAssert partPixels.len == 12 * 8 * 3
+if part.written == 0:
+  quit part.describe
+echo part.info.output # (x: 10, y: 5, width: 12, height: 8)
 ```
 
 ## What comes out
@@ -41,7 +41,7 @@ The buffer holds only what you asked for, laid out as in [Decode a picture](deco
 `info.output` says which rectangle it is, in pixels of the reduced picture. Sizes are rounded so that
 neighbouring regions fit together, so take them from `info.output` and do not compute them.
 
-`mainLevels` is how often the file lets you halve the picture: 5 for this one, so `reduce` 5 gives 2 by 2
+`mainLevels` is how often the file lets you halve the picture: 5 for that file, so `reduce` 5 gives 2 by 2
 pixels. A file with 0 levels gives its full size only. For a smaller picture of such a file, scale it
 yourself.
 

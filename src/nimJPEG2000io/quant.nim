@@ -137,7 +137,7 @@ template sample(
   ## a fully decoded coefficient is exact (E-7), and otherwise multiplies by half the step.
   ## What differs is that it computes in float32, and applies the gain of the band in the
   ## wavelet. Both leave errors far below one grey level. The limits of the comparison in
-  ## tests/refpics.nim are provisional and judge this library's decoder, not any other.
+  ## tests/refpics.nim judge this library's decoder, not any other.
   when T is int64:
     signed(magnitude, negative, unit shr 1)
   else:

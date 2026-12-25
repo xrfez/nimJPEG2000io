@@ -1,6 +1,6 @@
-## Checks that decoders in different threads share nothing: four threads, each with a
-## `J2kDecoder` of its own, decode the same pictures at the same time, each in an order of its own,
-## and must get the results and the bytes that one thread gets alone.
+## Checks that decoders in different threads share nothing that changes a result: four threads,
+## each with a `J2kDecoder` of its own, decode the same pictures at the same time, each in an order
+## of its own, and must get the results and the bytes that one thread gets alone.
 ## Seen to fail with a global buffer put into a copy of the library, through which every decode
 ## copied its pixels into the caller's buffer.
 

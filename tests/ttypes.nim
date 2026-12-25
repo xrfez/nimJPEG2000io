@@ -112,14 +112,12 @@ proc limitsInOneCall() =
 proc featureNames() =
   const required = [
     "j2fUnspecified", "j2fMultipleTiles", "j2fMultipleTileParts", "j2fSampleDepth",
-    "j2fSubsampling", "j2fMultipleLayers", "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl",
-    "j2fPoc", "j2fBypass", "j2fTermAll", "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt",
-    "j2fSop", "j2fEph", "j2fPalette", "j2fComponentMapping", "j2fChannelDefinition",
-    "j2fOpacity", "j2fPremultipliedOpacity", "j2fBroadcast", "j2fHighThroughput",
-    "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB", "j2fPart2AnnexC", "j2fPart2AnnexD",
-    "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexG", "j2fPart2AnnexH",
-    "j2fPart2AnnexI", "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL",
-    "j2fPart2AnnexP", "j2fMotionJpeg2000", "j2fJpip", "j2fPart10",
+    "j2fSubsampling", "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl", "j2fPoc", "j2fBypass",
+    "j2fTermAll", "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph",
+    "j2fPalette", "j2fComponentMapping", "j2fChannelDefinition", "j2fOpacity",
+    "j2fPremultipliedOpacity", "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA",
+    "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexH",
+    "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL", "j2fMotionJpeg2000",
   ]
   doAssert ord(J2kFeature.high) + 1 == required.len, "A feature was added or deleted"
   var names: seq[string] = @[]
@@ -145,20 +143,14 @@ proc part2Subjects() =
   doAssert $j2fJpx == "the JPX file format"
   doAssert $j2fPart2AnnexA == "extended marker segments (JPEG 2000 Part 2, Annex A)"
   doAssert $j2fPart2AnnexB == "variable DC offsets (JPEG 2000 Part 2, Annex B)"
-  doAssert $j2fPart2AnnexC == "variable scalar quantisation (JPEG 2000 Part 2, Annex C)"
-  doAssert $j2fPart2AnnexD == "trellis-coded quantisation (JPEG 2000 Part 2, Annex D)"
   doAssert $j2fPart2AnnexE == "visual masking (JPEG 2000 Part 2, Annex E)"
   doAssert $j2fPart2AnnexF == "custom wavelet decompositions (JPEG 2000 Part 2, Annex F)"
-  doAssert $j2fPart2AnnexG ==
-    "custom wavelet filters, whole-sample symmetric (JPEG 2000 Part 2, Annex G)"
   doAssert $j2fPart2AnnexH ==
-    "custom wavelet filters, arbitrary (JPEG 2000 Part 2, Annex H)"
-  doAssert $j2fPart2AnnexI == "single-sample overlap (JPEG 2000 Part 2, Annex I)"
+    "custom wavelet filters (JPEG 2000 Part 2, Annexes G and H)"
   doAssert $j2fPart2AnnexJ == "multiple component transforms (JPEG 2000 Part 2, Annex J)"
   doAssert $j2fPart2AnnexK == "non-linear point transforms (JPEG 2000 Part 2, Annex K)"
   doAssert $j2fPart2AnnexL ==
     "regions of interest by scaling (JPEG 2000 Part 2, Annex L)"
-  doAssert $j2fPart2AnnexP == "block coder extensions (JPEG 2000 Part 2, Annex P)"
 
 proc resultMessages() =
   for status in J2kStatus:

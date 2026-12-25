@@ -1,6 +1,7 @@
 # Decode a picture to pixels
 
-The program reads `photo.jp2`, asks what it holds, and decodes it.
+The program reads `photo.jp2`, asks what it holds, and decodes it. The comments show what it prints when that
+is `tests/fixtures/rgb53.jp2`.
 
 ```nim
 import nimJPEG2000io
@@ -23,14 +24,14 @@ if not picture.ok:
   echo "Only part of the picture: ", picture.describe
 
 let info = picture.info
-doAssert info.output.width == 61 and info.output.height == 43
-doAssert info.outputChannels.len == 3
-doAssert info.pixelStride == 3
-doAssert info.colourSpaces[0].kind == j2cSrgb
+echo info.output.width, " x ", info.output.height # 61 x 43
+echo info.outputChannels.len, " channels, ", info.pixelStride, " bytes a pixel" # 3 channels, 3 bytes a pixel
+for space in info.colourSpaces:
+  echo space.kind # j2cSrgb
 
-# The pixel in column x of row y. Rows run from top to bottom without padding.
-let x = 10
-let y = 20
+# The pixel in column x of row y, here the middle one. Rows run from top to bottom without padding.
+let x = int(info.output.width) div 2
+let y = int(info.output.height) div 2
 let at = (y * int(info.output.width) + x) * int(info.pixelStride)
 for channel in info.outputChannels:
   echo sample(pixels, at + int(channel.offset), channel)
@@ -39,7 +40,7 @@ for channel in info.outputChannels:
 ## What comes out
 
 `pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
-`info.outputChannels`: here R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,
+`info.outputChannels`: for the file above R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,
 whether it is `signed`, and how many `bytes` it takes. A sample of up to 8 bits takes one byte, a deeper one
 two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 65535.
 
