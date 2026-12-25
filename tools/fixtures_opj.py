@@ -1,6 +1,7 @@
-"""Makes the reference pictures of other depths, signs and samplings in tests/fixtures with
-OpenJPEG's own programs (opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand;
-the tests only read what is committed:
+"""Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
+of tile-parts, precincts and changes of progression order, with OpenJPEG's own programs
+(opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what
+is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
 
@@ -9,11 +10,12 @@ file anew, so run this one after it.
 
 What OpenJPEG cannot do, and what the pictures look like because of it:
 
-- Left out: three components of different depths and signs (8 unsigned, 12 signed, 5
-  unsigned). opj_compress takes one depth and one sign for all components of a raw file:
-  "-F <width>,<height>,<ncomp>,<bitdepth>,{s,u}@<dx1>x<dy1>:...".
+- opj_compress takes one depth and one sign for all components of a raw file: "-F
+  <width>,<height>,<ncomp>,<bitdepth>,{s,u}@<dx1>x<dy1>:...". So a picture of components of
+  different depths and signs is spliced here from pictures of one component each, and
+  opj_decompress has to give every component of it back exactly.
 - A raw file of 31x23 samples of an odd depth is refused ("Error: invalid raw image
-  parameters"), so the pictures of 1 and 7 bits are 31x22.
+  parameters"), so the pictures of 1 and 7 bits, and those of mixed depths, are 31x22.
 - Of a raw file with subsampled components opj_compress reads width * height / (dx * dy)
   samples, rounded down, for each, although the component holds more. The samples it does not
   read are 0 in the picture.
@@ -21,10 +23,20 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   one component at a time (-c).
 - opj_decompress writes a signed sample to a raw file without its sign bits above the depth;
   they are put back here.
+- Left out: precincts of 2x2 at every resolution. For "-c [2,2],[2,2],[2,2]" opj_compress says
+  "Cannot encode tile". "-c [2,2]" alone halves them to 1x1 at a resolution above the lowest:
+  opj_compress says "Size of code block data exceeds system limits", or opj_decompress refuses
+  what it wrote with "Invalid precinct size".
+- Left out: a change of progression order after some of the layers, as "-POC
+  T1=0,0,1,3,3,RLCP/T1=0,0,2,3,3,CPRL". opj_compress reports no error, but of a volume that
+  overlaps an earlier one it writes no packet, only an empty tile-part, and opj_decompress
+  gives other samples. So the volumes here are apart in resolutions and components, and each
+  holds both layers.
 """
 
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,6 +45,12 @@ VERSION = "2.5.0"
 WIDTH, HEIGHT = 31, 23  # odd, so that every level of the wavelet has an uneven split
 RESOLUTIONS = "3"
 DEPTHS = (1, 2, 4, 7, 10, 12, 16)
+TILES = ["-t", "40,40", "-d", "5,3"]  # four tiles, each of another size
+MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
+
+# the markers of T.800 Table A.2 that are looked for or written here
+SOC, SOT, SOD, EOC = 0xFF4F, 0xFF90, 0xFF93, 0xFFD9
+SIZ, COD, QCD, QCC, PLT = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58
 
 
 def run(folder, *command):
@@ -80,12 +98,82 @@ def values(data, depth, signed):
     return result
 
 
-def check_header(folder, file, depth, signed, spacings):
-    """Stops unless opj_dump finds the depth, the sign and the spacings asked for."""
+def pgx(folder, file):
+    """Depth, sign, size and samples of a PGX file of opj_decompress."""
+    with open(os.path.join(folder, file), "rb") as f:
+        head, data = f.read().split(b"\n", 1)
+    order, sign, depth, width, height = re.fullmatch(
+        rb"PG (ML|LM) ?([+-]) ?(\d+) (\d+) (\d+)", head).groups()
+    size = 1 if int(depth) <= 8 else 2
+    assert len(data) == int(width) * int(height) * size, (file, head)
+    samples = [
+        int.from_bytes(data[i:i + size], "big" if order == b"ML" else "little", signed=sign == b"-")
+        for i in range(0, len(data), size)
+    ]
+    return int(depth), sign == b"-", int(width), int(height), samples
+
+
+def marker(code):
+    return struct.pack(">H", code)
+
+
+def segment(code, body):
+    """A marker segment: its length counts itself and the body, not the marker."""
+    return marker(code) + struct.pack(">H", len(body) + 2) + body
+
+
+def segments(data, start, last):
+    """The marker segments from `start` to the marker `last`, as (marker, body), and where
+    `last` is."""
+    found, at = [], start
+    while True:
+        code, = struct.unpack_from(">H", data, at)
+        if code == last:
+            return found, at
+        length, = struct.unpack_from(">H", data, at + 2)
+        found.append((code, data[at + 4:at + 2 + length]))
+        at += 2 + length
+
+
+def codestream(folder, file):
+    """The marker segments of the main header, and each tile-part whole."""
+    with open(os.path.join(folder, file), "rb") as f:
+        data = f.read()
+    header, at = segments(data, 2, SOT)
+    parts = []
+    while data[at:at + 2] == marker(SOT):
+        length, = struct.unpack_from(">I", data, at + 6)
+        parts.append(data[at:at + length])
+        at += length
+    assert data[at:] == marker(EOC), file
+    return header, parts
+
+
+def packets(part):
+    """The packets of a tile-part, by the lengths its PLT segments give (T.800 A.7.3)."""
+    header, at = segments(part, 0, SOD)
+    lengths, length = [], 0
+    for code, body in header:
+        if code == PLT:
+            for byte in body[1:]:
+                length = length << 7 | byte & 0x7F
+                if byte < 0x80:
+                    lengths.append(length)
+                    length = 0
+    result, at = [], at + 2
+    for length in lengths:
+        result.append(part[at:at + length])
+        at += length
+    assert at == len(part), "the packets do not fill the tile-part"
+    return result
+
+
+def check_header(folder, file, layout):
+    """Stops unless opj_dump finds the spacing, depth and sign asked for in every component."""
     said = run(folder, "opj_dump", "-i", file)
     component = r"dx=(\d+), dy=(\d+)\s+prec=(\d+)\s+sgnd=(\d)"
     found = [tuple(map(int, c)) for c in re.findall(component, said)]
-    wanted = [(dx, dy, depth, int(signed)) for dx, dy in spacings]
+    wanted = [(dx, dy, depth, int(signed)) for depth, signed, dx, dy in layout]
     assert found == wanted, (file, found, wanted)
 
 
@@ -102,15 +190,17 @@ def save(out, name, data):
         f.write(data)
 
 
-def take(out, folder, name, samples, width, height, channels, depth, signed, spacings, kind):
-    """Copies a picture and its reference samples to `out` and returns its manifest line."""
+def take(out, folder, name, samples, width, height, layout, kind):
+    """Copies a picture and its reference samples to `out` and returns its manifest line. A
+    channel of `layout` is its depth, its sign and its spacing across and down."""
+    deepest = max(depth for depth, _, _, _ in layout)
     with open(os.path.join(folder, name + ".j2k"), "rb") as f:
         save(out, name + ".j2k", f.read())
-    save(out, name + ".r0.raw", stored(samples, depth))
-    bits = 8 if depth <= 8 else 16
-    sign = "s" if signed else "u"
-    layout = ":".join(f"{sign}{depth}@{dx}x{dy}" for dx, dy in spacings)
-    return f"{name}.j2k {name}.r0.raw {width} {height} {channels} {bits} 0 {kind} {layout}"
+    save(out, name + ".r0.raw", stored(samples, deepest))
+    bits = 8 if deepest <= 8 else 16
+    channels = ":".join(
+        f"{'s' if signed else 'u'}{depth}@{dx}x{dy}" for depth, signed, dx, dy in layout)
+    return f"{name}.j2k {name}.r0.raw {width} {height} {len(layout)} {bits} 0 {kind} {channels}"
 
 
 def one_component(out, folder, depth, signed, wavelet):
@@ -122,14 +212,15 @@ def one_component(out, folder, depth, signed, wavelet):
     irreversible = ["-I"] if wavelet == "97" else []
     run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
         "-F", f"{width},{height},1,{depth},{sign}@1x1", *irreversible)
-    check_header(folder, name + ".j2k", depth, signed, [(1, 1)])
+    layout = [(depth, signed, 1, 1)]
+    check_header(folder, name + ".j2k", layout)
     decoded = decode(folder, name + ".j2k", depth, signed)
     assert min(source) == (-(1 << (depth - 1)) if signed else 0), name
     assert max(source) - min(source) == (1 << depth) - 1, name
     if wavelet == "53":
         assert decoded == source, name
     kind = "exact" if decoded == source else "lossy"
-    return take(out, folder, name, decoded, width, height, 1, depth, signed, [(1, 1)], kind)
+    return take(out, folder, name, decoded, width, height, layout, kind)
 
 
 def subsampled(out, folder, name, spacings):
@@ -163,11 +254,124 @@ def all_spaced(out, folder, name):
 
 
 def finish_subsampled(out, folder, name, spacings, source):
-    check_header(folder, name + ".j2k", 8, False, spacings)
+    layout = [(8, False, dx, dy) for dx, dy in spacings]
+    check_header(folder, name + ".j2k", layout)
     planes = [decode(folder, name + ".j2k", 8, False, c) for c in range(len(spacings))]
     assert planes == source, name
     samples = [value for plane in planes for value in plane]
-    return take(out, folder, name, samples, WIDTH, HEIGHT, len(planes), 8, False, spacings, "exact")
+    return take(out, folder, name, samples, WIDTH, HEIGHT, layout, "exact")
+
+
+def splice(folder, name, files, spacings):
+    """Writes one codestream of the components in `files`: pictures of one component, one tile,
+    one precinct a resolution, order LRCP and the same coding options, with PLT segments."""
+    headers, parts = zip(*(codestream(folder, file) for file in files))
+    headers = [dict(header) for header in headers]
+    assert all(header[COD] == headers[0][COD] for header in headers), name
+    assert all(len(part) == 1 for part in parts), name
+    layers, levels = struct.unpack_from(">H", headers[0][COD], 2)[0], headers[0][COD][5]
+    # T.800 A.5.1: 36 bytes about the grid, the number of components, then 3 bytes for each
+    grid = headers[0][SIZ][:34]
+    components = b"".join(
+        header[SIZ][36:37] + bytes(spacing) for header, spacing in zip(headers, spacings))
+    header = [
+        segment(SIZ, grid + struct.pack(">H", len(files)) + components),
+        segment(COD, headers[0][COD]),
+        segment(QCD, headers[0][QCD]),
+    ]
+    # the exponents of the sub-bands follow from the depth, so each other component has its own
+    header += [segment(QCC, bytes([c]) + headers[c][QCD]) for c in range(1, len(files))]
+    planes = [packets(part[0]) for part in parts]
+    assert all(len(plane) == layers * (levels + 1) for plane in planes), name
+    # T.800 B.12.1.1: layer, then resolution, then component
+    body = marker(SOD) + b"".join(packet for step in zip(*planes) for packet in step)
+    start = segment(SOT, struct.pack(">HIBB", 0, 12 + len(body), 0, 1))
+    save(folder, name + ".j2k",
+         marker(SOC) + b"".join(header) + start + body + marker(EOC))
+
+
+def mixed(out, folder, name, spacings):
+    """Three components of different depths and signs, each compressed alone and then spliced."""
+    width, height = WIDTH, HEIGHT - 1  # a raw file of 31x23 samples of 5 bits is refused
+    layout = [(*channel, *spacing) for channel, spacing in zip(MIXED, spacings)]
+    source, files = [], []
+    for channel, (depth, signed, dx, dy) in enumerate(layout):
+        across, down = -(-width // dx), -(-height // dy)
+        samples = picture(across, down, depth, signed, channel)
+        source.append((depth, signed, across, down, samples))
+        save(folder, "source.rawl", stored(samples, depth))
+        files.append(f"component{channel}.j2k")
+        run(folder, "opj_compress", "-i", "source.rawl", "-o", files[-1], "-n", RESOLUTIONS,
+            "-F", f"{across},{down},1,{depth},{'s' if signed else 'u'}@1x1", "-r", "3,1", "-PLT")
+    splice(folder, name, files, spacings)
+    check_header(folder, name + ".j2k", layout)
+    if all(spacing == (1, 1) for spacing in spacings):
+        run(folder, "opj_decompress", "-i", name + ".j2k", "-o", "decoded.pgx")
+        decoded = [pgx(folder, f"decoded_{c}.pgx") for c in range(len(layout))]
+        samples = [value for pixel in zip(*(plane[4] for plane in decoded)) for value in pixel]
+    else:
+        decoded = []
+        for c in range(len(layout)):
+            run(folder, "opj_decompress", "-i", name + ".j2k", "-c", str(c), "-o", "only.pgx")
+            decoded.append(pgx(folder, "only_0.pgx"))
+        samples = [value for plane in decoded for value in plane[4]]
+    assert decoded == source, name
+    return take(out, folder, name, samples, width, height, layout, "exact")
+
+
+def take_turns(folder, file):
+    """Puts part 0 of every tile first, then part 1 of every tile, and so on. Each tile-part is
+    moved whole, so its SOT stays right."""
+    _, parts = codestream(folder, file)
+    with open(os.path.join(folder, file), "rb") as f:
+        data = f.read()
+    header = data[:len(data) - 2 - sum(map(len, parts))]
+    # T.800 A.4.2: Isot is in bytes 4 and 5 of a tile-part, TPsot in byte 10
+    turns = sorted(parts, key=lambda part: (part[10], part[4:6]))
+    assert turns != parts, file
+    save(folder, file, header + b"".join(turns) + marker(EOC))
+
+
+def arranged(out, folder, name, channels, *options, turns=False):
+    """A picture of 61x43 with 8-bit components, its packets arranged as the options say."""
+    width, height = 61, 43
+    source = [picture(width, height, 8, False, channel) for channel in range(channels)]
+    save(folder, "source.rawl", b"".join(map(bytes, source)))
+    run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
+        "-F", f"{width},{height},{channels},8,u@1x1", "-mct", "0", *options)
+    if turns:
+        take_turns(folder, name + ".j2k")
+    layout = [(8, False, 1, 1)] * channels
+    check_header(folder, name + ".j2k", layout)
+    for part in codestream(folder, name + ".j2k")[1]:
+        _, at = segments(part, 0, SOD)
+        assert at + 2 < len(part), f"{name}: a tile-part without packets"
+    # a raw file holds one component after another, the reference samples are interleaved
+    assert decode(folder, name + ".j2k", 8, False) == [v for plane in source for v in plane], name
+    samples = [value for pixel in zip(*source) for value in pixel]
+    return take(out, folder, name, samples, width, height, layout, "exact")
+
+
+def arrangements(out, folder):
+    """Tile-parts, precincts and changes of progression order."""
+    by_resolution = [*TILES, "-p", "RLCP", "-TP", "R"]
+    layers = ["-r", "3,1"]
+    return [
+        arranged(out, folder, "rgb53tpr", 3, *by_resolution),
+        arranged(out, folder, "rgb53tpl", 3, *TILES, *layers, "-p", "LRCP", "-TP", "L"),
+        arranged(out, folder, "rgb53tpc", 3, *TILES, "-p", "CPRL", "-TP", "C"),
+        arranged(out, folder, "rgb53tpturns", 3, *by_resolution, turns=True),
+        # the highest resolution first
+        arranged(out, folder, "grey53prec", 1, "-d", "5,3", "-b", "16,16",
+                 "-c", "[64,32],[8,16],[4,8]"),
+        arranged(out, folder, "grey53prectiny", 1, "-d", "5,3", "-b", "16,16",
+                 "-c", "[16,16],[8,8],[2,2]"),
+        # first resolution, first component, layers, end of resolutions and of components, order
+        arranged(out, folder, "rgb53poc2", 3, *TILES, *layers,
+                 "-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,3,CPRL"),
+        arranged(out, folder, "rgb53poc3", 3, *layers,
+                 "-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,1,LRCP/T1=2,1,2,3,3,CPRL"),
+    ]
 
 
 def write_manifest(out, lines):
@@ -209,6 +413,9 @@ def main(out):
             name = f"rgb53sub{spacing[0]}x{spacing[1]}"
             lines.append(subsampled(out, folder, name, [(1, 1), spacing, spacing]))
         lines.append(all_spaced(out, folder, "rgb53all2x2"))
+        lines.append(mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)]))
+        lines.append(mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)]))
+        lines += arrangements(out, folder)
     write_manifest(out, lines)
     print(len(lines), "pictures")
 

@@ -13,8 +13,8 @@ const
   # (midpoint, float64, a half to the even number, as OpenJPEG). From 8 bits up it does not grow
   # with the depth, as that decoder's rounding does not in these files: it is never more than 2
   # off, with a mean squared error of at most 0.233. A wider limit would hide a decoder that
-  # drops the lowest bit-planes. A picture of step 1 without a wavelet level is equal to
-  # OpenJPEG's or refused: there the limits test how a half is rounded.
+  # drops the lowest bit-planes. This library's decoder equals OpenJPEG's in a picture of step 1
+  # without a wavelet level; any other rounding of a half is refused by at least one of the four.
   LossyLargest = 2
   LossyMse = 0.30
   # Below 8 bits that decoder rounds some samples to the unit beside OpenJPEG's, with a mean
