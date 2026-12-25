@@ -3,7 +3,7 @@
 ## and what lists of them cost.
 ## Seen to fail without packed.nim, and with each of these alone taken out. In packed.nim: the
 ## checks for a number twice, for a segment without a byte, for a count that is not all there or
-## lies outside the data; the sorting; the dropping of a list that is not whole; either way in
+## lies outside the data; the sorting; the dropping of a list that is not sorted; either way in
 ## which a series falls short, and what is left over. In parts.nim: the refusals of a PPT beside
 ## a PPM and behind packets, and the two exceptions to the second; the share of an unusable part
 ## taken but not kept; the spans of a part that finds no memory dropped; the tiles marked whose
@@ -192,18 +192,36 @@ block spansOfTheFile:
 block badNumbers:
   # What cannot be is bad, and told in the main header.
   let whole = share(@[1'u8, 2])
-  for (packed, marker) in {
-    ppm(0, whole) & ppm(0, @[3'u8]): 0xFF60, # Twice.
-    ppm(1, whole) & ppm(0, @[3'u8]) & ppm(1, whole): 0xFF60,
-    segment(0xFF60, @[]): 0xFF60, # No number.
-    segment(0xFF60, @[0'u8]): 0xFF60, # Nothing behind it.
-  }:
+  for packed in [
+    ppm(0, whole) & ppm(0, @[3'u8]), # Twice.
+    ppm(1, whole) & ppm(0, @[3'u8]) & ppm(1, whole),
+    segment(0xFF60, @[]), # No number.
+    segment(0xFF60, @[0'u8]), # Nothing behind it.
+  ]:
     let r = open(1, packed, part(0, 0, 1) & Eoc)
-    r.expect(j2BadHeader, j2BadHeader, marker, $packed)
-    # A list that is not whole is no list, but the tile still has a PPM.
-    doAssert marker == 0xFF60 or r.styles.ppm.segments.len == 0
+    r.expect(j2BadHeader, j2BadHeader, 0xFF60, $packed)
+    # A header that had a number never passes for one without a PPM.
     let first = packed.len > 5
     doAssert (r.styles.ppm.numbers != {}) == first, $packed
+
+block unsortedSeries:
+  # Work for reading two segments but not for sorting them: a list out of order is no list, but
+  # the header still has a PPM.
+  let packed = ppm(1, @[3'u8]) & ppm(0, share(@[1'u8, 2])[0 .. 4])
+  var
+    work = 0'i64
+    emptied = 0
+    r = open(1, packed, part(0, 0, 1) & Eoc, work = work)
+  while r.main != j2Ok:
+    let ids = r.styles.ppm.segments.mapIt(int(it.id))
+    doAssert r.main == j2LimitReached and ids in [@[], @[1], @[0, 1]],
+      $work & ": " & $ids
+    if r.header.marker == 0xFF90:
+      doAssert r.styles.ppm.segments.len == 0 and r.styles.ppm.numbers == {0'u8, 1}
+      inc emptied
+    inc work
+    r = open(1, packed, part(0, 0, 1) & Eoc, work = work)
+  doAssert emptied > 0 and r.styles.ppm.segments.mapIt(int(it.id)) == @[0, 1], $emptied
 
 block shortSeries:
   # What a count says and is not there is cut, and so is a count that a part does not find. The

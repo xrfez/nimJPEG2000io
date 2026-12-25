@@ -3,7 +3,7 @@
 ## the same bytes is cut.
 ##
 ## The seeds in `seeds/fmarkers` have a POC, which a minute from an empty corpus did not reach, or
-## a PPM in several segments.
+## a PPM in several segments, one of them with a number left out.
 ##
 ## Build and run from the project root:
 ##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
@@ -67,8 +67,8 @@ proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
         "an empty volume"
   doAssert changesOf(r.styles, 0) == r.styles.main.changes
   for i, segment in r.styles.ppm.segments:
-    doAssert int(segment.id) == i and segment.id in r.styles.ppm.numbers,
-      "PPM out of order"
+    doAssert segment.id in r.styles.ppm.numbers, "a PPM whose number was not kept"
+    doAssert i == 0 or r.styles.ppm.segments[i - 1].id < segment.id, "PPM out of order"
     let start = segment.bytes.offset
     doAssert segment.bytes.len > 0 and
       start + segment.bytes.len <= span.offset + span.len,

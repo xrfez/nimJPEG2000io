@@ -178,7 +178,8 @@ type
   PackedSeries* = object
     ## The PPM segments of a main header, or the PPT of one tile-part.
     segments*: seq[PackedSegment]
-      ## In the order of the file until `packed.finish`, then number n at place n.
+      ## In the order of the file until `packed.finish`, then in ascending order of id, which can
+      ## leave numbers out.
     numbers*: set[uint8]
       ## The numbers that were read. They stay when the segments are released, so that a header
       ## that had some never passes for one without.

@@ -55,8 +55,9 @@ proc readPacked*(
 proc finish*(series: var PackedSeries, budget: var Budget): J2kStatus {.raises: [].} =
   ## Puts the segments of a header that was read to its end in the order of their numbers. Costs
   ## no work when they are, else n log n units for n segments. The numbers may start anywhere and
-  ## leave some out (T.800 A.7.4 and A.7.5 ask only for the order), so a gap is not told here: a
-  ## PPM is found short by its counts (`isEven`), a PPT only by the reader of the packets.
+  ## leave some out (T.800 A.7.4 and A.7.5 ask only for the order), so a gap is not told here. A
+  ## lost segment of a PPM nearly always shows in its counts (`isEven`), one of a PPT only to the
+  ## reader of the packets.
   ## Returns `j2LimitReached` when the budget lacks the work or the memory to sort. Then the list
   ## is emptied.
   result = series.segments.sortById(budget)

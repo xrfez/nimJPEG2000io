@@ -37,9 +37,10 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   moved from there to the main header here.
 - opj_compress has no option for packed packet headers (PPM, PPT). They are moved out of the
   packets here, and opj_decompress has to give the same samples.
-- Left out: PPT segments in two tile-parts of one tile. T.800 A.7.5 counts Zppt within a
-  header, so each starts at 0, but opj_decompress says "Zppt 0 already read". So in
-  grey53pptparts the first tile-part of a tile holds the headers of both.
+- Left out: PPT segments numbered from 0 in each of two tile-parts of one tile. Zppt only orders
+  the segments of one header (T.800 A.7.5), but opj_decompress joins those of all parts of a tile
+  by their numbers and says "Zppt 0 already read". So in grey53pptparts the first tile-part of a
+  tile holds the headers of both.
 - opj_compress shifts every coefficient of a component given to -ROI, so it writes no
   background beside a region; grey53roiwholecomponent is such a picture, and a decoder that
   ignores RGN gives its samples too. For the other three a picture without RGN is given one and
