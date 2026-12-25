@@ -8,25 +8,33 @@ const
   MaxBlockSamples* = 4096 ## The largest area of a code-block (T.800 Table A.18).
   MaxPlanes* = 37
     ## The most bit-planes a band has without a region of interest (T.800 E-2).
-  MaxPasses* = 3 * MaxPlanes - 2 ## The most coding passes of a block (`maxPasses`).
+  MaxShift* = 255
+    ## The most bit-planes a region of interest puts on top of a band's own (T.800 A.6.3).
+  MaxPasses* = 3 * (MaxPlanes + MaxShift) - 2
+    ## The most coding passes of a block (`maxPasses`), with a region of interest.
   MaxPacketPasses* = 164
-    ## The most coding passes one packet can bring to a block (T.800 Table B.4). A whole block
-    ## of `MaxPlanes` has fewer.
+    ## The most coding passes one packet can bring to a block (T.800 Table B.4). Only a block
+    ## with a region of interest can have more.
   FirstRawPass = 10
     # The bypass begins with the fifth bit-plane that is not empty. Before it come one pass of
-    # the first and three of each of the next three (T.800 D.6).
+    # the first and three of each of the next three (T.800 D.6). The planes that a region of
+    # interest adds count like the others: Table D.9 numbers those of the coded block.
   MinCapacity = 64
   MaxLinks = int64(high(uint32)) # The most spans that `SpanLink.next` can name.
-  SegmentsUnsupportedFeatures* = {j2fHighThroughput, j2fRgn}
-    ## The features this module refuses. `j2fRgn` only for bands of more than `MaxPlanes`.
+  SegmentsUnsupportedFeatures* = {j2fHighThroughput} ## The features this module refuses.
 
 type
   BlockSpec* = object
     ## One code-block. Its bytes lie in a `BlockSpans`, so a block owns no memory.
     width*, height*: int16
     band*: SubBand
-    planes*: int16 ## Mb: the bit-planes the band can have (T.800 E-2).
-    zeroPlanes*: int16 ## The empty ones at the top, which no pass codes (T.800 B.10.5).
+    shift*: uint8
+      ## The scaling value s of a region of interest (T.800 H.1), zero without one. The block has
+      ## that many bit-planes on top of the band's own.
+    planes*: int16
+      ## Mb: the bit-planes the band can have (T.800 E-2), without the shift.
+    zeroPlanes*: int16
+      ## The empty ones at the top of all, which no pass codes (T.800 B.10.5).
     passes*: int16 ## Coding passes so far. Zero until a packet includes the block.
     first, last: int ## Links to its spans: an index plus one, zero for none.
 
@@ -76,7 +84,8 @@ type
     magnitude*: seq[int64] ## Bit-plane 0 of the band is bit 0.
     known*: seq[uint16]
       ## Nb: how many planes from the top are decoded, the empty ones included (T.800 D.2.1).
-      ## Wider than a byte: a region of interest can bring more than 255 planes (T.800 H.1).
+      ## `decodeBlock` leaves at most the band's own Mb, also with a region of interest: it is
+      ## then the Nb of T.800 H-2. Wider than a byte for the up to 292 planes before that.
 
 proc grow[T](storage: var seq[T], needed: int64, budget: var Budget): J2kStatus =
   if needed <= storage.len:
@@ -99,36 +108,49 @@ func maxPasses*(planes: int): int {.raises: [].} =
   else:
     3 * planes - 2
 
+func planesOf*(passes: int): int {.inline, raises: [].} =
+  ## How many coded bit-planes end with one of a block's first `passes` passes: those that have
+  ## their cleanup pass. The inverse of `maxPasses`.
+  (passes + 2) div 3
+
+func codedPlanes*(spec: BlockSpec): int {.inline, raises: [].} =
+  ## The bit-planes that the block's passes code: the band's own and those of the region of
+  ## interest (T.800 H-3), without the empty ones at the top.
+  int(spec.planes) + int(spec.shift) - int(spec.zeroPlanes)
+
 proc initBlock*(
     width, height: int64,
     band: SubBand,
     planes: int,
     spec: var BlockSpec,
     feature: var J2kFeature,
+    shift = 0,
 ): J2kStatus {.raises: [].} =
   ## Starts a block that no packet has included yet. `planes` is Mb. A header can make it zero
-  ## or negative (T.800 E-2): then the block has no planes. More than `MaxPlanes` takes a region
-  ## of interest and returns `j2UnsupportedFeature` with its name in `feature`.
+  ## or negative (T.800 E-2): then the band has no planes. `shift` is the scaling value s of the
+  ## component's region of interest (`Region.shift`), whose planes are not counted in `planes`.
+  ## Returns `j2InvalidRequest` for a size no block has, more than `MaxPlanes` planes, or a shift
+  ## outside 0 to `MaxShift`. Refuses nothing by name, so `feature` stays as it is.
   if width < 1 or height < 1 or width > MaxBlockSamples div height:
     result = j2InvalidRequest
-  elif planes > MaxPlanes:
-    feature = j2fRgn
-    result = j2UnsupportedFeature
+  elif planes > MaxPlanes or shift < 0 or shift > MaxShift:
+    result = j2InvalidRequest
   else:
     spec = BlockSpec(
       width: int16(width),
       height: int16(height),
       band: band,
+      shift: uint8(shift),
       planes: int16(max(planes, 0)),
     )
     result = j2Ok
 
 proc setZeroPlanes*(spec: var BlockSpec, count: int): J2kStatus {.raises: [].} =
   ## Records the empty bit-planes a packet header gives when it first includes the block.
-  ## Returns `j2BadPacket` for more than the band has.
+  ## Returns `j2BadPacket` for more than the band and its region of interest have.
   if count < 0:
     result = j2InvalidRequest
-  elif count > spec.planes:
+  elif count > int(spec.planes) + int(spec.shift):
     result = j2BadPacket
   else:
     spec.zeroPlanes = int16(count)
@@ -163,8 +185,7 @@ proc add*(
     result = j2InvalidRequest
   elif span.len > 0 and list.used >= MaxLinks:
     result = j2LimitReached
-  elif passes >
-      min(maxPasses(int(spec.planes) - spec.zeroPlanes), high(int16)) - spec.passes:
+  elif passes > min(maxPasses(spec.codedPlanes), high(int16)) - spec.passes:
     # Only a block that `initBlock` did not make has planes for more than `passes` can count.
     result = j2BadPacket
   else:
@@ -300,13 +321,13 @@ proc cutSegments(
   ## Finds the bytes of each segment in the joined ones. The pieces of a segment that several
   ## packets brought follow one another there.
   var
-    segmentOf: array[MaxPasses, int]
+    segmentOf: array[MaxPasses, uint16]
     passes = 0
     at = joined.span.offset
   joined.segmentCount = 0
   for run in cuts(flags, 0, min(int(spec.passes), MaxPasses)):
     for _ in 0 ..< run.passes:
-      segmentOf[passes] = joined.segmentCount
+      segmentOf[passes] = uint16(joined.segmentCount)
       inc passes
     joined.segments[joined.segmentCount] = Span(offset: at)
     inc joined.segmentCount
@@ -317,7 +338,7 @@ proc cutSegments(
     # `add` counts passes by the block's own fields, which a caller can write: only a block as
     # `initBlock` makes it has a segment for each.
     if pass < passes:
-      let i = segmentOf[pass]
+      let i = int(segmentOf[pass])
       if joined.segments[i].len == 0:
         joined.segments[i].offset = at
       joined.segments[i].len += len
@@ -371,9 +392,9 @@ proc start*(
     coeff: var Coeff, spec: BlockSpec, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Prepares for decoding a block from `initBlock`: every coefficient is zero, and only the
-  ## empty planes are known. The first call charges and allocates the arrays, later ones use
-  ## them again without a charge, whatever budget they are given: `release` `coeff` before you
-  ## use another budget.
+  ## empty planes are known, those of a region of interest among them. The first call charges
+  ## and allocates the arrays, later ones use them again without a charge, whatever budget they
+  ## are given: `release` `coeff` before you use another budget.
   result = j2Ok
   if coeff.magnitude.len == 0:
     result = budget.charge(costMemory, CoeffBytes)

@@ -15,6 +15,8 @@
 ## and with any end of Table D.9 moved. `segments_of_raw_passes` fails when a segment keeps only
 ## its last piece, begins at it, or takes the bytes of passes the block no longer counts.
 ## `split_far_from_the_start` ends in an overflow without the bound on `first`.
+## `planes_of_a_region` and `segments_of_a_region` fail when the shift is left out of the planes
+## or the passes of a block, and `block_bounds` without either bound of the shift.
 ## `cuts_bound_their_own_numbers` fails without either bound of `cuts`: on a negative `first`
 ## and on the count of passes that still have a number.
 ## `more_passes_than_a_packet_can_bring` ends in a RangeDefect without the bound on the passes of
@@ -35,9 +37,9 @@ const
 proc makeBudget(memory = Ample): Budget =
   doAssert initBudget(memory, 0, 0, result) == j2Ok
 
-proc makeBlock(width, height: int64, planes: int, band = LL): BlockSpec =
+proc makeBlock(width, height: int64, planes: int, band = LL, shift = 0): BlockSpec =
   var feature: J2kFeature
-  doAssert initBlock(width, height, band, planes, result, feature) == j2Ok
+  doAssert initBlock(width, height, band, planes, result, feature, shift) == j2Ok
 
 proc spansOf(list: BlockSpans, spec: BlockSpec): seq[Span] =
   for span in list.spans(spec):
@@ -286,8 +288,10 @@ block block_bounds:
     (high(int64), high(int64)),
   ]:
     doAssert initBlock(width, height, HH, 5, spec, feature) == j2InvalidRequest
-  doAssert initBlock(4, 4, HH, 38, spec, feature) == j2UnsupportedFeature
-  doAssert feature == j2fRgn and feature in SegmentsUnsupportedFeatures
+  doAssert initBlock(4, 4, HH, 38, spec, feature) == j2InvalidRequest
+  for shift in [low(int), -1, 256, high(int)]:
+    doAssert initBlock(4, 4, HH, 5, spec, feature, shift) == j2InvalidRequest, $shift
+  doAssert SegmentsUnsupportedFeatures == {j2fHighThroughput}
   doAssert spec == before, "a refusal leaves the block alone"
   doAssert spec.setZeroPlanes(6) == j2BadPacket
   doAssert spec.setZeroPlanes(-1) == j2InvalidRequest
@@ -601,6 +605,40 @@ block segments_of_raw_passes:
   doAssert list.join(spec, both, data, joint, budget) == j2Ok
   doAssert joint.segmentCount == spec.passes
 
+block planes_of_a_region:
+  # A shift brings its planes on top of the band's (T.800 H-3).
+  var
+    budget = makeBudget()
+    list: BlockSpans
+  for (planes, shift) in [(1, 1), (11, 11), (37, 255), (0, 5)]:
+    var spec = makeBlock(4, 4, planes, shift = shift)
+    doAssert (int(spec.planes), int(spec.shift)) == (planes, shift)
+    doAssert spec.setZeroPlanes(planes + shift + 1) == j2BadPacket
+    doAssert spec.setZeroPlanes(planes + shift) == j2Ok
+    doAssert list.add(spec, 1, Span(), budget) == j2BadPacket, "nothing is left to code"
+    doAssert spec.setZeroPlanes(1) == j2Ok
+    doAssert spec.codedPlanes == planes + shift - 1
+    let most = maxPasses(planes + shift - 1)
+    for _ in 0 ..< most:
+      doAssert list.add(spec, 1, Span(), budget) == j2Ok
+    doAssert list.add(spec, 1, Span(), budget) == j2BadPacket
+    doAssert spec.passes == most
+
+block segments_of_a_region:
+  # The most passes there are, each with a segment, and a span of 24 bytes for each.
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    spec = makeBlock(4, 4, 37, shift = 255)
+  let data = numbered(MaxPasses)
+  doAssert MaxPasses == 874 and MaxPasses == maxPasses(37 + 255)
+  for i in 0 ..< MaxPasses:
+    doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
+  doAssert list.charged == 1024 * 24
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert joint.segmentsOf(data) == data.mapIt(@[it])
+
 block more_passes_than_a_packet_can_bring:
   # A hand-made block with room for 98,299 passes: neither one call nor many overflow its count.
   var
@@ -630,18 +668,18 @@ block more_passes_than_a_block_can_have:
     list: BlockSpans
     joint: BlockBytes
     spec = makeBlock(4, 4, 37)
-  spec.passes = 110
+  spec.passes = MaxPasses + 1
   doAssert list.join(spec, EachPass, [], joint, budget) == j2Ok
-  doAssert joint.segmentCount == 109 and joint.segments.len == 109
+  doAssert joint.segmentCount == MaxPasses and joint.segments.len == MaxPasses
 
   # So is `planes`: then `add` lets in more passes than there are segments.
-  let data = numbered(200)
+  let data = numbered(MaxPasses + 50)
   spec = makeBlock(4, 4, 37)
-  spec.planes = 60
-  for i in 0 ..< 150:
+  spec.planes = 400
+  for i in 0 ..< MaxPasses + 40:
     doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
   doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
-  doAssert joint.segmentsOf(data) == data[0 ..< 109].mapIt(@[it])
+  doAssert joint.segmentsOf(data) == data[0 ..< MaxPasses].mapIt(@[it])
 
   # And a count below zero: the first five spans belong to no pass.
   spec = makeBlock(4, 4, 37)
