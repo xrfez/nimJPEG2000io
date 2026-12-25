@@ -118,6 +118,9 @@ if peek.info.colourSpaces.len > 0 and peek.info.colourSpaces[0].kind == j2cSrgb:
 
 A bare codestream names no colour space: what its channels mean, you have to know.
 
+**Measuring or shipping a debug build.** Plain `nim c` makes one, and it takes about seven times as long. Build
+with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other flags.
+
 ## What a hostile file can cost
 
 A file of a few hundred bytes can claim billions of pixels. What it can cost you:

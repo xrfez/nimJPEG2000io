@@ -1,6 +1,8 @@
 # A file you do not trust
 
 No call raises on any input. What is left to you: say how much a file may cost, and look at what came back.
+What the example asserts is true when `photo.jp2` is `tests/fixtures/rgb53.jp2`; for a file of your own, take
+`load` alone.
 
 ```nim
 import std/monotimes, std/times

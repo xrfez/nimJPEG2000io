@@ -2,8 +2,8 @@
 ## a link leads nowhere (a file or a heading), when a page cannot be reached from docs/index.md, when README.md grows past
 ## `ReadmeLines` or does not lead to docs/index.md, when docs/api.md is not what `nim apidoc` writes,
 ## when a status of `J2kStatus` has no row in docs/limits.md, and when an example does not compile and run.
-## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong width in a doAssert of
-## docs/guide/decode.md, and the row of `j2Stopped` taken out of docs/limits.md.
+## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong status in a doAssert of
+## docs/guide/untrusted.md, and the row of `j2Stopped` taken out of docs/limits.md.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
 ## reader copies it. One program imports them all and runs in a folder that holds only `Photo`, a copy of

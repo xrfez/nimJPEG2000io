@@ -38,9 +38,14 @@ if picture.written == 0:
 if not picture.ok:
   echo "Only part of the picture: ", picture.describe
 
-doAssert picture.info.output.width == 61 and picture.info.output.height == 43
-doAssert picture.written == 61 * 43 * 3 # R, G, B for each pixel, row after row
+let size = picture.info.output
+echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"
+# tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43 pixels in 7869 bytes
 ```
+
+Build with `-d:release`: a debug build takes about seven times as long. On a processor with AVX2 (Intel since
+2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` is faster still, but takes out Nim's own
+checks, which are a second net for files you do not trust.
 
 [Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
 
@@ -71,12 +76,14 @@ A refusal names the feature, from a peek already. [What to do instead](docs/limi
 
 | 2048 x 2048 RGB, user time | 5/3: here | 5/3: OpenJPEG | 9/7: here | 9/7: OpenJPEG | memory here |
 |---|---|---|---|---|---|
-| whole picture | 1310 ms | 1071 ms | 405 ms | 489 ms | 235 MB |
-| 64 x 64 region | 68 ms | 49 ms | 30 ms | 27 ms | 0.5 MB |
-| `reduce` 3 (256 x 256) | 24 ms | 20 ms | 18 ms | 18 ms | 3.7 MB |
+| whole picture | 1748 ms | 1151 ms | 499 ms | 494 ms | 235 MB |
+| 64 x 64 region | 87 ms | 48 ms | 34 ms | 22 ms | 0.5 MB |
+| `reduce` 3 (256 x 256) | 30 ms | 20 ms | 27 ms | 18 ms | 3.7 MB |
 
-The 9/7 file is compressed ten to one. Files with more data for each pixel cost more here: with others, OpenJPEG
-was up to 1.4 times faster. One thread, Ryzen 9 3950X under load, 2026-12-25, Nim 2.4.4, GCC 12.2, OpenJPEG
+Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger` for `-d:release`, the whole pictures took
+1458 and 435 ms. A time is that of a whole program, which reads the file and writes a PPM. The memory leaves out
+the file and the caller's buffer. The 9/7 file is compressed ten to one; lossless and lightly compressed files
+cost more here than in OpenJPEG. One thread, Ryzen 9 3950X under load, 2026-12-25, Nim 2.4.4, GCC 12.2, OpenJPEG
 2.5.0. [How it is measured](tools/bench.nim).
 
 ## Documentation

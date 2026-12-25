@@ -146,7 +146,7 @@ proc part2Subjects() =
   doAssert $j2fPart2AnnexE == "visual masking (JPEG 2000 Part 2, Annex E)"
   doAssert $j2fPart2AnnexF == "custom wavelet decompositions (JPEG 2000 Part 2, Annex F)"
   doAssert $j2fPart2AnnexH ==
-    "custom wavelet filters, arbitrary (JPEG 2000 Part 2, Annex H)"
+    "custom wavelet filters (JPEG 2000 Part 2, Annexes G and H)"
   doAssert $j2fPart2AnnexJ == "multiple component transforms (JPEG 2000 Part 2, Annex J)"
   doAssert $j2fPart2AnnexK == "non-linear point transforms (JPEG 2000 Part 2, Annex K)"
   doAssert $j2fPart2AnnexL ==

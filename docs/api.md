@@ -123,7 +123,7 @@ J2kFeature = enum
   j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)",
   j2fPart2AnnexB = "variable DC offsets (JPEG 2000 Part 2, Annex B)",
   j2fPart2AnnexE = "visual masking (JPEG 2000 Part 2, Annex E)",
-  j2fPart2AnnexF = "custom wavelet decompositions (JPEG 2000 Part 2, Annex F)", j2fPart2AnnexH = "custom wavelet filters, arbitrary (JPEG 2000 Part 2, Annex H)",
+  j2fPart2AnnexF = "custom wavelet decompositions (JPEG 2000 Part 2, Annex F)", j2fPart2AnnexH = "custom wavelet filters (JPEG 2000 Part 2, Annexes G and H)",
   j2fPart2AnnexJ = "multiple component transforms (JPEG 2000 Part 2, Annex J)",
   j2fPart2AnnexK = "non-linear point transforms (JPEG 2000 Part 2, Annex K)", j2fPart2AnnexL = "regions of interest by scaling (JPEG 2000 Part 2, Annex L)",
   j2fMotionJpeg2000 = "Motion JPEG 2000 (Part 3)"

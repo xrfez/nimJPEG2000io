@@ -1,8 +1,9 @@
 ## Measures decodes of one synthetic picture against `opj_decompress`: the table "How fast" of
-## the README. Linux, with OpenJPEG's programs on the path. Run from the root, with the flags of
-## `nim nimRelease` and a directory for the files:
+## the README. Linux, with OpenJPEG's programs on the path. Run from the root, with a
+## directory for the files and the flags the README tells its users (`-d:danger` in the place of
+## `-d:release` for the times without checks):
 ##
-##   nim c -d:release -d:danger --opt:speed --passC:-march=native -r tools/bench.nim .scratch/bench
+##   nim c -d:release --passC:-march=x86-64-v3 -r tools/bench.nim .scratch/bench
 ##
 ## A time is the user time of a whole program that reads the file, decodes on one thread and
 ## writes a PPM, the best of `Runs`; the two programs run in turn. Memory is the smallest
