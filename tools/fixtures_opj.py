@@ -1,7 +1,7 @@
 """Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
-of tile-parts, precincts, changes of progression order, code-block styles and resync markers,
-with OpenJPEG's own programs (opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand;
-the tests only read what is committed:
+of tile-parts, precincts, changes of progression order, code-block styles, resync markers, packed
+packet headers and regions of interest, with OpenJPEG's own programs (opj_compress,
+opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
 
@@ -34,6 +34,12 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   holds both layers.
 - opj_compress writes a change of order into a tile-part header only. For rgb53pocmain it is
   moved from there to the main header here.
+- opj_compress has no option for packed packet headers (PPM, PPT). They are moved out of the
+  packets here, and opj_decompress has to give the same samples.
+- opj_compress shifts every coefficient of a component given to -ROI, so no picture here has a
+  background beside its region.
+- Left out: a shift that needs more than 31 bit-planes. opj_compress writes "-ROI c=0,U=24", but
+  opj_decompress says "unsupported bpno_plus_one = 32 >= 31" and "Failed to decode".
 """
 
 import os
@@ -53,6 +59,7 @@ MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
 # the markers of T.800 Table A.2 that are looked for or written here
 SOC, SOT, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF92, 0xFF93, 0xFFD9
 SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
+PPM, PPT = 0xFF60, 0xFF61
 
 
 def run(folder, *command):
@@ -345,7 +352,8 @@ def order_in_main_header(folder, file):
     moved = [s for s in own if s[0] == POC]
     assert len(moved) == 1, file
     kept = [s for s in own if s[0] != POC]
-    write_codestream(folder, file, header + moved, [tile_part(first, kept, first[at + 2:]), *others])
+    changed = tile_part(first, kept, first[at + 2:])
+    write_codestream(folder, file, header + moved, [changed, *others])
 
 
 def take_turns(folder, file):
@@ -483,6 +491,93 @@ def resync_markers(out, folder):
     ]
 
 
+def taken_apart(part, eph):
+    """The packet headers and the packet bodies of a tile-part made with -EPH and -PLT. The headers
+    keep their EPH only when `eph` says so."""
+    headers, bodies = [], []
+    for packet in packets(part):
+        # EPH ends the header; no header holds such a pair of bytes (T.800 B.10.1)
+        end = packet.index(marker(EPH))
+        headers.append(packet[:end + 2 if eph else end])
+        bodies.append(packet[end + 2:])
+    return headers, bodies
+
+
+def cut_in_two(pieces, headers):
+    """The joined `pieces` in two, cut in the middle of the longest of `headers`, which are some of
+    them."""
+    longest = max(headers, key=len)
+    inside = (len(longest) - longest.endswith(marker(EPH)) * 2) // 2
+    assert inside > 0, "a header of one byte cannot be cut"
+    at = sum(map(len, pieces[:pieces.index(longest)])) + inside
+    data = b"".join(pieces)
+    return [data[:at], data[at:]]
+
+
+def numbered(code, pieces):
+    """PPM or PPT segments: each starts with its number, Zppm or Zppt."""
+    return [(code, bytes([i]) + piece) for i, piece in enumerate(pieces)]
+
+
+def without_eph(header):
+    """A main header whose COD says that no EPH is used (bit 2 of Scod, T.800 Table A.13)."""
+    return [(code, bytes([body[0] & ~4]) + body[1:] if code == COD else body)
+            for code, body in header]
+
+
+def packed_in_tile_parts(folder, file, split=False, eph=False):
+    """Moves the packet headers into PPT segments of their tile-part (T.800 A.7.5): one, or two
+    that split a header. The PLT segments, which measured the whole packets, go."""
+    header, parts = codestream(folder, file)
+    changed = []
+    for part in parts:
+        headers, bodies = taken_apart(part, eph)
+        pieces = cut_in_two(headers, headers) if split else [b"".join(headers)]
+        own = [s for s in segments(part, 0, SOD)[0] if s[0] != PLT]
+        changed.append(tile_part(part, own + numbered(PPT, pieces), b"".join(bodies)))
+    write_codestream(folder, file, header if eph else without_eph(header), changed)
+
+
+def packed_in_main_header(folder, file):
+    """Moves the packet headers of all tile-parts into two PPM segments of the main header that
+    split a header (T.800 A.7.4), and drops EPH and PLT."""
+    header, parts = codestream(folder, file)
+    changed, runs, every = [], [], []
+    for part in parts:
+        headers, bodies = taken_apart(part, False)
+        # Nppm, the length of this tile-part's headers, stands before them
+        runs += [struct.pack(">I", sum(map(len, headers))), *headers]
+        every += headers
+        own = [s for s in segments(part, 0, SOD)[0] if s[0] != PLT]
+        changed.append(tile_part(part, own, b"".join(bodies)))
+    write_codestream(folder, file, without_eph(header) + numbered(PPM, cut_in_two(runs, every)),
+                     changed)
+
+
+def packed_headers(out, folder):
+    """Packet headers apart from the packets, in the tile-parts or in the main header."""
+    options = ["-r", "3,1", "-EPH", "-PLT"]
+    return [
+        arranged(out, folder, "grey53ppt", 1, *options, *TILES, change=packed_in_tile_parts),
+        arranged(out, folder, "grey53pptsplit", 1, *options, size=(WIDTH, HEIGHT),
+                 change=lambda *file: packed_in_tile_parts(*file, split=True, eph=True)),
+        arranged(out, folder, "grey53ppm", 1, *options, *TILES, "-TP", "L",
+                 change=packed_in_main_header),
+    ]
+
+
+def regions(out, folder):
+    """Regions of interest (Maxshift, T.800 Annex H). The bands have 9 to 11 bit-planes, so a shift
+    of 5 is below and one of 12 above those of every band."""
+    size = (WIDTH, HEIGHT)
+    return [
+        arranged(out, folder, "grey53roibelow", 1, "-ROI", "c=0,U=5", size=size),
+        arranged(out, folder, "grey53roiabove", 1, "-ROI", "c=0,U=12", size=size),
+        arranged(out, folder, "rgb53roibelow", 3, "-ROI", "c=1,U=5", size=size),
+        arranged(out, folder, "rgb53roiabove", 3, "-ROI", "c=2,U=12", size=size),
+    ]
+
+
 def write_manifest(out, lines):
     path = os.path.join(out, "manifest.txt")
     ours = {line.split()[0] for line in lines}
@@ -527,6 +622,8 @@ def main(out):
         lines += arrangements(out, folder)
         lines += block_styles(out, folder)
         lines += resync_markers(out, folder)
+        lines += packed_headers(out, folder)
+        lines += regions(out, folder)
     write_manifest(out, lines)
     print(len(lines), "pictures")
 

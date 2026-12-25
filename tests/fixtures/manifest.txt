@@ -134,3 +134,10 @@ grey53sop.j2k grey53sop.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53eph.j2k grey53eph.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53sopeph.j2k grey53sopeph.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53sopephtiles.j2k grey53sopephtiles.r0.raw 61 43 1 8 0 exact u8@1x1
+grey53ppt.j2k grey53ppt.r0.raw 61 43 1 8 0 exact u8@1x1
+grey53pptsplit.j2k grey53pptsplit.r0.raw 31 23 1 8 0 exact u8@1x1
+grey53ppm.j2k grey53ppm.r0.raw 61 43 1 8 0 exact u8@1x1
+grey53roibelow.j2k grey53roibelow.r0.raw 31 23 1 8 0 exact u8@1x1
+grey53roiabove.j2k grey53roiabove.r0.raw 31 23 1 8 0 exact u8@1x1
+rgb53roibelow.j2k rgb53roibelow.r0.raw 31 23 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
+rgb53roiabove.j2k rgb53roiabove.r0.raw 31 23 3 8 0 exact u8@1x1:u8@1x1:u8@1x1

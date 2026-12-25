@@ -11,7 +11,9 @@
 ## order or mixed depths, also one that differs in the order of its packets or in its components
 ## alone, and with another sign in the manifest for a channel of mixed53.j2k. So too with another
 ## file in the place of one with a style of its blocks or with resync markers, with one style file
-## copied over another and only its style byte set right, and with one Nsop changed.
+## copied over another and only its style byte set right, and with one Nsop changed; with another
+## file in the place of one with packed headers or a region of interest, with packed headers cut
+## between two headers or two runs, and with another shift or component in RGN.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -24,7 +26,11 @@ const
   # markers of T.800 Table A.2
   Siz = 0xFF51
   Cod = 0xFF52
+  Qcd = 0xFF5C
+  Rgn = 0xFF5E
   Poc = 0xFF5F
+  Ppm = 0xFF60
+  Ppt = 0xFF61
   Sot = 0xFF90
   Sop = 0xFF91
   Eph = 0xFF92
@@ -346,6 +352,80 @@ block resync_markers:
         doAssert p.data.number(at + 4, 2) == p.part * packets + i, name
       if sop:
         doAssert starts[0] == 0, name
+
+block packed_headers_of_each_tile_part:
+  # with EPH a header ends in FF92, which stands nowhere inside one
+  for (name, tiles, layers, segments, eph) in [
+    ("grey53ppt", 4, 2, 1, false), ("grey53pptsplit", 1, 2, 2, true)
+  ]:
+    let
+      r = reference(name & ".j2k", 0)
+      parts = r.tileParts
+      cod = r.mainHeader.bodies(Cod)[0]
+    doAssert ((cod[0] and 4) != 0) == eph, name
+    doAssert cod.number(2, 2) == layers, name
+    doAssert r.mainHeader.bodies(Ppm).len == 0, name
+    doAssert parts.len == tiles, name
+    for p in parts:
+      let packed = p.header.bodies(Ppt)
+      doAssert packed.len == segments, name
+      var headers: seq[byte] = @[]
+      for i, body in packed:
+        doAssert body[0].int == i and body.len > 1, name # Zppt
+        headers.add body[1 .. ^1]
+      doAssert p.data.places(Eph).len == 0, name
+      # one packet a resolution and layer
+      doAssert headers.places(Eph).len == (if eph: 3 * layers else: 0), name
+      if segments == 2:
+        # the first segment ends inside a header
+        let cut = packed[0].len - 1
+        doAssert cut - 2 notin headers.places(Eph), name
+        doAssert cut - 1 notin headers.places(Eph), name
+
+block packed_headers_of_the_whole_file:
+  let
+    r = reference("grey53ppm.j2k", 0)
+    parts = r.tileParts
+    packed = r.mainHeader.bodies(Ppm)
+  doAssert (r.mainHeader.bodies(Cod)[0][0] and 4) == 0
+  doAssert parts.len == 8 # four tiles, a part for each of two layers
+  for p in parts:
+    doAssert p.header.bodies(Ppt).len == 0
+  doAssert packed.len == 2
+  doAssert (packed[0][0], packed[1][0]) == (0'u8, 1'u8) # Zppm
+  let
+    runs = packed[0][1 .. ^1] & packed[1][1 .. ^1]
+    cut = packed[0].len - 1
+  var
+    at = 0
+    count = 0
+    inside = false
+  while at < runs.len:
+    # Nppm, the length of one tile-part's headers (T.800 A.7.4)
+    let next = at + 4 + runs.number(at, 4)
+    inside = inside or (cut > at + 4 and cut < next)
+    at = next
+    inc count
+  doAssert at == runs.len and count == parts.len
+  doAssert inside, "the first segment ends between two runs"
+
+block regions_of_interest:
+  for (name, component, shift) in [
+    ("grey53roibelow", 0, 5),
+    ("grey53roiabove", 0, 12),
+    ("rgb53roibelow", 1, 5),
+    ("rgb53roiabove", 2, 12),
+  ]:
+    let
+      header = reference(name & ".j2k", 0).mainHeader
+      qcd = header.bodies(Qcd)[0]
+    # Crgn, Srgn (Maxshift) and SPrgn, the shift (T.800 A.6.3)
+    doAssert header.bodies(Rgn) == @[@[byte(component), 0, byte(shift)]], name
+    doAssert qcd.len == 8, name # Sqcd, then an exponent for each of the seven bands
+    for value in qcd[1 .. ^1]:
+      # Mb of T.800 equation E-2: guard bits and exponent less 1
+      let planes = (qcd[0] shr 5).int + (value shr 3).int - 1
+      doAssert (shift < planes) == name.endsWith("below") and shift != planes, name
 
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
