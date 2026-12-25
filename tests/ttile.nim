@@ -11,6 +11,8 @@
 ## resolution, or that of the tile.
 ## And with the rows sized for the components in place of the channels' sources, their width taken
 ## from the first component in place of the first channel's, or channels without sources let in.
+## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
+## bypass or TERMALL let through by the packets.
 
 import std/[assertions, sets]
 import
@@ -370,6 +372,26 @@ template expectRefusal(name: J2kFeature, change: untyped) =
     let got = picture.check
     doAssert got == (j2UnsupportedFeature, name), $got & " instead of " & $name
 
+proc blockStyles() =
+  ## All 64 values of the style byte. Only the bypass and TERMALL can give a block several lengths
+  ## in a packet, and they are refused also beside others. The passes read every style.
+  for bits in 0 ..< 64:
+    var flags: set[BlockFlag] = {}
+    for flag in BlockFlag:
+      if (bits shr ord(flag) and 1) == 1:
+        flags.incl flag
+    let expected =
+      if flagBypass in flags:
+        (status: j2UnsupportedFeature, feature: j2fBypass)
+      elif flagTerminateAll in flags:
+        (status: j2UnsupportedFeature, feature: j2fTermAll)
+      else:
+        (status: j2Ok, feature: j2fUnspecified)
+    var picture = handMade(100, 100)
+    picture.coding.blockFlags = flags
+    let got = picture.check
+    doAssert got == expected, $got & " for " & $flags
+
 proc precinctMemory(picture: Picture, length: int64): int64 =
   ## The bytes of precinct storage that `readPackets` holds after `length` bytes of the tile.
   let components = picture.components
@@ -471,15 +493,6 @@ proc sumOfSeveralPrecincts() =
     severalPrecincts(options).sumHasTheLargestPrecinct(int64, "by hand")
 
 proc refusals() =
-  for (flag, name) in {
-    flagBypass: j2fBypass,
-    flagReset: j2fReset,
-    flagTerminateAll: j2fTermAll,
-    flagCausal: j2fVerticallyCausal,
-    flagSegmentation: j2fSegmentationSymbols,
-  }:
-    expectRefusal(name):
-      picture.coding.blockFlags = {flag}
   for (order, name) in {
     progRlcp: j2fRlcp, progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl
   }:
@@ -493,11 +506,7 @@ proc refusals() =
   expectRefusal(j2fPart2AnnexJ):
     picture.packets.layers = 2
     picture.packets.transform = ctPart2
-  # How an encoder ends a segment changes nothing for the passes.
-  var predictable = handMade(100, 100)
-  predictable.coding.blockFlags = {flagPredictable}
-  doAssert predictable.check == (j2Ok, j2fUnspecified)
-  # Nor do several precincts in a resolution.
+  # Several precincts in a resolution are read.
   var precincts = handMade(100, 100)
   precincts.coding.precincts[1] = Precinct(x: 5, y: 5)
   doAssert precincts.check == (j2Ok, j2fUnspecified)
@@ -530,6 +539,7 @@ proc main*() =
   hostileSources()
   largestTileCounts()
   workIsLimited()
+  blockStyles()
   refusals()
   tileParts()
   badTransform()

@@ -1,7 +1,7 @@
 ## Decodes the reference pictures whose code-blocks have several codeword segments, with a small
-## packet reader of its own: `readPackets` refuses them. It takes one grey component of the 5/3
-## wavelet in one tile and one tile-part, with one precinct a resolution, packets in the order
-## of layers and resolutions, and no markers among them.
+## packet reader of its own: `readPackets` refuses them. It takes one unsigned grey component
+## of the 5/3 wavelet in one tile and one tile-part, with one precinct a resolution, packets in
+## the order of layers and resolutions, and no markers among them.
 
 import std/[assertions, bitops]
 import
@@ -60,6 +60,9 @@ proc passCount(s: var Stream): int =
     if value < (1 shl width) - 1:
       break
 
+func precision(p: Picture): int64 =
+  p.canvas.components[0].precision
+
 proc bandBlocks(p: Picture, r: int, band: SubBand, s: var Stream): BandBlocks =
   let coding = p.tc.style.coding
   var
@@ -72,7 +75,7 @@ proc bandBlocks(p: Picture, r: int, band: SubBand, s: var Stream): BandBlocks =
   doAssert codeBlockGrid(
     precincts, band, 0, int(coding.blockWidth), int(coding.blockHeight), grid
   ) == j2Ok
-  doAssert initBandQuant(p.tc.style, r, band, 12, quant, feature) == j2Ok
+  doAssert initBandQuant(p.tc.style, r, band, p.precision, quant, feature) == j2Ok
   if grid.size.count > 0:
     let size = grid.size
     doAssert initTree(size.columns, size.rows, s.budget, result.inclusion) == j2Ok
@@ -185,7 +188,8 @@ proc samplesOf(p: Picture, s: var Stream, tally: var Tally): seq[int64] =
     for i, band in bands:
       let place = waves.place(r, i)
       for b in band.blocks:
-        doAssert initBandQuant(style, r, b.spec.band, 12, quant, feature) == j2Ok
+        doAssert initBandQuant(style, r, b.spec.band, p.precision, quant, feature) ==
+          j2Ok
         doAssert s.spans.join(b.spec, style, s.data, joined, s.budget) == j2Ok
         doAssert decodeBlock(
           b.spec, style, s.data, joined, scratch, coeff, s.budget, feature
@@ -199,10 +203,12 @@ proc samplesOf(p: Picture, s: var Stream, tally: var Tally): seq[int64] =
         for pass in 10 ..< b.spec.passes:
           tally.rawPasses += int(pass mod 3 != 0)
   doAssert waves.reconstruct() == j2Ok
-  let place = waves.rebuilt
+  let
+    place = waves.rebuilt
+    shift = 1'i64 shl (p.precision - 1)
   for y in 0 ..< int(place.window.y1 - place.window.y0):
     for x in 0 ..< int(place.window.x1 - place.window.x0):
-      result.add waves.samples[place.offset + y * place.stride + x] + 2048
+      result.add waves.samples[place.offset + y * place.stride + x] + shift
 
 proc checkPicture*(name: string, tally: var Tally) =
   ## The picture `name` of the fixtures decodes to its reference samples. Adds what it holds to
@@ -223,6 +229,8 @@ proc checkPicture*(name: string, tally: var Tally) =
   doAssert s.next == s.data.len, name & ": the packets end where the tile does"
   var got: seq[byte]
   for value in p.samplesOf(s, tally):
-    got.add [byte(value and 0xFF), byte((value shr 8) and 0xFF)]
+    got.add byte(value and 0xFF)
+    if r.bits == 16:
+      got.add byte((value shr 8) and 0xFF)
   let verdict = sameSamples(got, r)
   doAssert verdict.same, verdict.why

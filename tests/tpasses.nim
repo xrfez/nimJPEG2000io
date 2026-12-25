@@ -11,7 +11,12 @@
 ## For raw passes: `raw_passes_come_back` fails without the bit dropped after FF and with a sign
 ## taken as the arithmetic coder's, `raw_segment_cut_short` with zeros after the last byte,
 ## `segments_of_raw_passes_that_do_not_fit` without the count of the segments, and
-## `styles_not_built` when a style beside the bypass is no longer refused.
+## `styles_not_built` when another block coder is no longer refused.
+## For the styles of the contexts and of the symbols: `pictures_of_each_style` and
+## `every_style_comes_back` fail without the reset, without the line below a stripe emptied (its
+## significance or its signs) and without the symbols read, `causal_contexts_end_at_the_stripe`
+## without that line emptied, and `wrong_segmentation_symbols` with the plane kept, one plane
+## more or less dropped, a sign left on a coefficient that became zero, or `j2Ok` returned.
 
 import std/[assertions, bitops, random, sequtils]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
@@ -446,7 +451,7 @@ block segments_that_do_not_fit:
   joined.segmentCount = 118
   doAssert status(joined) == j2InvalidRequest
 
-proc rawRoundTrip(
+proc styleRoundTrip(
     bench: var Bench, source: Source, planes: int, styles: openArray[Style]
 ) =
   let spec = source.makeSpec(37, 37 - planes, maxPasses(planes))
@@ -470,10 +475,10 @@ block raw_passes_come_back:
       for planes in [1, 4, 5, 6, 9, 37]:
         for (percent, even) in [(50, true), (3, true), (100, false), (0, true)]:
           let source = rng.makeSource(width, height, planes, band, percent, even)
-          bench.rawRoundTrip(source, planes, RawStyles)
+          bench.styleRoundTrip(source, planes, RawStyles)
   for (width, height, planes) in [(64, 64, 7), (4096, 1, 7), (64, 64, 37)]:
     let source = rng.makeSource(width, height, planes, HL, 50, true)
-    bench.rawRoundTrip(source, planes, [Bypass, BypassEach])
+    bench.styleRoundTrip(source, planes, [Bypass, BypassEach])
 
 block raw_passes_begin_after_ten:
   # Every number of passes, and so ten, eleven, twelve and thirteen. The first ten decode with
@@ -571,6 +576,8 @@ block raw_segment_cut_short:
         segments[lost].add repeat(0xFF'u8, 40) # More than the passes have bits for.
         doAssert filled.decodeSegments(spec, segments, style) == j2Ok
         doAssert bench.coeff == filled.coeff, "segment " & $lost & " cut at " & $left
+        # The pass that begins the segment. Under the bypass alone segments 1, 2, 3 and 4 begin
+        # with passes 10, 12, 13 and 15 (T.800 Table D.9).
         let first =
           if each or lost == 0:
             lost
@@ -614,50 +621,117 @@ block segments_of_raw_passes_that_do_not_fit:
     joined.segments[i] = Span(offset: good.span.len, len: 1)
     doAssert status(joined) == j2InvalidRequest, "segment " & $i
 
-block pictures_with_several_segments_a_block:
+block pictures_of_each_style:
   # OpenJPEG's encoder made them, and its decoder the samples they are held against.
   var tally: Tally
   for name in [
     "grey53bypass", "grey53bypass64", "grey53bypasslayers", "grey53bypasstermall",
-    "grey53termall", "grey53termalllayers",
+    "grey53termall", "grey53termalllayers", "grey53reset", "grey53resettermall",
+    "grey53causal", "grey53causal64", "grey53termallcausal", "grey53pterm",
+    "grey53termallpterm", "grey53segsym", "grey53allstyles", "grey53allstyles64",
   ]:
     checkPicture(name & ".j2k", tally)
   doAssert tally.blocks > 0 and tally.rawPasses > 0
   doAssert tally.segmentsOfTwoPackets > 0, "a raw pair that two packets bring"
   doAssert {1'u8, 2, 3} <= tally.heights, "blocks of one to three rows"
 
+block pictures_of_other_depths:
+  # Of 8 and of 16 bits, where the others have 12. Seen to fail with their level shift.
+  var tally: Tally
+  for name in ["grey53.jp2", "grey16bit53.jp2"]:
+    checkPicture(name, tally)
+  doAssert tally.blocks > 0
+
+func allStyles(): seq[Style] =
+  ## Every value of the style byte that T.800 Table A.19 allows.
+  for bits in 0 ..< 1 shl (ord(high(BlockFlag)) + 1):
+    var style = Style()
+    for flag in BlockFlag:
+      if ((bits shr ord(flag)) and 1) == 1:
+        style.coding.blockFlags.incl flag
+    result.add style
+
+block every_style_comes_back:
+  # Of one to nine rows, so that stripes end with, before and after the block.
+  let styles = allStyles()
+  doAssert styles.len == 64
+  var
+    rng = initRand(16)
+    bench = initBench()
+  for height in 1 .. 9:
+    for band in Bands:
+      for (percent, even) in [(60, true), (100, false)]:
+        let source = rng.makeSource(5, height, 7, band, percent, even)
+        bench.styleRoundTrip(source, 7, styles)
+  bench.styleRoundTrip(rng.makeSource(64, 64, 6, HL, 30, true), 6, styles)
+
+block causal_contexts_end_at_the_stripe:
+  # One coefficient, just below a stripe, is significant from the first plane on. The three
+  # above it have no other neighbour: a propagation pass skips them when nothing below their
+  # stripe counts (T.800 D.7), and takes the two beside it in any case.
+  var
+    bench = initBench()
+    source = Source(width: 3, height: 5, values: newSeq[int64](15))
+  for (planes, flags) in [(2, {}), (5, {flagBypass})]: # The second is a raw pass.
+    source.values[13] = 1'i64 shl (planes - 1)
+    for causal in [false, true]:
+      let
+        style = Style(
+          coding: CodingParams(blockFlags: flags + (if causal: {flagCausal}
+            else: {}))
+        )
+        spec = source.makeSpec(planes, 0, 3 * planes - 4)
+        segments = source.encode(planes, style).segments
+      doAssert bench.decodeSegments(spec, segments, style) == j2Ok
+      let known = bench.coeff.known.mapIt(int(it) - planes + 1)
+      doAssert known[9 ..< 12] == repeat(int(not causal), 3), "row 3, " & $style
+      doAssert known[12 ..< 15] == @[1, 0, 1], "row 4, " & $style
+
+block wrong_segmentation_symbols:
+  # Bits went wrong in the plane the symbol ends (T.800 D.5): it is dropped with all below it,
+  # and the planes above it stay.
+  var
+    rng = initRand(17)
+    bench = initBench()
+  let source = rng.makeSource(6, 9, 6, LH, 60, true)
+  for style in allStyles():
+    if flagSegmentation in style.coding.blockFlags:
+      for plane in 1 .. 6:
+        for symbol in 0 .. 15:
+          let
+            encoded = source.encode(6, style, WrongSymbol(plane: plane, symbol: symbol))
+            name = $style.coding.blockFlags & " plane " & $plane & " symbol " & $symbol
+            before = 3 * (plane - 1) # The passes that come before the symbol's.
+          for passes in [before, before + 1, maxPasses(6)]:
+            let
+              spec = source.makeSpec(8, 2, passes)
+              damaged = symbol != SoundSymbol and passes > before
+              status = bench.decodeSegments(spec, encoded.segments, style)
+              kept =
+                if damaged:
+                  source.makeSpec(8, 2, maxPasses(plane - 1))
+                else:
+                  spec
+            doAssert status == (if damaged: j2DamagedData else: j2Ok), name
+            bench.check(source, kept, encoded, name)
+
 block styles_not_built:
-  proc refused(coding: CodingParams): J2kFeature =
-    var bench = initBench(0, 0)
-    let spec = Source(width: 2, height: 2).makeSpec(3, 0, 7)
+  for coder in [blockHt, blockHtMixed]:
+    var
+      bench = initBench(0, 0)
+      feature: J2kFeature
     doAssert decodeBlock(
-      spec,
-      Style(coding: coding),
+      Source(width: 2, height: 2).makeSpec(3, 0, 7),
+      Style(coding: CodingParams(blockCoder: coder)),
       [],
       BlockBytes(),
       bench.scratch,
       bench.coeff,
       bench.budget,
-      result,
+      feature,
     ) == j2UnsupportedFeature
-    doAssert result in PassesUnsupportedFeatures
-
-  doAssert refused(CodingParams(blockFlags: {flagReset})) == j2fReset
-  doAssert refused(CodingParams(blockFlags: {flagReset, flagTerminateAll})) == j2fReset
-  doAssert refused(CodingParams(blockFlags: {flagCausal})) == j2fVerticallyCausal
-  doAssert refused(CodingParams(blockFlags: {flagSegmentation})) ==
-    j2fSegmentationSymbols
-  # Raw passes do not hide what else the style asks for.
-  for flags in [{flagBypass}, {flagBypass, flagTerminateAll, flagPredictable}]:
-    for (flag, feature) in [
-      (flagReset, j2fReset),
-      (flagCausal, j2fVerticallyCausal),
-      (flagSegmentation, j2fSegmentationSymbols),
-    ]:
-      doAssert refused(CodingParams(blockFlags: flags + {flag})) == feature
-  doAssert j2fBypass notin PassesUnsupportedFeatures
-  doAssert refused(CodingParams(blockCoder: blockHt)) == j2fHighThroughput
-  doAssert refused(CodingParams(blockCoder: blockHtMixed)) == j2fHighThroughput
+    doAssert feature == j2fHighThroughput
+  doAssert PassesUnsupportedFeatures == {j2fHighThroughput}
 
 block predictable_termination:
   # It binds the encoder's last bytes only (T.800 D.4.2): the block decodes as any other.

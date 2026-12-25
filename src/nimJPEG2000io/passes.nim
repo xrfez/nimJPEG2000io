@@ -2,8 +2,7 @@
 
 import ./[budget, coding, mq, rawbits, segments, source, tables, types]
 
-const PassesUnsupportedFeatures* =
-  {j2fReset, j2fVerticallyCausal, j2fSegmentationSymbols, j2fHighThroughput}
+const PassesUnsupportedFeatures* = {j2fHighThroughput}
   ## The features this module refuses.
 
 # The passes visit stripes of four rows, and in them column by column (T.800 D.1). One word
@@ -238,6 +237,16 @@ proc cleanUp(
     flags[column.word] = flags[column.word] and not AnyVisited
   coder = mq
 
+proc forgetBelow(flags: var openArray[uint32], area: Area) =
+  ## Empties the line below each stripe, for vertically causal contexts (T.800 D.7). A pass
+  ## writes that line only after it has left the stripe, so once before the next one is enough.
+  const
+    Line = RowsPerStripe + 1
+    Below = (LeftOfLine or OwnInLine or RightOfLine) shl (Line * LineBits)
+    BelowNegative = 1'u32 shl (SignBits + Line)
+  for word in 0 ..< (area.stripes + 2) * area.stride:
+    flags[word] = flags[word] and not (Below or BelowNegative)
+
 proc countKnown(
     flags: openArray[uint32],
     known: var openArray[uint16],
@@ -279,34 +288,33 @@ proc release*(scratch: var BlockScratch, budget: var Budget): J2kStatus {.raises
     scratch = BlockScratch()
 
 func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
-  # flagPredictable is not among them: it binds how an encoder ends a segment (T.800 D.4.2),
-  # and the passes decode the same.
-  result = true
-  if coding.blockCoder != blockMq:
+  # flagPredictable binds how an encoder ends a segment (T.800 D.4.2). The passes decode the
+  # same with it.
+  result = coding.blockCoder != blockMq
+  if result:
     feature = j2fHighThroughput
-  elif flagReset in coding.blockFlags:
-    feature = j2fReset
-  elif flagCausal in coding.blockFlags:
-    feature = j2fVerticallyCausal
-  elif flagSegmentation in coding.blockFlags:
-    feature = j2fSegmentationSymbols
+
+func segmentsOf(flags: set[BlockFlag], passes: int): int =
+  ## How many segments `cuts` makes of a block's first passes.
+  if flagTerminateAll in flags:
+    result = passes
   else:
-    result = false
+    result = 0
+    for _ in cuts(flags, 0, passes):
+      inc result
 
 func covers(joined: BlockBytes, flags: set[BlockFlag], passes: int): bool =
   ## Whether each segment of the passes lies inside `joined.span`, which itself lies in its
   ## bytes.
-  let stop = joined.span.offset + joined.span.len
-  var i = 0
-  for _ in cuts(flags, 0, passes):
-    if i >= min(joined.segmentCount, joined.segments.len):
-      return false
-    let segment = joined.segments[i]
-    if segment.offset < joined.span.offset or segment.len < 0 or
-        segment.len > stop - segment.offset:
-      return false
-    inc i
-  result = true
+  let needed = segmentsOf(flags, passes)
+  result = needed <= min(joined.segmentCount, joined.segments.len)
+  if result:
+    let stop = joined.span.offset + joined.span.len
+    for i in 0 ..< needed:
+      let segment = joined.segments[i]
+      if segment.offset < joined.span.offset or segment.len < 0 or
+          segment.len > stop - segment.offset:
+        return false
 
 func checkSpan(data: openArray[byte], joined: BlockBytes): J2kStatus =
   ## Whether the block's bytes lie where `joined` says, in the storage or in the data.
@@ -325,6 +333,36 @@ proc start[C: Coder](
   else:
     discard coder.start(data, segment)
 
+proc decodePass[C: Coder](
+    coder: var C,
+    scratch: var BlockScratch,
+    coeff: var Coeff,
+    area: Area,
+    band: SubBand,
+    kind, plane: int,
+) {.inline.} =
+  ## Decodes one pass. `kind` is the pass's number in the block modulo three: the first plane has
+  ## a cleanup pass only, each other one all three (T.800 D.3), so it begins with significance
+  ## propagation.
+  case kind
+  of 0:
+    when C is Mq: # No cleanup pass is raw (T.800 D.6).
+      coder.cleanUp(scratch.flags, coeff.negative, coeff.magnitude, area, band, plane)
+  of 1:
+    coder.propagateSignificance(
+      scratch.flags, coeff.negative, coeff.magnitude, area, band, plane
+    )
+  else:
+    coder.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
+
+proc endsSoundly(mq: var Mq): bool =
+  ## Reads the segmentation symbol after a cleanup pass. It is 1010, unless bits of the plane
+  ## went wrong (T.800 D.5).
+  var symbol = 0
+  for _ in 0 ..< 4:
+    symbol = 2 * symbol + int(mq.decision(UniformContext))
+  result = symbol == 0b1010
+
 proc decodePasses(
     data: openArray[byte],
     joined: BlockBytes,
@@ -333,15 +371,20 @@ proc decodePasses(
     coeff: var Coeff,
     spec: BlockSpec,
     passes: int,
-) =
+): int =
   ## Decodes the passes segment by segment, each from its own bytes. The contexts of the
-  ## arithmetic coder go on from one to the next.
-  let area = initArea(spec)
+  ## arithmetic coder go on from one pass to the next, unless the style resets them. Returns how
+  ## many passes are sound: all, or those of the planes above the first wrong segmentation
+  ## symbol, where it stops.
+  let
+    area = initArea(spec)
+    top = spec.planes - spec.zeroPlanes - 1
+    betweenPasses = flags * {flagReset, flagCausal, flagSegmentation}
   var
     mq: Mq
     raw: RawBits
     segment, pass = 0
-    plane = spec.planes - spec.zeroPlanes - 1
+    plane = top
   mq.resetContexts()
   for run in cuts(flags, 0, passes):
     let bytes =
@@ -354,31 +397,29 @@ proc decodePasses(
     else:
       mq.start(data, joined, bytes)
     for _ in 0 ..< run.passes:
-      # The first plane has a cleanup pass only, each other one all three (T.800 D.3), so it
-      # begins with significance propagation.
-      case pass mod 3
-      of 0:
-        mq.cleanUp(
-          scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
-        )
-      of 1:
+      let kind = pass mod 3
+      if kind == 1:
         dec plane
-        if run.raw:
-          raw.propagateSignificance(
-            scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
-          )
-        else:
-          mq.propagateSignificance(
-            scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
-          )
+      if run.raw:
+        raw.decodePass(scratch, coeff, area, spec.band, kind, plane)
       else:
-        if run.raw:
-          raw.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
-        else:
-          mq.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
+        mq.decodePass(scratch, coeff, area, spec.band, kind, plane)
+      if betweenPasses != {}:
+        if flagSegmentation in flags and kind == 0 and not mq.endsSoundly():
+          return maxPasses(top - plane) # Those of the planes above this one.
+        if flagReset in flags:
+          mq.resetContexts()
+        if flagCausal in flags:
+          scratch.flags.forgetBelow(area)
       inc pass
     inc segment
-  scratch.flags.countKnown(coeff.known, area, spec.zeroPlanes, passes)
+  result = passes
+
+proc dropPlanes(coeff: var Coeff, count: int) =
+  ## Clears the lowest `count` bit-planes of the block.
+  for i in 0 ..< coeff.width * coeff.height:
+    coeff.magnitude[i] = (coeff.magnitude[i] shr count) shl count
+    coeff.negative[i] = coeff.negative[i] and coeff.magnitude[i] != 0
 
 proc decodeBlock*(
     spec: BlockSpec,
@@ -397,7 +438,13 @@ proc decodeBlock*(
   ## do are no error: the arithmetic decoder and the raw bits go on as if bytes FF followed
   ## (T.800 D.4.1 and D.6), also for a block with passes and no bytes. When the style ends more
   ## segments than one, this holds for each by itself: one with too few bytes takes none from
-  ## the next. Damage is not detected, and any bytes give some coefficients.
+  ## the next.
+  ##
+  ## Damage is found only by a style with segmentation symbols (T.800 D.5), and any bytes give
+  ## some coefficients. A wrong symbol says that bits of the plane it ends went wrong, and what
+  ## follows was decoded from them. So the block then keeps the planes above that one, as if
+  ## it had no more passes, and the status is `j2DamagedData`: `coeff` is as good to use as after
+  ## `j2Ok`. When the first plane is the wrong one, every coefficient is zero.
   ##
   ## Charges the block's area times its passes as work before it decodes, and the memory of
   ## `scratch` and `coeff` on first use. Later calls use both without a memory charge, whatever
@@ -409,7 +456,7 @@ proc decodeBlock*(
   ## style: it lacks a segment for a pass that needs one, or has segments though the style ends
   ## none before the block's last pass.
   ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
-  ## After a failure `coeff` still holds what it held before.
+  ## After these failures `coeff` still holds what it held before.
   if unbuilt(style.coding, feature):
     result = j2UnsupportedFeature
   else:
@@ -432,4 +479,8 @@ proc decodeBlock*(
     if result == j2Ok:
       result = coeff.start(spec, budget)
     if result == j2Ok:
-      decodePasses(data, joined, flags, scratch, coeff, spec, passes)
+      let sound = decodePasses(data, joined, flags, scratch, coeff, spec, passes)
+      if sound < passes:
+        coeff.dropPlanes(spec.planes - spec.zeroPlanes - (sound + 2) div 3)
+        result = j2DamagedData
+      scratch.flags.countKnown(coeff.known, initArea(spec), spec.zeroPlanes, sound)
