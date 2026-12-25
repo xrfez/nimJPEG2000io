@@ -158,7 +158,7 @@ proc emitted[T](
     format: PixelFormat
   doAssert pixelFormat(output, picture.channels.sources, budget, format) == j2Ok
   result = scratch.emit(
-    planes, picture.components, picture.channels, transform, output, format,
+    planes, picture.components, picture.channels, transform, output, 1, format,
     picture.data, budget, dst, feature,
   )
 
@@ -391,6 +391,7 @@ proc checkTile(picture: Picture, output, window: Rect, scratch: var RowScratch) 
     picture.channels,
     ctNone,
     output,
+    1,
     format,
     picture.data,
     budget,
@@ -637,9 +638,14 @@ proc testScratch() =
       feature = j2fUnspecified
     let sources = picture.channels.sources
     doAssert pixelFormat(window, sources, budget, format) == j2Ok
-    doAssert scratchBytes(5, format.channels, sources, ctNone, needed) == j2Ok
+    template count(transform: ComponentTransform): J2kStatus =
+      scratchBytes(
+        window, 1, picture.components, format.channels, sources, transform, needed
+      )
+
+    doAssert count(ctNone) == j2Ok
     doAssert needed == plain
-    doAssert scratchBytes(5, format.channels, sources, ctReversible, needed) == j2Ok
+    doAssert count(ctReversible) == j2Ok
     doAssert needed == plain + 120
     # `emit` charges that count, and a unit of work for each source and each sample it writes.
     let work = 11 * int64(sources.len)
@@ -652,14 +658,20 @@ proc testScratch() =
     ]:
       doAssert initBudget(memory, units, 0, budget) == j2Ok
       doAssert scratch.emit(
-        planes, picture.components, picture.channels, ctNone, window, format,
+        planes, picture.components, picture.channels, ctNone, window, 1, format,
         picture.data, budget, dst, feature,
       ) == expected
       doAssert scratch.release(budget) == j2Ok
   let index = [ChannelSource(column: 0, depth: 8)]
   var needed = 7'i64
   doAssert scratchBytes(
-    high(int64), [J2kOutputChannel(bytes: 1)], index, ctNone, needed
+    rect(0, 0, high(int64), 1),
+    1,
+    [component(8)],
+    [J2kOutputChannel(bytes: 1)],
+    index,
+    ctNone,
+    needed,
   ) == j2LimitReached
   doAssert needed == 7
 
@@ -687,7 +699,7 @@ proc testSourceCharges() =
 
   proc run(budget: var Budget): J2kStatus =
     scratch.emit(
-      planes, picture.components, picture.channels, ctNone, window, format,
+      planes, picture.components, picture.channels, ctNone, window, 1, format,
       picture.data, budget, dst, feature,
     )
 
@@ -726,8 +738,8 @@ proc testFormatMismatch() =
   when declared(getMaxMem): # Only Nim's own allocator keeps the peak.
     let peak = getMaxMem()
   doAssert scratch.emit(
-    planes, picture.components, picture.channels, ctNone, window, format, picture.data,
-    budget, dst, feature,
+    planes, picture.components, picture.channels, ctNone, window, 1, format,
+    picture.data, budget, dst, feature,
   ) == j2InvalidRequest
   doAssert getOccupiedMem() == occupied, "The comparison kept memory"
   when declared(getMaxMem):

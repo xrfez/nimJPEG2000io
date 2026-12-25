@@ -6,6 +6,11 @@
 ## ends one early or late, no test for an empty rectangle of pixels or for a component without
 ## samples, an empty window put at zero or outside the samples, and the repeats of the two axes
 ## swapped.
+## `isShown` is held to the windows of all small pictures, and `widenRow` to `sampleOf`, pixel by
+## pixel. testShown was seen to fail without the test of the first sample, without that of the last,
+## without either half of the one for no samples, and without that for no pixels. testWiden was seen
+## to fail with the first sample repeated as often as the others, and without the pixels that the
+## end cuts from the last one.
 
 import std/assertions
 import nimJPEG2000io/[grid, sampling]
@@ -123,12 +128,92 @@ proc testLargest() =
     doAssert samplesOf(rect(high(int64), 0, high(int64), 1), repeats, repeats, all).area ==
       0
 
+proc testShown() =
+  ## A window is accepted when a picture around the pixels has it, and else refused.
+  for repeats in [1'i64, 2, 3, 4]:
+    for pixel in 0'i64 .. 9:
+      for pastPixel in pixel .. pixel + 6:
+        var given: seq[(int64, int64)] = @[]
+        var canBeNone = pixel == pastPixel
+        for start in 0'i64 .. pixel:
+          for stop in max(pastPixel, start + 1) .. pastPixel + repeats:
+            let samples = rect(
+              (start + repeats - 1) div repeats, 0, (stop + repeats - 1) div repeats, 20
+            )
+            let window = samplesOf(rect(pixel, 7, pastPixel, 9), repeats, 1, samples)
+            if window.area > 0:
+              given.add (window.x0, window.x1)
+            else:
+              canBeNone = true
+        for first in 0'i64 .. 12:
+          for past in first .. 14:
+            let expected =
+              if first == past:
+                canBeNone
+              else:
+                (first, past) in given
+            let message =
+              "Samples " & $first & " ..< " & $past & " for pixels " & $pixel & " ..< " &
+              $pastPixel & ", " & $repeats & " to a sample"
+            doAssert isShown(
+              rect(first, 7, past, 9), rect(pixel, 7, pastPixel, 9), repeats, 1
+            ) == expected, message
+            doAssert isShown(
+              rect(7, first, 9, past), rect(7, pixel, 9, pastPixel), 1, repeats
+            ) == expected, message & ", down"
+  # No sample along one axis is none at all, though the pixels meet one along the other.
+  doAssert isShown(Rect(), rect(4, 4, 6, 6), 9, 2)
+  doAssert isShown(Rect(), rect(4, 4, 6, 6), 2, 9)
+  doAssert not isShown(Rect(), rect(4, 4, 6, 6), 2, 2)
+  # Nothing overflows at the end of the numbers.
+  const last = high(int64)
+  doAssert not isShown(rect(0, 0, 1, 1), rect(last - 1, 0, last, 1), 255, 1)
+  let far = samplesOf(rect(last - 9, 0, last, 1), 255, 1, rect(0, 0, last, 1))
+  doAssert isShown(far, rect(last - 9, 0, last, 1), 255, 1)
+
+proc checkWiden(Stored: typedesc, start, stop, repeats, first, past: int64) =
+  ## One row of a picture, from a pixel to another, between canaries.
+  const size = sizeof(Stored)
+  let window = samplesOf(rect(start, 0, stop, 1), repeats, 1, rect(first, 0, past, 1))
+  var samples: seq[byte] = @[]
+  for sample in window.x0 ..< window.x1:
+    for part in 0 ..< size:
+      samples.add byte((sample * 5 + part * 131 + 1) and 0xFF)
+  var pixels = newSeq[byte](int(stop - start) * size + 2)
+  widenRow(
+    Stored, samples, window.x0, start, repeats, pixels.toOpenArray(1, pixels.high - 1)
+  )
+  doAssert pixels[0] == 0 and pixels[^1] == 0, "Wrote beside the row"
+  for pixel in start ..< stop:
+    let sample = sampleOf(pixel, repeats, first, past)
+    for part in 0 ..< size:
+      doAssert pixels[int(pixel - start) * size + part + 1] ==
+        byte((sample * 5 + part * 131 + 1) and 0xFF),
+        "Pixel " & $pixel & " of " & $start & " ..< " & $stop & ", " & $repeats &
+          " to a sample of " & $size
+
+proc testWiden() =
+  for repeats in Repeats:
+    for (start, stop, first, past) in pictures(repeats):
+      if first < past:
+        for pixel in start ..< min(stop, start + 2 * repeats + 1):
+          checkWiden(byte, pixel, stop, repeats, first, past)
+          checkWiden(uint16, pixel, stop, repeats, first, past)
+          checkWiden(byte, start, pixel + 1, repeats, first, past)
+          checkWiden(uint16, start, pixel + 1, repeats, first, past)
+  # Longer than several vectors.
+  for start in 0'i64 .. 3:
+    checkWiden(byte, start, 203, 2, 0, 102)
+    checkWiden(uint16, start, 203, 2, 0, 102)
+
 proc main*() =
   testExamples()
   testPixels()
   testWindows()
   testNothing()
   testLargest()
+  testShown()
+  testWiden()
 
 when isMainModule:
   main()

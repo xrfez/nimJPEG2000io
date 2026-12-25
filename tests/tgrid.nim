@@ -69,9 +69,8 @@ block offsetsAndEmpty:
   c.components.add component(2, 3)
   var bounds: Rect
   doAssert tileRect(c, 0, bounds) == j2Ok and bounds == rect(1, 1, 2, 2)
-  doAssert tileWindow(c, 0, rect(0, 0, 2, 2), bounds) == j2Ok and
-    bounds == rect(1, 1, 2, 2)
-  doAssert tileWindow(c, 0, rect(2, 2, 4, 4), bounds) == j2Ok and bounds.empty
+  doAssert clip(rect(0, 0, 2, 2), bounds) == rect(1, 1, 2, 2)
+  doAssert clip(rect(2, 2, 4, 4), bounds).empty
   var touched: TileRange
   doAssert tilesTouched(c, rect(2, 1, 2, 4), touched) == j2Ok and touched.indices.empty
   doAssert tilesTouched(c, rect(-3, -3, 1, 1), touched) == j2Ok and touched.indices.empty
@@ -194,13 +193,9 @@ block invalidInputs:
     "tile index at count"
   doAssert tileComponentRect(good, 25, 0, bounds) == j2InvalidRequest and
     bounds == sentinel, "tile-component index at tile count"
-  doAssert tileWindow(good, 25, good.image, bounds) == j2InvalidRequest and
-    bounds == sentinel, "tile window index at count"
   doAssert tileRect(c, high(int64), bounds) == j2InvalidRequest
   doAssert tilesTouched(good, rect(2, 1, 1, 3), touched) == j2InvalidRequest,
     "reversed region"
-  doAssert tileWindow(good, 0, rect(0, 2, 3, 1), bounds) == j2InvalidRequest,
-    "reversed tile crop"
   doAssert resolutionRect(rect(-1, 0, 3, 3), 1, 0, bounds) == j2InvalidRequest,
     "invalid tile-component rectangle"
   doAssert resolutionRect(rect(0, 0, 3, 3), 33, 0, bounds) == j2InvalidRequest,

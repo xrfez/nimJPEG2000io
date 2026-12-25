@@ -60,7 +60,7 @@ func scratchBytes(
   var sources = newSeq[ChannelSource](channels.len)
   for source in sources.mitems:
     source.column = NoColumn
-  scratchBytes(width, channels, sources, transform, bytes)
+  scratchBytes(rect(0, 0, width, 1), 1, [grey()], channels, sources, transform, bytes)
 
 proc emit[T](
     scratch: var RowScratch,
@@ -79,6 +79,7 @@ proc emit[T](
     inPlace(components),
     transform,
     output,
+    1,
     format,
     [],
     budget,

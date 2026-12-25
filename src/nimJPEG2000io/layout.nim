@@ -123,14 +123,6 @@ func styleRefusal(style: Style, feature: var J2kFeature): J2kStatus =
   else:
     result = j2Ok
 
-func clip(r, bounds: Rect): Rect =
-  Rect(
-    x0: clamp(r.x0, bounds.x0, bounds.x1),
-    y0: clamp(r.y0, bounds.y0, bounds.y1),
-    x1: clamp(r.x1, bounds.x0, bounds.x1),
-    y1: clamp(r.y1, bounds.y0, bounds.y1),
-  )
-
 func sampleWindow(
     plan: Plan, canvas: Canvas, component: int64, levels: int, tc: var TileComponent
 ): J2kStatus =

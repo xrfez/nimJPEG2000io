@@ -1,8 +1,16 @@
 ## Writes the samples of a tile to their place in the caller's buffer: component transform, level
 ## shift, rounding and clipping (T.800 Annex G), then the palette (I.5.3.4), and packing.
+## The samples of a component that stands wider than the pixels are clipped and looked up at their
+## own number, and the values that are stored are then repeated.
 
 import std/endians
-import ./[budget, channels, coding, colour, grid, palette, pixels, synthesis, types]
+import
+  ./[
+    budget, channels, coding, colour, grid, palette, pixels, rows, sampling, synthesis,
+    types,
+  ]
+
+export RowScratch, release, scratchBytes
 
 const
   OutputUnsupportedFeatures* =
@@ -16,15 +24,6 @@ const
   RoundingBias = 6755399441055744.0
 
 type
-  RowScratch* = object
-    ## The rows `emit` works in, used again for every row and tile: for two to four channels
-    ## of one width a row of bytes each, or for a palette one row of indices, and for a
-    ## component transform three rows of samples. Keep one owner.
-    bytes: seq[byte] ## Channels to be packed, or palette indices: no picture needs both.
-    whole: seq[int64] ## Transformed rows of the reversible transform.
-    real: seq[float64] ## Transformed rows of the irreversible one.
-    charged: int64 ## Bytes charged to the budget of the last `emit`.
-
   Clip[T] = object ## How the samples of a channel become the values that are stored.
     least, most: T ## Ends of the channel's range, before the level shift.
     bias: T
@@ -35,92 +34,6 @@ type
     width, height: int
     start: int ## Index of the first byte.
     pixelStride, rowStride: int
-
-func usesPalette(sources: openArray[ChannelSource]): bool =
-  result = false
-  for source in sources:
-    if source.column != NoColumn:
-      return true
-
-func packsApart(
-    channels: openArray[J2kOutputChannel], sources: openArray[ChannelSource]
-): bool =
-  ## Tells whether `emit` clips a picture's channels into rows of their own and then packs
-  ## those, which is fastest for two to four channels of one width. All others are written
-  ## in place, and so are those of a palette, whose values are looked up one at a time.
-  result = channels.len in 2 .. 4 and not sources.usesPalette
-  if result:
-    for channel in channels:
-      result = result and channel.bytes == channels[0].bytes
-
-func scratchBytes*(
-    width: int64,
-    channels: openArray[J2kOutputChannel],
-    sources: openArray[ChannelSource],
-    transform: ComponentTransform,
-    bytes: var int64,
-): J2kStatus {.raises: [].} =
-  ## Counts the memory `emit` needs for tiles of up to `width` samples a row, with `channels`
-  ## as `pixelFormat` lists them for `sources`: a row of two bytes a sample when a source is a
-  ## column of the palette, or else a row of bytes for each of two to four channels that take
-  ## the same number of bytes, or else none. A `transform` other than `ctNone` adds three rows
-  ## of eight-byte samples, which hold the transformed values. Negative counts return
-  ## `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave `bytes`
-  ## unchanged.
-  var perSample = 0'i64 # Bytes of all rows together for one sample of each.
-  result = j2Ok
-  if sources.usesPalette:
-    perSample = IndexBytes
-  elif packsApart(channels, sources):
-    result = checkedMul(int64(channels.len), channels[0].bytes, perSample)
-  if result == j2Ok and transform != ctNone:
-    result = checkedAdd(perSample, 3 * sizeof(int64), perSample)
-  if result == j2Ok:
-    result = checkedMul(width, perSample, bytes)
-
-proc release*(scratch: var RowScratch, budget: var Budget): J2kStatus {.raises: [].} =
-  ## Returns the memory charge to the budget that `emit` charged. The storage stays for an
-  ## `emit` of the same count, which charges it again.
-  result = budget.releaseMemory(scratch.charged)
-  if result == j2Ok:
-    scratch.charged = 0
-
-proc reserve[T: Sample](
-    scratch: var RowScratch,
-    width: int64,
-    channels: openArray[J2kOutputChannel],
-    sources: openArray[ChannelSource],
-    transform: ComponentTransform,
-    budget: var Budget,
-): J2kStatus =
-  ## Charges the count of `scratchBytes` and makes the rows exactly that large. Larger storage
-  ## is not used again, as no budget would see what it holds beyond the count.
-  var needed = 0'i64
-  result = scratchBytes(width, channels, sources, transform, needed)
-  if result == j2Ok:
-    let samples =
-      if transform == ctNone:
-        0'i64
-      else:
-        3 * width
-    let wholeCount = when T is SomeSignedInt: samples else: 0'i64
-    let realCount = when T is SomeFloat: samples else: 0'i64
-    let byteCount = needed - samples * sizeof(int64)
-    let same =
-      scratch.bytes.len == byteCount and scratch.whole.len == wholeCount and
-      scratch.real.len == realCount
-    if not same:
-      # Drop the old storage first, so that the two are never live together.
-      scratch.bytes = @[]
-      scratch.whole = @[]
-      scratch.real = @[]
-    result = budget.charge(costMemory, needed)
-    if result == j2Ok:
-      scratch.charged = needed
-      if not same:
-        scratch.bytes = newSeq[byte](int(byteCount))
-        scratch.whole = newSeq[int64](int(wholeCount))
-        scratch.real = newSeq[float64](int(realCount))
 
 func checkTransform(
     components: openArray[Component],
@@ -188,6 +101,9 @@ func checkSources(
       if not sound:
         result = j2InvalidRequest
 
+func empty(r: Rect): bool =
+  r.x0 >= r.x1 or r.y0 >= r.y1
+
 func fits[T: Sample](plane: WaveScratch[T], window: Rect): bool =
   ## Tells whether the plane holds the samples of `window`, which is not empty.
   let place = plane.rebuilt
@@ -196,9 +112,6 @@ func fits[T: Sample](plane: WaveScratch[T], window: Rect): bool =
     result = lastRow + (window.x1 - window.x0) <= int64(plane.samples.len)
   else:
     result = false
-
-func empty(r: Rect): bool =
-  r.x0 >= r.x1 or r.y0 >= r.y1
 
 func usesTransform(
     sources: openArray[ChannelSource], transform: ComponentTransform
@@ -242,6 +155,44 @@ func checkPlanes[T: Sample](
     if sources.usesTransform(transform):
       for c in 0 .. 2:
         if not sound(planes[c]):
+          result = j2InvalidRequest
+
+func holdsShown[T: Sample](
+    plane: WaveScratch[T], component: Component, output: Rect, pixelSpacing: int64
+): bool =
+  ## Tells whether the plane holds the samples of its component that `output` shows.
+  let
+    window = plane.rebuilt.window
+    repeats = component.repeats(pixelSpacing)
+  result =
+    repeats.x > 0 and repeats.y > 0 and window.isShown(output, repeats.x, repeats.y) and
+    (window.empty or plane.fits(window))
+
+func checkSpacedPlanes[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    sources: openArray[ChannelSource],
+    transform: ComponentTransform,
+    output: Rect,
+    pixelSpacing: int64,
+): J2kStatus =
+  ## Accepts planes that each hold the samples that `output` shows of their component, in the
+  ## sample type of the transform. Those that no channel needs are not looked at.
+  const other = when T is SomeSignedInt: ctIrreversible else: ctReversible
+
+  result = j2Ok
+  if transform == other:
+    result = j2InvalidRequest
+  else:
+    for source in sources:
+      let c = source.component
+      if not planes[c].holdsShown(components[c], output, pixelSpacing):
+        result = j2InvalidRequest
+    if sources.usesTransform(transform):
+      for c in 0 .. 2:
+        # One row number and one width serve all three.
+        if not planes[c].holdsShown(components[c], output, pixelSpacing) or
+            planes[c].rebuilt.window != planes[0].rebuilt.window:
           result = j2InvalidRequest
 
 func levelShift(depth: int64, signed: bool): int64 =
@@ -443,6 +394,39 @@ proc writeDirect[T: Sample](
   else:
     clip(uint16)
 
+proc writeChannel[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    palette: Palette,
+    data: openArray[byte],
+    rows: openArray[T],
+    tile: Tile,
+    row: int,
+    source: ChannelSource,
+    channel: J2kOutputChannel,
+    indexed: var int,
+    indices, pixels: var openArray[byte],
+) {.inline.} =
+  ## Writes a row of any channel. `pixels` starts at its first sample. `indices` has room for a
+  ## row of them if the channel is a column of the palette, and is filled only when it does not
+  ## hold those of the channel's component, which `indexed` names.
+  if source.column == NoColumn:
+    writeDirect(planes, rows, tile, row, source, channel, pixels)
+  else:
+    if source.component != indexed:
+      let clip = indexClip[T](components[source.component], palette.entries)
+      indexed = source.component
+      clipComponent(planes, rows, tile, indexed, row, clip, uint16, indices, IndexBytes)
+    let first = int(palette.values.offset)
+    lookUpRow(
+      indices,
+      data.toOpenArray(first, first + int(palette.values.len) - 1),
+      int(palette.entryBytes),
+      source,
+      pixels,
+      tile.pixelStride,
+    )
+
 proc writeMixed[T: Sample](
     planes: openArray[WaveScratch[T]],
     components: openArray[Component],
@@ -454,8 +438,7 @@ proc writeMixed[T: Sample](
     indices, dst: var openArray[byte],
 ) =
   ## Writes a tile of any channels, each one in place. `indices` has room for a row of them if
-  ## there is a palette, and is filled again only when another component selects.
-  let palette = channels.palette
+  ## there is a palette.
   for row in 0 ..< tile.height:
     let start = tile.start + row * tile.rowStride
     let stop = start + tile.width * tile.pixelStride
@@ -463,27 +446,20 @@ proc writeMixed[T: Sample](
     if tile.transformed:
       undoTransform(planes, row, tile.width, rows)
     for c, source in channels.sources:
-      template pixels(): untyped =
-        dst.toOpenArray(start + int(format.channels[c].offset), stop - 1)
-
-      if source.column == NoColumn:
-        writeDirect(planes, rows, tile, row, source, format.channels[c], pixels())
-      else:
-        if source.component != indexed:
-          let clip = indexClip[T](components[source.component], palette.entries)
-          indexed = source.component
-          clipComponent(
-            planes, rows, tile, indexed, row, clip, uint16, indices, IndexBytes
-          )
-        let first = int(palette.values.offset)
-        lookUpRow(
-          indices,
-          data.toOpenArray(first, first + int(palette.values.len) - 1),
-          int(palette.entryBytes),
-          source,
-          pixels(),
-          tile.pixelStride,
-        )
+      writeChannel(
+        planes,
+        components,
+        channels.palette,
+        data,
+        rows,
+        tile,
+        row,
+        source,
+        format.channels[c],
+        indexed,
+        indices,
+        dst.toOpenArray(start + int(format.channels[c].offset), stop - 1),
+      )
 
 proc writeTile[T: Sample](
     planes: openArray[WaveScratch[T]],
@@ -514,6 +490,232 @@ proc writeTile[T: Sample](
   else:
     alike(4)
 
+func nextRow(window, output: Rect, y, repeats: int64): int =
+  ## The row of `window` that pixel row `y` shows, or -1 when what was made of a row still
+  ## stands: the pixel row above shows the same one, or there is no sample at all.
+  result = -1
+  if not window.empty:
+    let shown = sampleOf(y, repeats, window.y0, window.y1)
+    if y == output.y0 or shown != sampleOf(y - 1, repeats, window.y0, window.y1):
+      result = int(shown - window.y0)
+
+proc place(
+    Stored: typedesc, row: openArray[byte], pixels: var openArray[byte], step: int
+) =
+  ## Writes the values of a row to a channel's place in each pixel, one every `step` bytes.
+  const size = sizeof(Stored)
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0 ..< row.len div size:
+    copyMem(addr pixels[i * step], addr row[i * size], size)
+  {.pop.}
+
+proc packRow(format: PixelFormat, rows: openArray[byte], pixels: var openArray[byte]) =
+  ## Packs the rows of all channels, which stand one after the other in `rows`, into pixels.
+  let width = int(format.width)
+  template pack(count: static int) =
+    if format.channels[0].bytes == sizeof(byte):
+      interleave(byte, count, rows, width, pixels)
+    else:
+      interleave(uint16, count, rows, width, pixels)
+
+  if not format.channels.alike:
+    for channel in format.channels:
+      let start = int(channel.offset) * width
+      template put(Stored: typedesc) =
+        place(
+          Stored,
+          rows.toOpenArray(start, start + width * sizeof(Stored) - 1),
+          pixels.toOpenArray(int(channel.offset), pixels.high),
+          int(format.pixelStride),
+        )
+
+      if channel.bytes == sizeof(byte):
+        put(byte)
+      else:
+        put(uint16)
+  elif format.channels.len == 2:
+    pack(2)
+  elif format.channels.len == 3:
+    pack(3)
+  else:
+    pack(4)
+
+proc fillRow[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    channels: Channels,
+    format: PixelFormat,
+    data: openArray[byte],
+    transformed: bool,
+    rows: openArray[T],
+    c, row: int,
+    firstPixel, repeats: int64,
+    indexed: var int,
+    bytes: var openArray[byte],
+) =
+  ## Fills the row of pixels that channel `c` has in `bytes`, whose layout `spacedRows` tells, from
+  ## a row of the samples of its component, each of them shown by `repeats` pixels.
+  let
+    source = channels.sources[c]
+    channel = format.channels[c]
+    window = planes[source.component].rebuilt.window
+    samples = int(window.x1 - window.x0)
+    size = int(channel.bytes)
+    pixels = int(channel.offset * format.width) # Where the row of pixels starts.
+    start =
+      if repeats == 1:
+        pixels
+      else:
+        int(format.rowStride)
+    indexBytes =
+      if source.column == NoColumn:
+        0
+      else:
+        samples * IndexBytes
+  writeChannel(
+    planes,
+    components,
+    channels.palette,
+    data,
+    rows,
+    Tile(transformed: transformed, width: samples, pixelStride: size),
+    row,
+    source,
+    channel,
+    indexed,
+    bytes.toOpenArray(bytes.len - indexBytes, bytes.high),
+    bytes.toOpenArray(start, start + samples * size - 1),
+  )
+  if repeats > 1:
+    template widen(Stored: typedesc) =
+      widenRow(
+        Stored,
+        bytes.toOpenArray(start, start + samples * size - 1),
+        window.x0,
+        firstPixel,
+        repeats,
+        bytes.toOpenArray(pixels, pixels + int(format.width) * size - 1),
+      )
+
+    if size == sizeof(byte):
+      widen(byte)
+    else:
+      widen(uint16)
+
+proc writeSpaced[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    channels: Channels,
+    output: Rect,
+    pixelSpacing: int64,
+    transformed: bool,
+    format: PixelFormat,
+    data: openArray[byte],
+    rows: var openArray[T],
+    bytes, dst: var openArray[byte],
+) =
+  ## Writes all of `output`, which is not empty, when a channel has fewer samples than pixels.
+  ## Each channel has a row of pixels in `bytes` that stays for as many pixel rows as show the
+  ## same samples.
+  let rowStride = int(format.rowStride)
+  zeroMem(addr bytes[0], rowStride) # What a component without samples shows.
+  for y in output.y0 ..< output.y1:
+    var indexed = -1 # The component whose indices stand at the end of `bytes`.
+    if transformed:
+      let window = planes[0].rebuilt.window
+      let row = window.nextRow(output, y, components[0].repeats(pixelSpacing).y)
+      if row >= 0:
+        undoTransform(planes, row, int(window.x1 - window.x0), rows)
+    for c, source in channels.sources:
+      let repeats = components[source.component].repeats(pixelSpacing)
+      let row = planes[source.component].rebuilt.window.nextRow(output, y, repeats.y)
+      if row >= 0:
+        fillRow(
+          planes, components, channels, format, data, transformed, rows, c, row,
+          output.x0, repeats.x, indexed, bytes,
+        )
+    let first = int(y - output.y0) * rowStride
+    packRow(format, bytes, dst.toOpenArray(first, first + rowStride - 1))
+
+proc emitAccepted[T: Sample](
+    scratch: var RowScratch,
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    channels: Channels,
+    transform: ComponentTransform,
+    output: Rect,
+    pixelSpacing: int64,
+    format: PixelFormat,
+    data: openArray[byte],
+    budget: var Budget,
+    dst: var openArray[byte],
+): J2kStatus =
+  ## The part of `emit` that follows `refusal`, for a picture that has no other reason to be
+  ## refused than its spacing.
+  let spaced = components.isSpaced(channels.sources, pixelSpacing)
+  result = j2Ok
+  if not format.describes(output, channels.sources):
+    result = j2InvalidRequest
+  if result == j2Ok:
+    result = checkSources(components, channels, data.len)
+  if result == j2Ok and planes.len != components.len:
+    result = j2InvalidRequest
+  if result == j2Ok:
+    result =
+      if spaced:
+        checkSpacedPlanes(
+          planes, components, channels.sources, transform, output, pixelSpacing
+        )
+      else:
+        checkPlanes(planes, channels.sources, transform, output)
+  if result == j2Ok and format.totalBytes > int64(dst.len):
+    result = j2BufferTooSmall
+  if result == j2Ok:
+    # Inside `output`, whose bytes `dst` holds: every size and index below fits an int.
+    let pixels =
+      if spaced:
+        output
+      else:
+        planes[channels.sources[0].component].rebuilt.window
+    let filled = not pixels.empty
+    let (width, height) =
+      if filled:
+        (pixels.x1 - pixels.x0, pixels.y1 - pixels.y0)
+      else:
+        (0'i64, 0'i64)
+    result = budget.charge(costWork, width * height * int64(channels.sources.len))
+    if result == j2Ok:
+      result = reserve[T](
+        scratch, pixels, pixelSpacing, components, format.channels, channels.sources,
+        transform, budget,
+      )
+    if result == j2Ok and filled:
+      let left = (pixels.x0 - output.x0) * format.pixelStride
+      let top = (pixels.y0 - output.y0) * format.rowStride
+      let tile = Tile(
+        transformed: channels.sources.usesTransform(transform),
+        width: int(width),
+        height: int(height),
+        start: int(top + left),
+        pixelStride: int(format.pixelStride),
+        rowStride: int(format.rowStride),
+      )
+      template write(rows: untyped) =
+        if spaced:
+          writeSpaced(
+            planes, components, channels, output, pixelSpacing, tile.transformed,
+            format, data, rows, scratch.bytes, dst,
+          )
+        else:
+          writeTile(
+            planes, components, channels, format, data, tile, rows, scratch.bytes, dst
+          )
+
+      when T is SomeSignedInt:
+        write(scratch.whole)
+      else:
+        write(scratch.real)
+
 proc emit*[T: Sample](
     scratch: var RowScratch,
     planes: openArray[WaveScratch[T]],
@@ -521,15 +723,22 @@ proc emit*[T: Sample](
     channels: Channels,
     transform: ComponentTransform,
     output: Rect,
+    pixelSpacing: int64,
     format: PixelFormat,
     data: openArray[byte],
     budget: var Budget,
     dst: var openArray[byte],
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Writes the rebuilt window of a tile into `dst`, which holds the whole picture. Bytes outside
-  ## the window are not touched. `planes` has one entry a component, after `reconstruct`. They
-  ## are not changed, so a tile can be emitted again with the same result.
+  ## Writes the pixels of `output` that lie in a tile into `dst`, which holds the whole picture.
+  ## Bytes of other pixels are not touched. `planes` has one entry a component, after
+  ## `reconstruct`. They are not changed, so a tile can be emitted again with the same result.
+  ##
+  ## When each channel's component has a sample for every pixel, all planes hold one window of
+  ## `output`, and that is written. When one has fewer, the tile is the whole picture: each
+  ## plane holds the samples of its component that `output` shows, and each sample is written to
+  ## all pixels whose `sampleOf` it is. A component without any sample gives zeros. `refusal`
+  ## refuses such a picture.
   ##
   ## Each sample is clipped to the depth and sign of its own component, and level shifted when
   ## that is unsigned. A float64 sample is rounded to the nearest whole number, a half to the
@@ -553,11 +762,11 @@ proc emit*[T: Sample](
   ## with COC, which will change this signature.
   ##
   ## `transform` is that of the first component's `Style`. `output` is the picture's rectangle
-  ## in the coordinates of the windows, and `format` what `pixelFormat` made of it and of the
-  ## sources.
+  ## in pixels, `pixelSpacing` that of the canvas, and `format` what `pixelFormat` made of
+  ## `output` and of the sources.
   ##
   ## Charges one work unit a source of `channels`, before they are looked at and also for an
-  ## empty window, one a sample written, and the memory of `scratchBytes` for the window's width,
+  ## empty window, one a value written, and the memory of `scratchBytes` for the pixels written,
   ## after giving back the charge of the call before: call `release` when the next one uses
   ## another budget. Storage of another size is dropped, also for an empty window. The list in
   ## `format` was charged by `pixelFormat`, and no second one is made.
@@ -571,52 +780,8 @@ proc emit*[T: Sample](
     result = budget.charge(costWork, int64(channels.sources.len))
   if result == j2Ok:
     result = refusal(components, channels.sources, transform, feature)
-  if result == j2Ok and not format.describes(output, channels.sources):
-    result = j2InvalidRequest
   if result == j2Ok:
-    result = checkSources(components, channels, data.len)
-  if result == j2Ok and planes.len != components.len:
-    result = j2InvalidRequest
-  if result == j2Ok:
-    result = checkPlanes(planes, channels.sources, transform, output)
-  if result == j2Ok and format.totalBytes > int64(dst.len):
-    result = j2BufferTooSmall
-  if result == j2Ok:
-    # Inside `output`, whose bytes `dst` holds: every size and index below fits an int.
-    let window = planes[channels.sources[0].component].rebuilt.window
-    let filled = not window.empty
-    let width =
-      if filled:
-        window.x1 - window.x0
-      else:
-        0'i64
-    let height =
-      if filled:
-        window.y1 - window.y0
-      else:
-        0'i64
-    result = budget.charge(costWork, width * height * int64(channels.sources.len))
-    if result == j2Ok:
-      result =
-        reserve[T](scratch, width, format.channels, channels.sources, transform, budget)
-    if result == j2Ok and filled:
-      let left = (window.x0 - output.x0) * format.pixelStride
-      let top = (window.y0 - output.y0) * format.rowStride
-      let tile = Tile(
-        transformed: channels.sources.usesTransform(transform),
-        width: int(width),
-        height: int(height),
-        start: int(top + left),
-        pixelStride: int(format.pixelStride),
-        rowStride: int(format.rowStride),
-      )
-      when T is SomeSignedInt:
-        writeTile(
-          planes, components, channels, format, data, tile, scratch.whole,
-          scratch.bytes, dst,
-        )
-      else:
-        writeTile(
-          planes, components, channels, format, data, tile, scratch.real, scratch.bytes,
-          dst,
-        )
+    result = scratch.emitAccepted(
+      planes, components, channels, transform, output, pixelSpacing, format, data,
+      budget, dst,
+    )

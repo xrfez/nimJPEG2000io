@@ -65,7 +65,9 @@ func ordered(r: Rect): bool =
 func empty(r: Rect): bool =
   r.x0 == r.x1 or r.y0 == r.y1
 
-func clip(r, bounds: Rect): Rect =
+func clip*(r, bounds: Rect): Rect {.raises: [].} =
+  ## Returns the part of `r` inside `bounds`, whose own bounds are ordered. Without a common part it
+  ## is empty and stands at the edge of `bounds`.
   Rect(
     x0: clamp(r.x0, bounds.x0, bounds.x1),
     y0: clamp(r.y0, bounds.y0, bounds.y1),
@@ -141,19 +143,6 @@ func tileRect*(c: Canvas, tile: int64, bounds: var Rect): J2kStatus {.raises: []
         x1: min(x + c.tileWidth, c.image.x1),
         y1: min(y + c.tileHeight, c.image.y1),
       )
-
-func tileWindow*(
-    c: Canvas, tile: int64, region: Rect, bounds: var Rect
-): J2kStatus {.raises: [].} =
-  ## Clips the tile to an absolute reference-grid region. Disjoint regions yield empty bounds.
-  ## Reversed region bounds return `j2InvalidRequest`.
-  if not region.ordered:
-    result = j2InvalidRequest
-  else:
-    var tileBounds: Rect
-    result = tileRect(c, tile, tileBounds)
-    if result == j2Ok:
-      bounds = clip(region, tileBounds)
 
 func tilesTouched*(
     c: Canvas, region: Rect, tiles: var TileRange
