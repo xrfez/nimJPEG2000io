@@ -7,6 +7,7 @@
 | write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
 | decode every JPEG 2000 file: the [README](../README.md#what-is-refused) lists what is refused | Decode that file with another program, such as OpenJPEG's `opj_decompress`. If you make the files yourself, `opj_compress` without options writes one tile and the packet order this library reads. |
 | convert colours (sYCC, a colour profile) to sRGB | Read `info.colourSpaces` and convert the samples yourself. |
+| blend a picture with opacity over a background | The opacity is a channel of its own: [blend it yourself](guide/decode.md#opacity). |
 | read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
 | give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
@@ -117,6 +118,39 @@ if peek.info.colourSpaces.len > 0 and peek.info.colourSpaces[0].kind == j2cSrgb:
 ```
 
 A bare codestream names no colour space: what its channels mean, you have to know.
+
+**Taking the first three channels for R, G and B.** A file can store them as B, G, R, or opacity before the
+colours. `info.channels` says which is which.
+
+```nim fragment
+# wrong
+let red = pixels[at]
+
+# right
+var red = 0
+for channel in info.channels:
+  if channel.kind == j2chColour and channel.association == 1:
+    let place = info.outputChannels[int(channel.index)]
+    red = sample(pixels, at + int(place.offset), place)
+```
+
+[Which channel is which](guide/decode.md#which-channel-is-which) has the loop for all three, and `sample`.
+
+**A reduced size of a picture with a palette.** Its colours can be wrong. The file stores numbers of palette
+entries, and the smaller sizes in it hold averages of those numbers, made by the program that wrote the file.
+The average of entries 2 and 8 is entry 5, which can be any colour. Ask for full size, and scale the colours
+down yourself.
+
+```nim fragment
+# wrong
+let options = J2kOptions(reduce: 2)
+
+# right
+let options = J2kOptions()
+```
+
+`info` does not name a palette. More entries in `info.outputChannels` than in `info.components` are a sign of
+one, but a grey palette has one of each.
 
 **Measuring or shipping a debug build.** Plain `nim c` makes one, and it takes about seven times as long. Build
 with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other flags.
