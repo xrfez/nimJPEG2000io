@@ -1,12 +1,17 @@
 ## The reference pictures in tests/fixtures, as manifest.txt lists them: small JPEG 2000 files and
 ## the samples OpenJPEG decodes from them, with a comparison of decoded samples against those.
-## Samples are interleaved rows; a 16-bit sample is two bytes, the low one first.
+## A sample is stored in 1 or 2 bytes, as the manifest says for the picture, the low byte first;
+## a signed one is two's complement in that width. Samples are interleaved rows. When a channel
+## of a picture is not spaced 1x1, its channels follow one another instead, each in rows of its
+## own size.
 
-import std/[os, strformat, strutils]
+import std/[math, os, sequtils, strformat, strutils]
 
 const
   Folder = currentSourcePath().parentDir / "fixtures"
-  # Our tolerance against OpenJPEG for lossy pictures of 8 bits, per channel.
+  # Our tolerance against OpenJPEG for lossy pictures of 8 bits, per channel. For another depth
+  # the largest difference is scaled by 2^(depth - 8) and the mean squared error by its square,
+  # so that both stay the same part of the range; below 7 bits no whole unit is left.
   LossyLargest = 2
   LossyMse = 0.30
 
@@ -16,11 +21,17 @@ type
     kExact = "exact"
     kLossy = "lossy"
 
+  ChannelInfo* = object ## What the samples of one channel are.
+    depth*: int ## bits that count, from 1 to `bits` of the picture
+    signed*: bool
+    dx*, dy*: int ## spacing on the picture's grid
+
   Reference* = object ## One line of the manifest.
     file*: string ## the JPEG 2000 file, in the fixtures folder
     samples*: string ## the file with its decoded samples
     width*, height*, channels*: int
     bits*: int ## stored a sample: 8 or 16
+    layout*: seq[ChannelInfo] ## one a channel
     reduction*: int ## resolution levels left out
     kind*: Kind
 
@@ -38,18 +49,39 @@ type
     same*: bool
     why*: string ## the picture and what differs; empty when `same`
 
+proc channel(text: string): ChannelInfo =
+  ## One channel of the manifest's last field, as `s12@2x1`.
+  let
+    parts = text[1 .. ^1].split('@')
+    spacing = parts[1].split('x')
+  result = ChannelInfo(
+    depth: parseInt(parts[0]),
+    signed: text[0] == 's',
+    dx: parseInt(spacing[0]),
+    dy: parseInt(spacing[1]),
+  )
+
 iterator references*(): Reference =
   ## Every line of the manifest, in its order.
   for line in lines(Folder / "manifest.txt"):
     if not line.startsWith('#'):
-      let f = line.splitWhitespace
+      let
+        f = line.splitWhitespace
+        channels = parseInt(f[4])
+        bits = parseInt(f[5])
+        layout =
+          if f.len > 8:
+            f[8].split(':').mapIt(channel(it))
+          else:
+            newSeqWith(channels, ChannelInfo(depth: bits, dx: 1, dy: 1))
       yield Reference(
         file: f[0],
         samples: f[1],
         width: parseInt(f[2]),
         height: parseInt(f[3]),
-        channels: parseInt(f[4]),
-        bits: parseInt(f[5]),
+        channels: channels,
+        bits: bits,
+        layout: layout,
         reduction: parseInt(f[6]),
         kind: parseEnum[Kind](f[7]),
       )
@@ -77,45 +109,80 @@ proc sampleBytes*(r: Reference): seq[byte] =
   ## The bytes of the decoded samples.
   bytesOf(r.samples)
 
-proc sample(data: openArray[byte], i, bits: int): int =
-  if bits == 16:
-    data[2 * i].int or (data[2 * i + 1].int shl 8)
-  else:
-    data[i].int
+proc channelSize*(r: Reference, c: int): tuple[width, height: int] =
+  ## How many samples channel `c` has across and down.
+  (ceilDiv(r.width, r.layout[c].dx), ceilDiv(r.height, r.layout[c].dy))
 
-proc differences(got, want: openArray[byte], r: Reference): seq[Difference] =
-  ## One `Difference` a channel; `got` and `want` both hold the whole picture.
-  result = newSeq[Difference](r.channels)
-  var i = 0
-  for y in 0 ..< r.height:
-    for x in 0 ..< r.width:
-      for c in 0 ..< r.channels:
-        let d = abs(got.sample(i, r.bits) - want.sample(i, r.bits))
-        if d > result[c].largest:
-          result[c].largest = d
-          result[c].x = x
-          result[c].y = y
-        result[c].mse += float(d * d)
-        inc i
-  for channel in result.mitems:
-    channel.mse /= float(r.width * r.height)
+proc byteLen*(r: Reference): int =
+  ## The length of the picture's samples in bytes.
+  for c in 0 ..< r.channels:
+    let size = r.channelSize(c)
+    result += size.width * size.height * (r.bits div 8)
+
+proc sample(data: openArray[byte], i, bits: int, signed: bool): int =
+  if bits == 16:
+    let v = data[2 * i].uint16 or (data[2 * i + 1].uint16 shl 8)
+    result =
+      if signed:
+        int(cast[int16](v))
+      else:
+        int(v)
+  else:
+    result =
+      if signed:
+        int(cast[int8](data[i]))
+      else:
+        int(data[i])
+
+proc planes*(data: openArray[byte], r: Reference): seq[seq[int]] =
+  ## The samples of each channel in rows of its own, from the `r.byteLen` bytes of a picture.
+  let interleaved = r.layout.allIt(it.dx == 1 and it.dy == 1)
+  var start = 0 # the channel's first sample, when the channels follow one another
+  for c in 0 ..< r.channels:
+    let size = r.channelSize(c)
+    var plane = newSeq[int](size.width * size.height)
+    for i in 0 ..< plane.len:
+      let at =
+        if interleaved:
+          i * r.channels + c
+        else:
+          start + i
+      plane[i] = data.sample(at, r.bits, r.layout[c].signed)
+    start += plane.len
+    result.add plane
+
+proc difference(got, want: seq[int], width: int): Difference =
+  ## How far the rows of one channel, `width` samples each, are from the reference's.
+  result = Difference()
+  for i in 0 ..< want.len:
+    let d = abs(got[i] - want[i])
+    if d > result.largest:
+      result.largest = d
+      result.x = i mod width
+      result.y = i div width
+    result.mse += float(d * d)
+  result.mse /= float(want.len)
 
 proc compare*(got: openArray[byte], r: Reference): Comparison =
   ## Compares the bytes of a decoded picture with `r`'s samples, sample by sample. A `got` of
   ## the wrong length is told in `problem`.
-  let size = r.width * r.height * r.channels * (r.bits div 8)
-  if got.len != size:
-    result = Comparison(problem: &"{got.len} bytes where {size} are expected")
+  if got.len != r.byteLen:
+    result = Comparison(problem: &"{got.len} bytes where {r.byteLen} are expected")
   else:
-    result = Comparison(channels: differences(got, r.sampleBytes, r))
-    for c in 1 ..< result.channels.len:
+    let
+      mine = planes(got, r)
+      theirs = planes(r.sampleBytes, r)
+    result = Comparison()
+    for c in 0 ..< r.channels:
+      result.channels.add difference(mine[c], theirs[c], r.channelSize(c).width)
       if result.channels[c].largest > result.channels[result.channel].largest:
         result.channel = c
 
 proc sameSamples*(got: openArray[byte], r: Reference): Verdict =
   ## Whether `got` is close enough to `r`'s samples: equal for an exact reference; for a lossy
-  ## one, in every channel a largest difference of at most 2 and a mean squared error of at
-  ## most 0.30. `why` names the first channel that is not.
+  ## one of 8 bits, in every channel a largest difference of at most 2 and a mean squared error
+  ## of at most 0.30, and for other depths the same scaled to the channel's range. `why` names
+  ## the first channel that is not.
   let
     comparison = compare(got, r)
     name = &"{r.file} (reduction {r.reduction}, {r.kind})"
@@ -124,12 +191,15 @@ proc sameSamples*(got: openArray[byte], r: Reference): Verdict =
   else:
     result = Verdict(same: true)
     for c, d in comparison.channels:
-      let close =
-        case r.kind
-        of kExact:
-          d.largest == 0
-        of kLossy:
-          d.largest <= LossyLargest and d.mse <= LossyMse
+      let
+        scale = pow(2.0, float(r.layout[c].depth - 8))
+        close =
+          case r.kind
+          of kExact:
+            d.largest == 0
+          of kLossy:
+            float(d.largest) <= LossyLargest * scale and
+              d.mse <= LossyMse * scale * scale
       if not close:
         result = Verdict(
           why:

@@ -2,7 +2,10 @@
 ##
 ## Seen failing with each of these removed or broken in refpics.nim: the length check, the exact
 ## rule, the lossy limit on the largest difference, the one on the mean squared error, the
-## KeyError of the lookup, and 16-bit samples read with their bytes swapped.
+## KeyError of the lookup, and 16-bit samples read with their bytes swapped; signed samples of 8
+## and of 16 bits read as unsigned; subsampled channels read as interleaved; the manifest's last
+## field ignored; the lossy limits not scaled by the depth, the largest difference or the mean
+## squared error, or scaled by the first channel's depth.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -22,11 +25,120 @@ proc off(data: seq[byte], i, by: int): seq[byte] =
       v - by
   )
 
+proc replaced(data: seq[byte], i, bits, value: int): seq[byte] =
+  ## A copy of `data` in which sample `i`, stored in `bits` bits, is `value`.
+  result = data
+  let at = i * (bits div 8)
+  for k in 0 ..< bits div 8:
+    result[at + k] = byte((value shr (8 * k)) and 0xFF)
+
 block samples_files_have_the_size_the_manifest_gives:
   for r in references():
     doAssert r.bits in [8, 16], r.samples
-    let size = r.width * r.height * r.channels * (r.bits div 8)
-    doAssert r.sampleBytes.len == size, r.samples
+    doAssert r.layout.len == r.channels, r.file
+    doAssert r.sampleBytes.len == r.byteLen, r.samples
+
+block every_sample_is_inside_its_depth:
+  for r in references():
+    let got = planes(r.sampleBytes, r)
+    for c, channel in r.layout:
+      let
+        lowest =
+          if channel.signed:
+            -(1 shl (channel.depth - 1))
+          else:
+            0
+        highest = lowest + (1 shl channel.depth) - 1
+      doAssert channel.depth in 1 .. r.bits, r.file
+      doAssert min(got[c]) >= lowest and max(got[c]) <= highest, r.file
+      # an exact picture of one depth holds both ends of it
+      if r.file.startsWith("grey53") and r.file.endsWith(".j2k"):
+        doAssert min(got[c]) == lowest and max(got[c]) == highest, r.file
+
+block depth_sign_and_spacing_of_each_channel:
+  doAssert reference("rgb53.jp2", 0).layout ==
+    @[
+      ChannelInfo(depth: 8, dx: 1, dy: 1),
+      ChannelInfo(depth: 8, dx: 1, dy: 1),
+      ChannelInfo(depth: 8, dx: 1, dy: 1),
+    ]
+  doAssert reference("grey16bit53.jp2", 0).layout ==
+    @[ChannelInfo(depth: 16, dx: 1, dy: 1)]
+  for depth in [1, 2, 4, 7, 10, 12, 16]:
+    for wavelet in ["53", "97"]:
+      for signed in [false, true]:
+        let
+          sign = if signed: "s" else: "u"
+          r = reference("grey" & wavelet & sign & $depth & ".j2k", 0)
+        doAssert r.layout == @[ChannelInfo(depth: depth, signed: signed, dx: 1, dy: 1)],
+          r.file
+        doAssert r.bits == (if depth <= 8: 8 else: 16), r.file
+        doAssert (r.width, r.height) == (31, 23 - depth mod 2), r.file
+  for (name, dx, dy, width, height) in [
+    ("rgb53sub2x2", 2, 2, 16, 12),
+    ("rgb53sub2x1", 2, 1, 16, 23),
+    ("rgb53sub1x2", 1, 2, 31, 12),
+  ]:
+    let r = reference(name & ".j2k", 0)
+    doAssert r.channelSize(0) == (31, 23), name
+    for c in [1, 2]:
+      doAssert (r.layout[c].dx, r.layout[c].dy) == (dx, dy), name
+      doAssert r.channelSize(c) == (width, height), name
+  let spaced = reference("rgb53all2x2.j2k", 0)
+  for c in 0 .. 2:
+    doAssert (spaced.layout[c].dx, spaced.layout[c].dy) == (2, 2)
+    doAssert spaced.channelSize(c) == (16, 12)
+
+block signed_samples_compare_as_signed:
+  for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
+    let
+      r = reference(file, 0)
+      c = compare(r.sampleBytes.replaced(0, r.bits, 1), r)
+    doAssert c.channels[0].largest == 1 - lowest, file
+
+block subsampled_channels_follow_one_another:
+  let
+    r = reference("rgb53sub2x1.j2k", 0)
+    at = 31 * 23 + 16 * 23 + 3 * 16 + 5 # channel 2, x 5, y 3
+    want = r.sampleBytes
+    c = compare(want.off(at, 9), r)
+  doAssert c.channel == 2
+  let worst = c.channels[2]
+  doAssert (worst.largest, worst.x, worst.y) == (9, 5, 3)
+  doAssert worst.mse == 81 / (16 * 23)
+  doAssert c.channels[0].largest == 0 and c.channels[1].largest == 0
+
+block lossy_tolerance_follows_the_depth:
+  let
+    r = reference("grey97u12.j2k", 0)
+    want = r.sampleBytes
+    first = planes(want, r)[0][0]
+  doAssert r.kind == kLossy
+  # 2 and 0.30 at 8 bits are 32 and 76.8 at 12
+  doAssert sameSamples(want.replaced(0, 16, first + 32), r).same
+  doAssert not sameSamples(want.replaced(0, 16, first + 33), r).same
+  var everywhere = want
+  for i, v in planes(want, r)[0]:
+    everywhere = everywhere.replaced(
+      i,
+      16,
+      if v < 2048:
+        v + 9
+      else:
+        v - 9,
+    )
+  let tooNoisy = sameSamples(everywhere, r)
+  doAssert not tooNoisy.same
+  doAssert "mean squared error 81.0000" in tooNoisy.why, tooNoisy.why
+  let low = reference("grey97u4.j2k", 0)
+  doAssert low.kind == kLossy
+  doAssert not sameSamples(low.sampleBytes.off(0, 1), low).same
+
+block lossy_tolerance_is_each_channels_own:
+  var r = reference("rgb97.jp2", 0)
+  r.layout[2].depth = 12
+  doAssert sameSamples(r.sampleBytes.off(2, 3), r).same
+  doAssert not sameSamples(r.sampleBytes.off(0, 3), r).same
 
 block manifest_and_folder_name_the_same_files:
   var named = ["manifest.txt"].toHashSet
