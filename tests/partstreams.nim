@@ -101,6 +101,13 @@ func part*(
   ## A whole part. `header` stands between SOT and SOD.
   sot(tile, 14 + header.len + data.len, number, count) & header & Sod & data
 
+let TwoTiles* = segment(
+  0xFF51,
+  u16(0) & u32(2) & u32(1) & u32(0) & u32(0) & u32(1) & u32(1) & u32(0) & u32(0) & u16(
+    3
+  ) & @[7'u8, 1, 1, 7, 1, 1, 7, 1, 1],
+) ## A SIZ of two tiles of one sample, with three components.
+
 proc expect*(r: Outcome, status: J2kStatus, parts, marker: int, message: string) =
   ## Checks the status, the number of parts in the index and the marker told.
   doAssert r.status == status, message & ": " & $r.status

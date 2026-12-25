@@ -4,6 +4,7 @@
 ## `regionLevels` was seen to fail with the regions of one of the two headers not applied, and
 ## with those of the main header applied last. What `release` leaves: seen to fail with the lists
 ## emptied and COD and QCD kept.
+## `anotherBudget` was seen to fail with a header that is cleared when the budget refuses.
 
 import std/[algorithm, assertions, sequtils]
 import nimJPEG2000io/[budget, coding, types]
@@ -408,6 +409,20 @@ block twice:
       doAssert header.finish(budget) == j2BadHeader, $kind & " twice: " & $ids
       doAssert header == CodingHeader(), "settings nobody can trust stay"
       doAssert budget.charge(costMemory, Ample) == j2Ok, "memory stays charged"
+
+block anotherBudget:
+  # A budget that the header is not charged to gives nothing back, and the header keeps its charge.
+  var budget, other: Budget
+  doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+  doAssert initBudget(Ample, Ample, 0, other) == j2Ok
+  var header: CodingHeader
+  for kind in [aCoc, aQcc, aRgn]:
+    doAssert header.add(kind, plain(kind, 1), budget) == j2Ok
+  let before = header
+  doAssert header.release(other) == j2InvalidRequest
+  doAssert header == before, "cleared without its charge given back"
+  doAssert header.release(budget) == j2Ok
+  doAssert budget.charge(costMemory, Ample) == j2Ok, "memory stays charged"
 
 block manyOverrides:
   const

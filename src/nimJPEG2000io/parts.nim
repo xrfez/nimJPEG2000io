@@ -98,8 +98,9 @@ func find*(index: PartIndex, tile: uint16): int {.raises: [].} =
 
 func decodable*(index: PartIndex, tile: uint16): bool {.raises: [].} =
   ## Whether all that is there of `tile` can be decoded: a part of it was found, the headers of
-  ## its parts are sound and name nothing refused, and its own styles are in `CodingSet.tiles`.
-  ## Data may still be cut and later parts missing.
+  ## its parts are sound and name nothing refused, and `readParts` left its own styles in
+  ## `CodingSet.tiles`. Data may still be cut and later parts missing. A header of `CodingSet`
+  ## that was released since is not seen here: `resolve` refuses it.
   ##
   ## When this is false, the first `TileParts.usable` parts can still be decoded, as those of a
   ## tile whose later parts are missing, unless `TileParts.stylesLost` is set.
@@ -497,7 +498,7 @@ proc readParts*(
     result = j2InvalidRequest
   else:
     index = PartIndex()
-    styles.tiles = @[]
+    styles.clearTiles()
     var cursor: Cursor
     result = initCursor(data, span.offset, span.len, cursor)
     if result == j2Ok:
@@ -522,8 +523,10 @@ proc release*(
     index: var PartIndex, styles: var CodingSet, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Empties the index and `styles.tiles` and returns their charge to the budget that
-  ## `readParts` was given.
+  ## `readParts` was given. Nothing can be planned or decoded with `styles` from then on, until
+  ## `readParts` fills the tiles again. Another budget, with less charged than that, returns
+  ## `j2InvalidRequest` and changes nothing.
   result = budget.releaseMemory(index.charged + index.styleBytes)
   if result == j2Ok:
     index = PartIndex()
-    styles.tiles = @[]
+    styles.releaseTiles()

@@ -141,7 +141,8 @@ type
     regions*: seq[ComponentRegion] ## Ordered as `codings`.
     charged: int64 ## Bytes charged for the three lists.
     released: bool
-      ## Cleared by `release`: not the same as a header that never held anything.
+      ## Set by `release`, which clears all else: not the same as a header that never held
+      ## anything.
 
   TileCoding* = object ## Overrides from the first tile-part header of the tile.
     id*: uint16
@@ -151,6 +152,7 @@ type
     main*: CodingHeader
     tiles*: seq[TileCoding]
       ## In ascending order of id, one entry an id. `resolve` relies on it.
+    tilesReleased: bool ## `tiles` is empty because `releaseTiles` dropped what it held.
 
   Style* = object ## Effective coding and quantisation for one tile-component.
     packets*: PacketStyle
@@ -561,6 +563,18 @@ proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises:
   if result == j2Ok:
     header = CodingHeader(released: true)
 
+proc clearTiles*(styles: var CodingSet) {.raises: [].} =
+  ## Makes `styles.tiles` ready to be filled anew. No charge is given back.
+  styles.tiles = @[]
+  styles.tilesReleased = false
+
+proc releaseTiles*(styles: var CodingSet) {.raises: [].} =
+  ## Drops the settings of the tiles, whose charge the caller has given back. `resolve` refuses
+  ## every tile from then on, until `clearTiles`: with the main header alone, a tile whose own
+  ## settings are gone would pass for one that never had any.
+  styles.tiles = @[]
+  styles.tilesReleased = true
+
 proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
   ## Sorts a list, and finds a component that has two entries.
   result = list.sortById(budget)
@@ -704,11 +718,13 @@ proc resolve*(
   ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
   ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than
-  ## sub-bands, when the tile's header was released, or when a Part 1
-  ## wavelet has a quantiser meant for the other one, and
-  ## `j2LimitReached` when the budget lacks the work.
+  ## sub-bands, when the main header, the tile's own or all tiles were released, or when a Part 1
+  ## wavelet has a quantiser meant for the other one, and `j2LimitReached` when the budget lacks
+  ## the work.
   ## Leaves `style` unchanged on failure.
-  if not (styles.main.hasCod and styles.main.hasQuant):
+  if styles.tilesReleased:
+    result = j2BadHeader
+  elif not (styles.main.hasCod and styles.main.hasQuant):
     # T.800 A.6.1 and A.6.4: exactly one of each, even if every tile overrides it.
     result = j2BadHeader
   else:
