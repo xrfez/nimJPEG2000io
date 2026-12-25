@@ -20,7 +20,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD, COC, QCD and QCC, keeps the settings of single components in two lists sorted once a header, and resolves coding and quantisation for each tile-component.
-- `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
+- `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer, charges the samples and the memory of the list of channels, and tells whether a layout is the one for given channels.
 - `segments.nim` holds what a code-block consists of: its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
 - `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
@@ -36,7 +36,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
-- `output.nim` turns a tile's samples of 1 to 16 bits into bytes, transformed, level shifted, rounded and clipped to the depth and sign of their channel, at their place in the caller's buffer.
+- `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
+- `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette.
 - `tile.nim` asks each stage of a tile for what it refuses, and adds up the memory they hold together.
 
 ## The order of the stages

@@ -4,13 +4,14 @@
 ## Without the calls it does not compile. Seen to fail with each of these taken out of the entry
 ## module alone: that the first failure stays; a feature told only with a refusal; each charge of a
 ## list; the place of a profile, and that no byte of it is charged; the depth and the sign of a
-## palette's column; the release of the list that the layout is made from; the refusals of the
+## palette's column; the refusals of the
 ## pixels, the channels and the tiles, and that the layout's comes before the channels'; the status
 ## of a bad channel box, of the plan, of a negative limit, of cut tile-parts and of a cut box; that
 ## cut and bad tile-parts wait for the others; that a reduction above the levels leaves no output,
 ## and is not valid for a tile with more of them; either brand of a motion file and the name of a
 ## JPX one; and in `outputSize` the sample limit, the bound on the levels, either sum of the image's
-## edges and the status of the plan. Also with the tiles across and down swapped.
+## edges and the status of the plan. Also with the tiles across and down swapped, with the channels'
+## list charged twice by the entry module, and with no memory for the layout in `outputSize`.
 
 import std/[assertions, strutils, tables]
 import nimJPEG2000io
@@ -124,11 +125,11 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
   step readMainHeader(bytes, wrapper.codestream, budget, canvas, styles, header)
   step readParts(bytes, wrapper.codestream, canvas, header, budget, styles, index)
   step readChannels(bytes, wrapper, canvas, budget, channels, feature)
-  let record = sizeof(J2kComponent) + 2 * sizeof(J2kOutputChannel)
+  let record = sizeof(J2kComponent) + sizeof(J2kOutputChannel)
   step budget.charge(costMemory, int64(canvas.components.len) * record)
   step plan(canvas, styles, J2kOptions(), budget, request, feature)
-  step pixelFormat(request.output, canvas.components, budget, format)
-  step checkTiles(canvas, styles, index, request, format, budget, feature)
+  step pixelFormat(request.output, channels.sources, budget, format)
+  step checkTiles(canvas, styles, index, request, format, channels, budget, feature)
 
 proc workedExample() =
   for (data, wrapper) in {Example: j2wCodestream, file(): j2wJp2}:
@@ -496,10 +497,10 @@ proc listsAreCharged() =
     j2UnsupportedFeature, j2fSampleDepth, options = J2kOptions(maxBytes: enough)
   )
   # Kept: the canvas, the sources and the layout. Copied for the caller: the components, the
-  # channels and the output's channels. And a list to make the layout from.
+  # channels and the output's channels.
   let lists =
     Count * (
-      2 * sizeof(Component) + sizeof(ChannelSource) + sizeof(J2kComponent) +
+      sizeof(Component) + sizeof(ChannelSource) + sizeof(J2kComponent) +
       sizeof(J2kChannel) + 2 * sizeof(J2kOutputChannel)
     )
   doAssert enough in lists .. lists + 1000, $enough & " instead of " & $lists
@@ -586,6 +587,17 @@ proc paletteColumns() =
       J2kOutputChannel(offset: 3, depth: 8, bytes: 1),
     ]
   doAssert info.pixelStride == 4 and outputSize(info) == 36
+  # A mapping without a palette: the one component for two channels.
+  let twice = box("cmap", "\0\0\0\0" & "\0\0\0\0")
+  let mapped =
+    file(GreyColour & twice).expect(j2UnsupportedFeature, j2fComponentMapping).info
+  doAssert mapped.components.len == 1
+  doAssert mapped.outputChannels ==
+    @[
+      J2kOutputChannel(offset: 0, depth: 8, bytes: 1),
+      J2kOutputChannel(offset: 1, depth: 8, bytes: 1),
+    ]
+  doAssert mapped.pixelStride == 2 and outputSize(mapped) == 18
 
 proc brands() =
   for (brand, feature, wrapper) in [

@@ -9,12 +9,14 @@
 ## components. Also with the tiles added up, and with the last one counted instead of the largest.
 ## In packets.nim, with the first precinct counted instead of the largest: that of each
 ## resolution, or that of the tile.
+## And with the rows sized for the components in place of the channels' sources, their width taken
+## from the first component in place of the first channel's, or channels without sources let in.
 
 import std/[assertions, sets]
 import
   nimJPEG2000io/[
-    budget, coding, grid, jp2, layout, markers, output, packets, parts, passes, pixels,
-    segments, synthesis, tables, tile, types,
+    budget, channels, coding, grid, jp2, layout, markers, output, packets, parts,
+    passes, pixels, segments, synthesis, tables, tile, types,
   ]
 import refpics
 
@@ -26,6 +28,7 @@ type Picture = object ## A file read as far as its tile-parts, and a request pla
   styles: CodingSet
   index: PartIndex
   plan: Plan
+  channels: Channels
   format: PixelFormat
 
 proc budgetOf(memory = Ample, work = Ample): Budget =
@@ -38,6 +41,21 @@ proc freeMemory(budget: Budget): int64 =
     if probe.charge(costMemory, result + (1'i64 shl shift)) == j2Ok:
       result += 1'i64 shl shift
 
+func direct(components: openArray[Component], c: int): ChannelSource =
+  ## Component `c` as it stands.
+  ChannelSource(
+    component: c,
+    column: NoColumn,
+    depth: components[c].precision,
+    signed: components[c].signed,
+  )
+
+proc layOutChannels(picture: var Picture) =
+  var budget = budgetOf()
+  doAssert pixelFormat(
+    picture.plan.output, picture.channels.sources, budget, picture.format
+  ) == j2Ok
+
 proc planned(picture: var Picture, options: J2kOptions) =
   ## Plans the request. Several tiles are refused, but the plan is made.
   var
@@ -46,9 +64,10 @@ proc planned(picture: var Picture, options: J2kOptions) =
   let status =
     plan(picture.canvas, picture.styles, options, budget, picture.plan, feature)
   doAssert status == j2Ok or feature == j2fMultipleTiles, $status
-  doAssert pixelFormat(
-    picture.plan.output, picture.canvas.components, budget, picture.format
-  ) == j2Ok
+  picture.channels = Channels()
+  for c in 0 ..< picture.canvas.components.len:
+    picture.channels.sources.add direct(picture.canvas.components, c)
+  picture.layOutChannels
 
 proc opened(file: string, options = J2kOptions()): Picture =
   var
@@ -70,8 +89,8 @@ proc check(
     picture: Picture, budget: var Budget
 ): tuple[status: J2kStatus, feature: J2kFeature] =
   result.status = checkTiles(
-    picture.canvas, picture.styles, picture.index, picture.plan, picture.format, budget,
-    result.feature,
+    picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
+    picture.channels, budget, result.feature,
   )
 
 proc check(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
@@ -144,9 +163,11 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
   doAssert rows.emit(
     planes,
     picture.canvas.components,
+    picture.channels,
     components[0].style.transform,
     picture.plan.output,
     picture.format,
+    picture.data,
     budget,
     dst,
     feature,
@@ -237,6 +258,82 @@ proc handMade(width: int64, tileWidth: int64, levels = 1): Picture =
     quant: quant,
   )
   result.planned(J2kOptions())
+
+proc through(picture: Picture, sources: openArray[ChannelSource]): Picture =
+  ## The same picture with other channels.
+  result = picture
+  result.channels.sources = @sources
+  result.layOutChannels
+
+func column(component: int, offset, depth: int64): ChannelSource =
+  ChannelSource(component: component, column: int(offset), offset: offset, depth: depth)
+
+proc sumOfOtherChannels() =
+  ## A palette, a mapping and a component that feeds two channels.
+  for (file, transformed) in [("rgb53.jp2", false), ("rgb53mct.jp2", true)]:
+    for options in [J2kOptions(), J2kOptions(reduce: 1)]:
+      var picture = opened(file, options)
+      # Any bytes of the file serve as a palette: 16 entries of two columns, 12 and 8 bits.
+      picture.channels.palette =
+        Palette(entries: 16, entryBytes: 3, values: Span(offset: 0, len: 48))
+      let
+        first = direct(picture.canvas.components, 0)
+        second = direct(picture.canvas.components, 1)
+        third = direct(picture.canvas.components, 2)
+        wide = column(1, 0, 12)
+        narrow = column(1, 2, 8)
+      for sources in [
+        @[third, first], # A mapping.
+        @[first, first], # One component for two channels.
+        @[second, second, second, second, second],
+        @[wide], # A palette, and alone.
+        @[wide, narrow],
+        @[third, wide, narrow, first],
+      ]:
+        let other = picture.through(sources)
+        let own = other.canvas.components.len * sizeof(TileComponent)
+        doAssert other.counted == other.held(int64) + own + other.orderTable,
+          $transformed & " " & $sources
+
+proc rowsOfTheFirstChannel() =
+  ## The rows are as wide as the first channel's component, whatever the first component is.
+  var picture = handMade(128, 128)
+  picture.canvas.components =
+    @[Component(dx: 2, dy: 2, precision: 8), Component(dx: 1, dy: 1, precision: 8)]
+  picture.planned(J2kOptions())
+  let source = direct(picture.canvas.components, 1)
+  # `checkTiles` refuses no spacing of a component that feeds no channel.
+  let one = picture.through([source]).counted
+  doAssert picture.through([source, source]).counted - one == 2 * 128
+
+proc hostileSources() =
+  ## Channels that no file gives are refused, or ignored where they do not matter here.
+  var picture = opened("rgb53mct.jp2")
+  let sound = picture.channels.sources
+  proc told(sources: seq[ChannelSource]): (J2kStatus, J2kFeature) =
+    var other = picture
+    other.channels.sources = sources
+    var budget = budgetOf()
+    result = other.check(budget)
+    doAssert budget.freeMemory == Ample, "memory stays charged"
+
+  doAssert told(@[]) == (j2InvalidRequest, j2fUnspecified)
+  for component in [-1, 3, high(int), low(int)]:
+    for at in [0, 2]:
+      var sources = sound
+      sources[at].component = component
+      doAssert told(sources) == (j2InvalidRequest, j2fUnspecified), $component
+  for depth in [17'i64, high(int64)]:
+    var sources = sound
+    sources[1].depth = depth
+    doAssert told(sources) == (j2UnsupportedFeature, j2fSampleDepth), $depth
+  # Depths below 1 are for `pixelFormat` to refuse, and palette columns for `emit`.
+  for depth in [0'i64, low(int64)]:
+    var sources = sound
+    sources[1].depth = depth
+    sources[2].column = high(int)
+    sources[2].offset = high(int64)
+    doAssert told(sources)[0] == j2Ok, $depth
 
 proc largestTileCounts() =
   # The tiles are as wide as two blocks, so that all of one size have as many blocks.
@@ -428,6 +525,9 @@ proc main*() =
   sumIsWhatIsHeld()
   sumOfOtherDepths()
   sumOfSeveralPrecincts()
+  sumOfOtherChannels()
+  rowsOfTheFirstChannel()
+  hostileSources()
   largestTileCounts()
   workIsLimited()
   refusals()

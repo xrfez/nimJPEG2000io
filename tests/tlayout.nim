@@ -17,7 +17,8 @@
 
 import std/assertions
 import
-  nimJPEG2000io/[budget, coding, grid, layout, markers, parts, pixels, tables, types]
+  nimJPEG2000io/
+    [budget, channels, coding, grid, layout, markers, parts, pixels, tables, types]
 from partstreams import segment, u16, u32
 
 const
@@ -386,7 +387,10 @@ proc testUnwrittenSpacings() =
     var budget = budgetOf(Unlimited)
     var made: Plan
     let planStatus = plan(canvas, styles, J2kOptions(), budget, made, feature)
-    let writeStatus = refusal(canvas.components, named)
+    var sources: seq[ChannelSource] = @[] # Every component is a channel.
+    for i in 0 ..< canvas.components.len:
+      sources.add ChannelSource(component: i, column: NoColumn)
+    let writeStatus = refusal(canvas.components, sources, named)
     if spacings == @[dense] or spacings == @[dense, dense, dense]:
       doAssert planStatus == j2Ok and writeStatus == j2Ok,
         "1 by 1 is built: " & $spacings

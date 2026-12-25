@@ -142,26 +142,15 @@ proc layOutPixels(
 ): J2kStatus =
   ## Works out where the channels lie in the caller's buffer, also for a picture that was
   ## refused or a request that was not valid: that has an output of no pixels.
-  let count = made.channels.sources.len
-  let scratch = int64(count) * sizeof(Component)
-  # The layout keeps one list of the channels, and the caller gets another.
-  result = made.budget.chargeList(count, 2 * sizeof(J2kOutputChannel))
+  # `pixelFormat` charges the list the layout keeps. This is the one the caller gets.
+  result = made.budget.chargeList(made.channels.sources.len, sizeof(J2kOutputChannel))
   if result == j2Ok:
-    result = made.budget.charge(costMemory, scratch)
-  if result == j2Ok:
-    var formats = newSeqOfCap[Component](count)
-    for source in made.channels.sources:
-      # A channel of a palette has the depth and sign of its column.
-      var channel = made.canvas.components[source.component]
-      channel.precision = source.depth
-      channel.signed = source.signed
-      formats.add channel
-    result = pixelFormat(made.plan.output, formats, made.budget, made.format)
+    result =
+      pixelFormat(made.plan.output, made.channels.sources, made.budget, made.format)
     if result == j2Ok and made.format.totalBytes > int64(high(int)):
       result = j2LimitReached # On a 32-bit computer no buffer is that long.
     if result == j2Ok:
-      result = refusal(formats, feature)
-    discard made.budget.releaseMemory(scratch) # Charged above.
+      result = refusal(made.canvas.components, made.channels.sources, feature)
   info.outputChannels = made.format.channels
   info.pixelStride = made.format.pixelStride
 
@@ -187,7 +176,8 @@ proc planRequest(
   r.note(pixels, feature)
   if r.ok:
     let tiles = checkTiles(
-      made.canvas, made.styles, made.index, made.plan, made.format, made.budget, feature
+      made.canvas, made.styles, made.index, made.plan, made.format, made.channels,
+      made.budget, feature,
     )
     r.note(tiles, feature)
 
@@ -286,15 +276,18 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
   result = 0
   var status = limitsInForce(options, limits)
   if status == j2Ok:
-    status = initBudget(0, high(int64), limits.maxSamples, budget)
+    # No limit on memory: the lists here are as long as the caller's own.
+    status = initBudget(high(int64), high(int64), limits.maxSamples, budget)
   if status == j2Ok:
     status = standIn(info, canvas, styles)
   if status == j2Ok:
     status = plan(canvas, styles, options, budget, request, feature)
   if status == j2Ok:
-    var channels = newSeqOfCap[Component](info.outputChannels.len)
+    var sources = newSeqOfCap[ChannelSource](info.outputChannels.len)
     for channel in info.outputChannels:
-      channels.add Component(precision: channel.depth, signed: channel.signed)
-    status = pixelFormat(request.output, channels, budget, format)
+      sources.add ChannelSource(
+        column: NoColumn, depth: channel.depth, signed: channel.signed
+      )
+    status = pixelFormat(request.output, sources, budget, format)
   if status == j2Ok and format.totalBytes <= int64(high(int)):
     result = int(format.totalBytes)

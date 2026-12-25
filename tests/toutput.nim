@@ -1,18 +1,20 @@
 ## Checks that a tile's samples reach their place in the caller's buffer, and no byte beside it.
+## Every channel here is the component in its place: tpalette.nim has the others.
 ## Without output.nim the import fails. Leaving out the level shift fails testLevelShift, and
 ## shifting signed components as well, clipping to another depth or swapping the two bytes of a
 ## sample fails testDepths. Converting before clipping, either comparison the other way round, or
-## another rounding fails testRange. A channel written at another offset or distance fails
-## testSideBySide or testChannelCounts, and a transform that reaches past the third component, or
-## that is left out beside a fourth, fails testBesideTransform. A row or column counted
-## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
-## one's place fails testOwnPlaces. A transform written into the planes fails testRepeat, and
-## rows kept larger than their count, or left out of it, fail testDropped or testBudget. Every
-## check in `refusal` and `emit` has a case in testRefusals, testMismatches or testBudget that
-## fails without it.
+## another rounding fails testRange. Refusing three components of one depth for their signs, or
+## clipping all by the first one's, fails testTransformSigns. A channel written at another
+## offset or distance fails testSideBySide or testChannelCounts, and a transform that reaches
+## past the third component, or that is left out beside a fourth, fails testBesideTransform. A
+## row or column counted from the tile instead of the picture fails testTilePositions, and
+## reading a plane at the first one's place fails testOwnPlaces. A transform written into the
+## planes fails testRepeat, and rows kept larger than their count, or left out of it, fail
+## testDropped or testBudget. Every check in `refusal` and `emit` has a case in testRefusals,
+## testMismatches or testBudget that fails without it.
 
 import std/[assertions, math]
-import nimJPEG2000io/[budget, coding, grid, output, pixels, synthesis, types]
+import nimJPEG2000io/[budget, channels, coding, grid, output, pixels, synthesis, types]
 
 const
   Canary = 0xA5'u8
@@ -33,6 +35,56 @@ func component(depth: int64, signed = false): Component =
 
 func grey(): Component =
   component(8)
+
+func inPlace(components: openArray[Component]): Channels =
+  ## The channels of a picture without a palette or a mapping.
+  result = Channels()
+  for i, c in components:
+    result.sources.add ChannelSource(
+      component: i, column: NoColumn, depth: c.precision, signed: c.signed
+    )
+
+func refusal(
+    components: openArray[Component],
+    transform: ComponentTransform,
+    feature: var J2kFeature,
+): J2kStatus =
+  refusal(components, inPlace(components).sources, transform, feature)
+
+func scratchBytes(
+    width: int64,
+    channels: openArray[J2kOutputChannel],
+    transform: ComponentTransform,
+    bytes: var int64,
+): J2kStatus =
+  var sources = newSeq[ChannelSource](channels.len)
+  for source in sources.mitems:
+    source.column = NoColumn
+  scratchBytes(width, channels, sources, transform, bytes)
+
+proc emit[T](
+    scratch: var RowScratch,
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    transform: ComponentTransform,
+    output: Rect,
+    format: PixelFormat,
+    budget: var Budget,
+    dst: var openArray[byte],
+    feature: var J2kFeature,
+): J2kStatus =
+  scratch.emit(
+    planes,
+    components,
+    inPlace(components),
+    transform,
+    output,
+    format,
+    [],
+    budget,
+    dst,
+    feature,
+  )
 
 proc unlimited(): Budget =
   doAssert initBudget(high(int64), high(int64), high(int64), result) == j2Ok
@@ -119,11 +171,12 @@ func plainValue(sample: float64, c: Component): int64 =
   if sample >= float64(most - shift):
     result = most
   elif sample > float64(least - shift):
-    let below = floor(sample)
-    let rest = sample - below
-    result = int64(below) + shift
+    # Taken towards zero, the fraction is exact: from the whole number below it is rounded.
+    let whole = trunc(sample)
+    let rest = abs(sample - whole)
+    result = int64(whole) + shift
     if rest > 0.5 or (rest == 0.5 and (result and 1) == 1):
-      inc result
+      result += (if sample < 0: -1 else: 1)
   else:
     result = least
 
@@ -205,6 +258,31 @@ proc testRange() =
   # Red and blue are infinite, and green is the difference of two infinities.
   doAssert rowOf([@[0.0], @[-Inf], @[Inf]], ctIrreversible) == @[255'u8, 0, 0]
 
+proc testTransformSigns() =
+  ## Three components of one depth with signs of their own: G.2 and G.3 ask one depth, and
+  ## G.1.2 shifts the unsigned ones alone.
+  let
+    u = component(8)
+    s = component(8, signed = true)
+  # Green is 10 - floor((-20 + 40) / 4) = 5, red 40 + 5 and blue -20 + 5.
+  const whole = [@[10'i64, 127, -128], @[-20'i64, 0, 0], @[40'i64, 4, -4]]
+  for (components, expected) in [
+    (@[u, u, u], @[173'u8, 133, 113, 255, 254, 254, 0, 1, 1]),
+    (@[s, s, s], @[45'u8, 5, 0xF1, 127, 126, 126, 0x80, 0x81, 0x81]),
+    (@[u, s, u], @[173'u8, 5, 113, 255, 126, 254, 0, 0x81, 1]),
+    (@[s, u, u], @[45'u8, 133, 113, 127, 254, 254, 0x80, 1, 1]),
+    (@[u, u, s], @[173'u8, 133, 0xF1, 255, 254, 126, 0, 1, 0x81]),
+  ]:
+    doAssert rowOf(whole, components, ctReversible) == expected, $components
+  # Red is 10 + 140.2, green 10 + 34.413 - 71.414 = -27.001, and blue 10 - 177.2.
+  const real = [@[10.0], @[-100.0], @[100.0]]
+  for (components, expected) in [
+    (@[u, u, u], @[255'u8, 101, 0]),
+    (@[s, u, s], @[127'u8, 101, 0x80]),
+    (@[u, s, u], @[255'u8, 0xE5, 0]),
+  ]:
+    doAssert rowOf(real, components, ctIrreversible) == expected, $components
+
 func edges(T: typedesc, c: Component): seq[T] =
   ## Samples at both ends of a component's range, one past them, around zero and far outside.
   let (least, most, shift) = c.bounds
@@ -216,6 +294,7 @@ func edges(T: typedesc, c: Component): seq[T] =
     result.add T(value)
   when T is SomeFloat:
     result.add [NaN, Inf, -Inf, 1e300, -1e300, 0.5, -0.5, 1.5, 0.25, -0.75]
+    result.add [0.49999999999999994, -0.49999999999999994] # Next to a half, but no half.
     for value in [least, most]:
       for step in [-0.75, -0.5, -0.25, 0.25, 0.5, 0.75]:
         result.add T(value - shift) + step
@@ -598,9 +677,7 @@ proc testRefusals() =
       @[g, g],
       @[g, twelve, g],
       @[g, g, twelve],
-      @[g, signed, g],
-      @[g, g, signed],
-      @[signed, g, g, g],
+      @[twelve, signed, g],
       @[g, wide, g],
       @[g, g, tall],
     ]:
@@ -617,7 +694,12 @@ proc testRefusals() =
   for transform in [ctNone, ctReversible, ctIrreversible]:
     # What lies beside the three plays no part in the transform.
     for components in [
-      @[g, g, g], @[signed, signed, signed], @[twelve, twelve, twelve, signed, g]
+      @[g, g, g],
+      @[signed, signed, signed],
+      @[twelve, twelve, twelve, signed, g],
+      @[g, signed, g],
+      @[g, g, signed],
+      @[signed, g, g, g],
     ]:
       doAssert refusal(components, transform, feature) == j2Ok
   doAssert feature == j2fUnspecified
@@ -704,19 +786,23 @@ proc testScratchBytes() =
   func formatOf(components: seq[Component]): seq[J2kOutputChannel] =
     picture(rect(0, 0, 1, 1), components).format.channels
 
-  # Rows of bytes for three channels of one width only, and three of eight bytes a sample for a
-  # transform: five samples wide.
+  # Rows of bytes for two to four channels of one width only, and three of eight bytes a
+  # sample for a transform: five samples wide.
   for (components, plain, transformed) in [
     (@[g], 0'i64, 120'i64),
     (@[word], 0'i64, 120'i64),
-    (@[g, g], 0'i64, 120'i64),
+    (@[g, g], 10'i64, 130'i64),
+    (@[g, word], 0'i64, 120'i64),
     (@[g, g, g], 15'i64, 135'i64),
     (@[g, component(1), component(8, signed = true)], 15'i64, 135'i64),
     (@[word, word, word], 30'i64, 150'i64),
     (@[word, short, word], 30'i64, 150'i64),
     (@[g, word, g], 0'i64, 120'i64),
     (@[g, g, word], 0'i64, 120'i64),
-    (@[g, g, g, g], 0'i64, 120'i64),
+    (@[g, g, g, g], 20'i64, 140'i64),
+    (@[word, word, short, word], 40'i64, 160'i64),
+    (@[g, g, g, word], 0'i64, 120'i64),
+    (@[g, g, g, g, g], 0'i64, 120'i64),
     (@[word, word, word, word, g], 0'i64, 120'i64),
   ]:
     var needed = -1'i64
@@ -766,22 +852,22 @@ proc testBudget() =
 
   # One unit too few of either.
   var budget: Budget
-  doAssert initBudget(14, 60, 0, budget) == j2Ok
+  doAssert initBudget(14, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2LimitReached
   doAssert dst == default(array[60, byte])
   doAssert budget.charge(costMemory, 14) == j2Ok, "A refusal keeps no memory"
-  doAssert initBudget(15, 59, 0, budget) == j2Ok
+  doAssert initBudget(15, 62, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2LimitReached
   doAssert dst == default(array[60, byte])
-  doAssert initBudget(134, 60, 0, budget) == j2Ok
+  doAssert initBudget(134, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget, ctReversible) == j2LimitReached
   doAssert dst == default(array[60, byte])
-  doAssert initBudget(135, 60, 0, budget) == j2Ok
+  doAssert initBudget(135, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget, ctReversible) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Rows not charged"
   doAssert scratch.release(budget) == j2Ok
   # The next tile replaces the memory's charge and adds to the work.
-  doAssert initBudget(15, 120, 0, budget) == j2Ok
+  doAssert initBudget(15, 126, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Memory not charged"
   doAssert rgb.run(budget) == j2Ok
@@ -791,17 +877,17 @@ proc testBudget() =
   doAssert scratch.release(budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Given back twice"
   # A grey picture after an RGB one is charged nothing for rows.
-  doAssert initBudget(15, 80, 0, budget) == j2Ok
+  doAssert initBudget(15, 84, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   doAssert single.run(budget) == j2Ok
   doAssert budget.charge(costMemory, 15) == j2Ok, "One channel needs no memory"
   # Nor is a narrower one charged for what a wider one left.
   let narrow = picture(rect(0, 0, 2, 4), 3)
   let slim = plane(narrow.output, newSeq[int64](8))
-  doAssert initBudget(15, 60, 0, budget) == j2Ok
+  doAssert initBudget(15, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   doAssert scratch.release(budget) == j2Ok
-  doAssert initBudget(6, 24, 0, budget) == j2Ok
+  doAssert initBudget(6, 27, 0, budget) == j2Ok
   doAssert scratch.emit(
     [slim, slim, slim],
     narrow.components,
@@ -814,18 +900,20 @@ proc testBudget() =
   ) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached
   doAssert scratch.release(budget) == j2Ok
-  # What a picture is charged follows its channels: twice the rows for two bytes a sample, and
-  # none for four channels.
+  # What a picture is charged follows its channels: twice the rows for two bytes a sample, a
+  # row for each of two or four channels, and none for five.
   for (components, rows) in [
     (@[component(16), component(16), component(16)], 12'i64),
-    (@[grey(), grey(), grey(), grey()], 0'i64),
+    (@[grey(), grey()], 4'i64),
+    (@[grey(), grey(), grey(), grey()], 8'i64),
+    (@[grey(), grey(), grey(), grey(), grey()], 0'i64),
   ]:
     let other = picture(narrow.output, components)
     var tile: seq[WaveScratch[int64]] = @[]
     for _ in components:
       tile.add plane(other.output, newSeq[int64](8))
     var room = newSeq[byte](int(other.format.totalBytes))
-    doAssert initBudget(rows, 8 * int64(components.len), 0, budget) == j2Ok
+    doAssert initBudget(rows, 9 * int64(components.len), 0, budget) == j2Ok
     doAssert scratch.emit(
       tile, components, ctNone, other.output, other.format, budget, room, feature
     ) == j2Ok
@@ -835,12 +923,12 @@ proc testBudget() =
   dst = default(array[60, byte])
   # A tile without samples needs nothing, however wide it is.
   let nothing = samePlanes(rect(0, 0, 5, 0), newSeq[int64](0))
-  doAssert initBudget(0, 0, 0, budget) == j2Ok
+  doAssert initBudget(0, 3, 0, budget) == j2Ok
   doAssert scratch.emit(
     nothing, rgb.components, ctNone, window, rgb.format, budget, dst, feature
   ) == j2Ok
   # A budget that never saw the charge cannot take it back.
-  doAssert initBudget(15, 60, 0, budget) == j2Ok
+  doAssert initBudget(15, 63, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
   var other: Budget
   doAssert rgb.run(other) == j2InvalidRequest
@@ -849,6 +937,7 @@ proc main*() =
   testLevelShift()
   testTransforms()
   testRange()
+  testTransformSigns()
   testDepths()
   testSideBySide()
   testChannelCounts()
