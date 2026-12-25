@@ -4,7 +4,7 @@
 ## writes the same whole output to both, or changes neither.
 ##
 ## Build and run from the project root:
-##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
+##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fcalls.nim
 ##   mkdir corpus
@@ -12,8 +12,11 @@
 ##     (head -c 24 /dev/zero; cat "$f") > corpus/$(basename "$f")
 ##   done
 ##   bin/fcalls -max_len=4096 -max_total_time=60 corpus
-## 24 zero bytes are the default options, no stop, and a buffer as long as the output. The file in
-## seeds/fcalls has a colour profile, which none of the reference pictures has.
+## A release build keeps every check on, and runs many times as many inputs as a debug one.
+## 24 zero bytes are the default options, no stop, and a buffer as long as the output. The files in
+## seeds/fcalls are what none of the reference pictures is: one with a colour profile, and a JPX
+## file that is refused for a box behind its codestream, with another height in its ihdr box than
+## in SIZ.
 
 import nimJPEG2000io
 
@@ -168,11 +171,13 @@ proc exercise(data: openArray[byte]) {.raises: [].} =
     little.maxBytes = Room
     if options.maxBytes == 0 and r.ok:
       doAssert peekJ2k(file, little).status in {j2Ok, j2LimitReached}
-    # A shorter file never tells more of the picture's own header than the whole one.
+    # A shorter file never tells more of the picture's own header than the whole one. There are
+    # components once SIZ was read. A JPX file can be refused for a box behind its codestream
+    # before that, and its half not: then the size is that of the ihdr box, which can differ.
     let halfLen = file.len div 2
     let half = peekJ2k(file.toOpenArray(0, halfLen - 1), options)
     check(half, options, halfLen)
-    if half.info.components.len > 0:
+    if half.info.components.len > 0 and r.info.components.len > 0:
       doAssert half.info.image == r.info.image
     # From zero bytes: never stopped, and a buffer of the output's length.
     checkDecode(
