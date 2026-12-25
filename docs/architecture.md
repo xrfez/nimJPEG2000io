@@ -31,11 +31,10 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `packets.nim` reads the packet headers of a tile, precinct by precinct, and keeps where the bytes of each needed code-block lie.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
-- `passes.nim` decodes the coding passes of one code-block, from one segment or from one a pass, into signs, magnitudes and known planes (T.800 Annex D).
 - `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
   precincts and blocks it needs. It refuses a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
-- `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
+- `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.

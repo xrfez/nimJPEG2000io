@@ -5,6 +5,8 @@ import std/sequtils
 import nimJPEG2000io/[coding, tables]
 import ./[mqencoder, rawencoder]
 
+const SoundSymbol* = 0b1010 ## The segmentation symbol of T.800 D.5.
+
 type
   Source* = object ## A block to encode: signed coefficients, row by row.
     width*, height*: int
@@ -17,6 +19,11 @@ type
     known*: seq[seq[uint16]]
       ## For each pass count from zero, how many of the coded planes each coefficient has.
 
+  WrongSymbol* = object
+    ## A bit-plane, counted from 1 at the top, that gets `symbol` for its segmentation symbol.
+    ## No plane does by default.
+    plane*, symbol*: int
+
   Pass = enum
     significancePass
     refinementPass
@@ -26,6 +33,7 @@ type
     ## One flag a coefficient. A decoder's packed flags must agree with it.
     source: Source
     style: Style
+    wrong: WrongSymbol
     mq: Encoder
     raw: RawEncoder
     isRaw: bool ## The pass at hand writes plain bits.
@@ -40,13 +48,21 @@ func side(enc: BlockEncoder, x, y: int): int =
     if enc.significant[i]:
       result = if enc.source.values[i] < 0: -1 else: 1
 
+func sideBelow(enc: BlockEncoder, x, y: int): int =
+  ## `side` of the row below `y`, as a coefficient of row `y` takes it: a vertically causal
+  ## context counts nothing from the next stripe (T.800 D.7).
+  if flagCausal in enc.style.coding.blockFlags and y mod 4 == 3:
+    0
+  else:
+    enc.side(x, y + 1)
+
 func neighbours(enc: BlockEncoder, x, y: int): Neighbours =
   Neighbours(
     horizontal: abs(enc.side(x - 1, y)) + abs(enc.side(x + 1, y)),
-    vertical: abs(enc.side(x, y - 1)) + abs(enc.side(x, y + 1)),
+    vertical: abs(enc.side(x, y - 1)) + abs(enc.sideBelow(x, y)),
     diagonal:
       abs(enc.side(x - 1, y - 1)) + abs(enc.side(x + 1, y - 1)) +
-      abs(enc.side(x - 1, y + 1)) + abs(enc.side(x + 1, y + 1)),
+      abs(enc.sideBelow(x - 1, y)) + abs(enc.sideBelow(x + 1, y)),
   )
 
 func label(enc: BlockEncoder, x, y: int): int =
@@ -66,7 +82,7 @@ proc codeSign(enc: var BlockEncoder, x, y: int) =
     i = y * enc.source.width + x
     c = signContext(
       signContribution(enc.side(x - 1, y), enc.side(x + 1, y)),
-      signContribution(enc.side(x, y - 1), enc.side(x, y + 1)),
+      signContribution(enc.side(x, y - 1), enc.sideBelow(x, y)),
     )
   # A raw sign is the bit itself (T.800 D-2).
   enc.code(c.label, (enc.source.values[i] < 0) xor (c.flip and not enc.isRaw))
@@ -134,6 +150,11 @@ proc cleanUp(enc: var BlockEncoder, plane: int) =
         enc.codeSignificance(x, y, plane)
     enc.visited[i] = false
 
+proc putSymbol(enc: var BlockEncoder, symbol: int) =
+  ## Ends a cleanup pass with four bits in the uniform context (T.800 D.5).
+  for shift in countdown(3, 0):
+    enc.mq.encode(UniformContext, ((symbol shr shift) and 1) == 1)
+
 proc endSegment(enc: var BlockEncoder, encoded: var Encoded) =
   if enc.isRaw:
     encoded.segments.add enc.raw.finish(flagPredictable in enc.style.coding.blockFlags)
@@ -157,6 +178,8 @@ proc codePass(enc: var BlockEncoder, kind: Pass, number, plane: int, to: var Enc
     enc.refine(plane)
   of cleanupPass:
     enc.cleanUp(plane)
+    if flagSegmentation in flags:
+      enc.putSymbol(if number == enc.wrong.plane: enc.wrong.symbol else: SoundSymbol)
   to.known.add enc.known
   let ends =
     case kind
@@ -168,16 +191,21 @@ proc codePass(enc: var BlockEncoder, kind: Pass, number, plane: int, to: var Enc
       number >= 4
   if flagTerminateAll in flags or (flagBypass in flags and ends):
     enc.endSegment(to)
+  if flagReset in flags:
+    enc.mq.resetContexts() # T.800 C.3.6 and Table A.19.
 
 func bytes*(encoded: Encoded): seq[byte] =
   encoded.segments.concat
 
-proc encode*(source: Source, planes: int, style = Style()): Encoded =
+proc encode*(
+    source: Source, planes: int, style = Style(), wrong = WrongSymbol()
+): Encoded =
   ## Codes the lowest `planes` planes, all passes of them.
   let area = source.width * source.height
   var enc = BlockEncoder(
     source: source,
     style: style,
+    wrong: wrong,
     significant: newSeq[bool](area),
     visited: newSeq[bool](area),
     refined: newSeq[bool](area),
