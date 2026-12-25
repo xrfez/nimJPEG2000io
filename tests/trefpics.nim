@@ -443,6 +443,16 @@ block tile_parts:
     doAssert found.len == 4 * parts, name
     for i, p in found:
       doAssert (p.tile, p.part, p.parts) == (i div parts, i mod parts, parts), name
+  # of one tile: a part for each of the two layers, and for each of the three resolutions in them
+  for (name, parts) in [("rgb53onetpl", 2), ("rgb53onetpr", 6)]:
+    let
+      r = reference(name & ".j2k", 0)
+      found = r.tileParts
+      cod = r.mainHeader.bodies(Cod)[0]
+    doAssert (cod[1].int, cod.number(2, 2)) == (0, 2), name
+    doAssert found.len == parts, name
+    for i, p in found:
+      doAssert (p.tile, p.part, p.parts) == (0, i, parts), name
   let
     last = reference("rgb53tpturns.j2k", 0)
     turns = last.tileParts

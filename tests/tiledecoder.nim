@@ -111,7 +111,8 @@ func place(r: Reference, c, x, y: int): int =
     first + y * r.channelSize(c).width + x
 
 proc pictureOf*(r: Reference, tiles: openArray[Tile], cut = high(int64)): seq[byte] =
-  ## The samples of the whole picture, for `sameSamples`. Each tile is read up to `cut` bytes.
+  ## The samples of the whole picture, for `sameSamples`. Each tile is read up to `cut` bytes, which
+  ## takes tiles in one part.
   result = newSeq[byte](r.byteLen)
   var origin = newSeq[(int64, int64)](r.channels) # The picture's first sample.
   for c in 0 ..< r.channels:
@@ -123,9 +124,10 @@ proc pictureOf*(r: Reference, tiles: openArray[Tile], cut = high(int64)): seq[by
     var
       tile = whole
       components: seq[Component]
-    tile.span.len = min(tile.span.len, cut)
+    if cut < high(int64):
+      tile.span.len = min(tile.span.len, cut)
     let got = tile.read()
-    doAssert got.status == (if tile.span == whole.span: j2Ok else: j2CutData)
+    doAssert got.status == (if tile.spans == whole.spans: j2Ok else: j2CutData)
     for c in 0 ..< r.channels:
       let depth = r.layout[c].depth
       if tile.components[c].style.coding.wavelet == wave53:

@@ -200,12 +200,21 @@ type Reader = object ## Storage that is used again, and the budget it is charged
   blocks: TileBlocks
 
 proc read(reader: var Reader, tile: Tile): Outcome =
-  var feature: J2kFeature
-  result.past = -1
+  var
+    past = PacketPlace(offset: -1)
+    feature: J2kFeature
   result.status = readPackets(
-    tile.data, tile.span, tile.components, nil, reader.budget, reader.scratch,
-    reader.blocks, result.past, feature,
+    tile.data,
+    [tile.span],
+    tile.components,
+    nil,
+    reader.budget,
+    reader.scratch,
+    reader.blocks,
+    past,
+    feature,
   )
+  result.past = past.offset
   for kept in reader.blocks.list:
     var piece = Piece(
       resolution: kept.resolution,
@@ -373,13 +382,13 @@ proc testPictures() =
         found.add r.file
         var
           reader = Reader(budget: budgetOf())
-          past: int64
+          past: PacketPlace
           feature: J2kFeature
           refused, known: set[J2kFeature]
         # Without a byte of a packet: what is not refused ends at the first.
         let status = readPackets(
           [],
-          Span(),
+          [Span()],
           components,
           nil,
           reader.budget,

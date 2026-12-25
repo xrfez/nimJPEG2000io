@@ -206,11 +206,7 @@ proc tile(
   )
   for r, (x, y) in layout.precincts:
     params.precincts[r] = Precinct(x: uint8(x), y: uint8(y))
-  Tile(
-    components: styled(layout.image, params, components, layers, options),
-    data: data,
-    span: span(0, data.len),
-  )
+  inOnePart(styled(layout.image, params, components, layers, options), data)
 
 func overlaps(a, b: Rect): bool =
   max(a.x0, b.x0) < min(a.x1, b.x1) and max(a.y0, b.y0) < min(a.y1, b.y1)
@@ -465,12 +461,14 @@ proc freeMemory(budget: Budget): int64 =
       result += 1'i64 shl shift
 
 proc read(reader: var Reader, tile: Tile): tuple[status: J2kStatus, past: int64] =
-  var feature: J2kFeature
-  result.past = -1
+  var
+    past = PacketPlace(offset: -1)
+    feature: J2kFeature
   result.status = readPackets(
-    tile.data, tile.span, tile.components, nil, reader.budget, reader.scratch,
-    reader.blocks, result.past, feature,
+    tile.data, tile.spans, tile.components, nil, reader.budget, reader.scratch,
+    reader.blocks, past, feature,
   )
+  result.past = past.offset
 
 func withoutBytes(precincts: seq[LayeredPrecinct]): seq[LayeredPrecinct] =
   ## Spans of no bytes take no memory, and only the headers are left.
@@ -681,6 +679,8 @@ const Pictures = [
   ("mixed53.j2k", 0),
   ("mixed53sub.j2k", 0),
   ("rgb53tpl.j2k", 0),
+  ("rgb53onetpl.j2k", 0),
+  ("rgb53onetpr.j2k", 0),
 ] ## Those of several layers and nothing else that is not built, at each reduction.
 
 proc testPicturesFound() =

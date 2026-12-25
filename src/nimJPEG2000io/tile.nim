@@ -3,15 +3,15 @@
 
 import
   ./[
-    budget, channels, coding, grid, layout, order, output, packets, parts, passes,
-    pixels, segments, synthesis, types,
+    budget, channels, coding, grid, layout, order, output, packets, passes, pixels,
+    segments, synthesis, types,
   ]
 
 const
-  TileUnsupportedFeatures* = {j2fMultipleTileParts, j2fCoc}
-    ## What `checkTiles` refuses of its own: the packets are read from one piece of the file, and
-    ## `emit` takes one sample type, so components that differ in their wavelet are not written.
-    ## `j2fCoc` only for those: any other setting of a single component is decoded.
+  TileUnsupportedFeatures* = {j2fCoc}
+    ## What `checkTiles` refuses of its own: `emit` takes one sample type, so components that
+    ## differ in their wavelet are not written. Any other setting of a single component is
+    ## decoded.
   SampleBytes = sizeof(int64)
 
 static:
@@ -79,14 +79,6 @@ func tileMemory(
   if result == j2Ok:
     bytes = total
 
-proc checkParts(index: PartIndex, tile: int64, feature: var J2kFeature): J2kStatus =
-  ## Refuses a tile whose packets lie in several tile-parts, found or announced.
-  let at = index.find(uint16(tile))
-  result = j2Ok
-  if at >= 0 and max(index.tiles[at].count, index.tiles[at].announced) > 1:
-    feature = j2fMultipleTileParts
-    result = j2UnsupportedFeature
-
 func checkWavelets(
     components: openArray[TileComponent], feature: var J2kFeature
 ): J2kStatus =
@@ -136,7 +128,6 @@ proc tileComponents*(
 proc checkTile(
     canvas: Canvas,
     styles: CodingSet,
-    index: PartIndex,
     plan: Plan,
     format: PixelFormat,
     channels: Channels,
@@ -158,8 +149,6 @@ proc checkTile(
   if result == j2Ok:
     result = checkWavelets(components, feature)
   if result == j2Ok:
-    result = index.checkParts(tile, feature)
-  if result == j2Ok:
     result =
       tileMemory(canvas, plan, components, format, channels.sources, bytes, feature)
   for tc in components:
@@ -169,7 +158,6 @@ proc checkTile(
 proc checkTiles*(
     canvas: Canvas,
     styles: CodingSet,
-    index: PartIndex,
     plan: Plan,
     format: PixelFormat,
     channels: Channels,
@@ -177,9 +165,9 @@ proc checkTiles*(
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Tells from the headers whether the tiles of a request can be decoded within the memory that
-  ## `budget` has left. `plan` was made from `canvas` and `styles`, `format` for its output and
-  ## the sources of `channels`, and `index` holds the tile-parts of the same codestream. Of
-  ## `channels` only the sources are looked at. Nothing is decoded.
+  ## `budget` has left. `plan` was made from `canvas` and `styles`, and `format` for its output and
+  ## the sources of `channels`, of which only these are looked at. Which tile-parts were found
+  ## does not matter here. Nothing is decoded.
   ##
   ## Tiles are decoded one after the other, so the largest one counts. These are alive
   ## together until its pixels are written, and added up:
@@ -227,7 +215,6 @@ proc checkTiles*(
           result = checkTile(
             canvas,
             styles,
-            index,
             plan,
             format,
             channels,

@@ -22,7 +22,7 @@
 import std/[assertions, strutils]
 import
   nimJPEG2000io/[budget, coding, grid, layout, packets, segments, source, tables, types]
-from packetstreams import Tile, budgetOf, span
+from packetstreams import Tile, budgetOf, span, inOnePart
 from packetwriter import packed, rect
 
 const Ample = 1'i64 shl 40
@@ -78,20 +78,18 @@ proc tile(
       quant: quant,
     )
   )
-  Tile(
-    components: planned(canvas, styles, options), data: data, span: span(0, data.len)
-  )
+  inOnePart(planned(canvas, styles, options), data)
 
 proc read(tile: Tile, budget: var Budget): tuple[status: J2kStatus, past: int64] =
   var
     scratch: PacketScratch
     blocks: TileBlocks
+    past = PacketPlace(offset: -1)
     feature: J2kFeature
-  result.past = -1
   result.status = readPackets(
-    tile.data, tile.span, tile.components, nil, budget, scratch, blocks, result.past,
-    feature,
+    tile.data, tile.spans, tile.components, nil, budget, scratch, blocks, past, feature
   )
+  result.past = past.offset
 
 const
   # The first packet of T.800 Table B.5: 3 by 2 blocks, of which it includes the first two.
@@ -136,13 +134,13 @@ proc testMemory() =
   var
     scratch: PacketScratch
     blocks: TileBlocks
-    past: int64
+    past: PacketPlace
     feature: J2kFeature
   let two = tile(packed(TableB5) & body(8), width = 192, height = 128)
   var left: int64
   for turn in 0 .. 40:
     doAssert readPackets(
-      two.data, two.span, two.components, nil, budget, scratch, blocks, past, feature
+      two.data, two.spans, two.components, nil, budget, scratch, blocks, past, feature
     ) == j2Ok
     doAssert blocks.list.len == 2, "Every tile starts with an empty list"
     if turn == 0:
@@ -171,10 +169,10 @@ proc testRefusedMemory() =
       budget = budgetOf(memory = memory)
       scratch: PacketScratch
       blocks: TileBlocks
-      past: int64
+      past: PacketPlace
       feature: J2kFeature
     status = readPackets(
-      stream.data, stream.span, stream.components, nil, budget, scratch, blocks, past,
+      stream.data, stream.spans, stream.components, nil, budget, scratch, blocks, past,
       feature,
     )
     doAssert status in {j2Ok, j2LimitReached}
@@ -205,10 +203,10 @@ proc testManyBlocks() =
     budget = budgetOf()
     scratch: PacketScratch
     kept: TileBlocks
-    past: int64
+    past: PacketPlace
     feature: J2kFeature
   doAssert readPackets(
-    stream.data, stream.span, stream.components, nil, budget, scratch, kept, past,
+    stream.data, stream.spans, stream.components, nil, budget, scratch, kept, past,
     feature,
   ) == j2Ok
   doAssert kept.list.len == 100
@@ -334,10 +332,10 @@ type Reader = object ## Storage that is used again, and the budget it is charged
 
 proc read(reader: var Reader, tile: Tile): J2kStatus =
   var
-    past: int64
+    past: PacketPlace
     feature: J2kFeature
   readPackets(
-    tile.data, tile.span, tile.components, nil, reader.budget, reader.scratch,
+    tile.data, tile.spans, tile.components, nil, reader.budget, reader.scratch,
     reader.blocks, past, feature,
   )
 
@@ -568,20 +566,22 @@ func stopper(asked: Asked): StopAsked =
     asked.count == asked.last
 
 proc read(s: var Stoppable, tile: Tile, last = 0) =
-  var feature: J2kFeature
+  var
+    past = PacketPlace(offset: -1)
+    feature: J2kFeature
   s.asked = Asked(last: last)
-  s.past = -1
   s.status = readPackets(
     tile.data,
-    tile.span,
+    tile.spans,
     tile.components,
     stopper(s.asked),
     s.reader.budget,
     s.reader.scratch,
     s.reader.blocks,
-    s.past,
+    past,
     feature,
   )
+  s.past = past.offset
 
 proc stoppable(work = Ample): Stoppable =
   Stoppable(reader: Reader(budget: budgetOf(work = work)))
@@ -776,10 +776,10 @@ proc testCallbackIsNotKept() =
       stop = proc(): bool {.gcsafe, raises: [].} =
         witness == nil
     var
-      past: int64
+      past: PacketPlace
       feature: J2kFeature
     doAssert readPackets(
-      stream.data, stream.span, stream.components, stop, reader.budget, reader.scratch,
+      stream.data, stream.spans, stream.components, stop, reader.budget, reader.scratch,
       reader.blocks, past, feature,
     ) == j2Ok
 

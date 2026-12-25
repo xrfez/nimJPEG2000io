@@ -19,6 +19,9 @@ const
     "grey53prec.j2k", "grey53prectiny.j2k", "grey53reset.j2k", "grey53causal.j2k",
     "grey53segsym.j2k",
   ] ## Several precincts, and the styles of the blocks.
+  SixParts = "rgb53onetpr.j2k"
+    ## One tile in as many tile-parts. Its blocks come in two layers, whose bytes are joined, so
+    ## it needs more than a peek counts and the first piece of spans.
   Spaced = [
     "rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k",
     "rgb97sub2x2.j2k", "rgb97sub2x2even.j2k",
@@ -44,7 +47,7 @@ proc least(isEnough: proc(limit: int64): bool): int64 =
 proc prefixes() =
   ## A cut picture is written once the header of its tile is there, and is whole near its end.
   ## The larger files are cut at every 29th byte.
-  for name in @Small & @Later:
+  for name in @Small & @Later & @[SixParts]:
     let
       data = fixture(name)
       whole = data.decode
@@ -214,7 +217,7 @@ proc stops() =
   ## `stop` says true the nth time, for every n. It is never asked again, nor with a pixel written.
   for name in [
     "grey53size2x2.jp2", "rgb97mct.jp2", "grey53blocks.jp2", "grey53prec.j2k",
-    "grey53segsym.j2k",
+    "grey53segsym.j2k", SixParts,
   ]:
     let
       data = fixture(name)

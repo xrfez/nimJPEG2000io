@@ -17,7 +17,7 @@ import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, ty
 import packetstreams, refpics
 
 const
-  PicturesRead = 96
+  PicturesRead = 98
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
@@ -92,8 +92,9 @@ proc testPictures() =
           features.incl got.feature
         else:
           doAssert got.status == j2Ok, name & ": " & $got.status
-          doAssert got.past == stream.span.offset + stream.span.len,
-            name & " to its end"
+          let last = stream.spans[^1]
+          doAssert got.past == last.offset + last.len, name & " to its end"
+          doAssert got.inSpan == stream.spans.high, name & ", its last part"
           inc read
       let known = r.file.refusals
       doAssert features == known,

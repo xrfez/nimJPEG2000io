@@ -6,7 +6,9 @@
 ## that a peek refuses. With the refusal of spaced components put back into `pixels.refusal`,
 ## `referencePictures` counts 21 pictures fewer. With palettes, mappings, colours in another order
 ## and opacity refused again in channels.nim, it counts 13 fewer, and `throughTheBoxes`,
-## `spacedThroughBoxes`, `leftOutComponents` and `manyChannels` fail.
+## `spacedThroughBoxes`, `leftOutComponents` and `manyChannels` fail. While tiles in several parts
+## were refused, it counted 2 fewer. `severalParts` was seen to fail with the parts behind a
+## damaged one read too, and with a cut packet passed over.
 
 import std/[assertions, random, sequtils, strutils]
 import nimJPEG2000io
@@ -19,6 +21,120 @@ proc workedExample() =
     let got = data.toBytes.decode
     doAssert got.r.ok and got.r.written == 9, got.r.describe
     doAssert got.pixels == Samples, $got.pixels
+
+type Parted = object ## A picture of one tile, taken apart.
+  name: string
+  lead: string ## The main header.
+  parts: seq[string] ## The packets of each tile-part, with nothing between SOT and SOD.
+
+func partSegment(number, count: int, packets: string, header = ""): string =
+  ## A tile-part of the first tile (T.800 A.4.2).
+  "\xFF\x90\x00\x0A\x00\x00" & be(14 + header.len + packets.len, 4) & be(number, 1) &
+    be(count, 1) & header & "\xFF\x93" & packets
+
+proc parted(name: string): Parted =
+  const
+    Header = 14 ## SOT and SOD.
+    Length = 6 ## Where SOT has Psot.
+  let data = fixture(name).toText
+  var at = data.find("\xFF\x90")
+  result = Parted(name: name, lead: data[0 ..< at])
+  while data[at + 1] == '\x90':
+    var length = 0
+    for i in 0 ..< 4:
+      length = length shl 8 or ord(data[at + Length + i])
+    result.parts.add data[at + Header ..< at + length]
+    at += length
+  doAssert data[at .. ^1] == "\xFF\xD9"
+
+func file(p: Parted, parts: openArray[string]): seq[byte] =
+  ## The picture with these tile-parts.
+  toBytes(p.lead & parts.join & "\xFF\xD9")
+
+func numbered(parts: openArray[string], count: int): seq[string] =
+  ## Tile-parts that say that there are `count` of them, or do not say it, for zero.
+  result = @[]
+  for i, packets in parts:
+    result.add partSegment(i, count, packets)
+
+proc inOnePart(p: Parted, packets: string): Decoded =
+  p.file([partSegment(0, 1, packets)]).decode
+
+proc check(
+    p: Parted, parts: seq[string], status, peeked: J2kStatus, packets, what: string
+) =
+  ## The tile-parts give the pixels of `packets` in one part, which are the whole picture only
+  ## after `j2Ok`.
+  let
+    data = p.file(parts)
+    got = data.decode
+    peek = peekJ2k(data)
+    name = p.name & ", " & what
+  doAssert peek.status == peeked, name & ": " & peek.describe
+  doAssert got.r.status == status, name & ": " & got.r.describe
+  doAssert got.pixels.len > 0 and got.pixels == p.inOnePart(packets).pixels, name
+  doAssert sameSamples(got.pixels, reference(p.name, 0)).same == (status == j2Ok), name
+
+proc soundParts(p: Parted) =
+  let
+    count = p.parts.len
+    most = p.parts[0] & newSeq[string](255 - count) & p.parts[1 .. ^1]
+    all = p.parts.join
+  doAssert p.file(p.parts.numbered(count)) == fixture(p.name)
+  p.check(p.parts.numbered(count), j2Ok, j2Ok, all, "as it is")
+  p.check(p.parts.numbered(0), j2Ok, j2Ok, all, "without the number of parts")
+  # T.800 A.4.2 numbers them from 0 to 254.
+  p.check(most.numbered(255), j2Ok, j2Ok, all, "with as many empty parts as fit")
+
+proc lostParts(p: Parted) =
+  ## From a part that is missing, damaged or out of order on, the tile has no packets.
+  let
+    count = p.parts.len
+    sound = p.parts.numbered(count)
+  for i in 1 ..< count:
+    let
+      before = p.parts[0 ..< i].join
+      untold = p.parts[0 ..< i].numbered(0)
+    p.check(sound[0 ..< i], j2CutData, j2CutData, before, $i & " parts are there")
+    p.check(untold, j2CutData, j2Ok, before, $i & " are there, and only packets tell")
+    var damaged = sound
+    # A resync marker has no place in a header.
+    damaged[i] = partSegment(i, count, p.parts[i], "\xFF\x91\x00\x04\x00\x00")
+    p.check(damaged, j2BadHeader, j2BadHeader, before, "bad header of part " & $i)
+    if i + 1 < count:
+      var swapped = sound
+      swap(swapped[i], swapped[i + 1])
+      p.check(swapped, j2BadHeader, j2BadHeader, before, "swapped from part " & $i)
+  # Without its first part nothing of the tile is known.
+  var swapped = sound
+  swap(swapped[0], swapped[1])
+  let lost = p.file(swapped).decode
+  doAssert lost.r.status == j2BadHeader and lost.r.written == 0, lost.r.describe
+
+proc cutParts(p: Parted) =
+  ## The length in SOT is right, so only the packets tell that some are cut. The parts behind it
+  ## are not read.
+  for i, packets in p.parts:
+    let kept = packets[0 ..< packets.len div 2]
+    var cut = p.parts
+    cut[i] = kept
+    p.check(
+      cut.numbered(cut.len),
+      j2CutData,
+      j2Ok,
+      p.parts[0 ..< i].join & kept,
+      "part " & $i & " cut",
+    )
+
+proc severalParts() =
+  ## One tile in several tile-parts, rearranged, cut and damaged in memory. What is decoded is
+  ## what the same packets give in one part, up to the place where the tile ends.
+  for (name, count) in [("rgb53onetpl.j2k", 2), ("rgb53onetpr.j2k", 6)]:
+    let p = parted(name)
+    doAssert p.parts.len == count, name
+    p.soundParts
+    p.lostParts
+    p.cutParts
 
 func isSpaced(r: Reference): bool =
   r.layout.anyIt(it.dx != 1 or it.dy != 1)
@@ -50,7 +166,7 @@ proc referencePictures() =
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 116, $decoded
+  doAssert decoded == 118, $decoded
   doAssert refused == 51, $refused
   doAssert spaced == 21, $spaced
 
@@ -116,7 +232,7 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 3320, $compared
+  doAssert compared == 3400, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc spacedRegions() =
@@ -307,6 +423,7 @@ proc unlikeWavelets() =
 proc main*() =
   workedExample()
   referencePictures()
+  severalParts()
   jpxFiles()
   regions()
   spacedRegions()

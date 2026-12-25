@@ -13,7 +13,7 @@ type
   Tile* = object ## What `readPackets` is given.
     components*: seq[TileComponent]
     data*: seq[byte]
-    span*: Span
+    spans*: seq[Span] ## One for each tile-part.
 
   Opening* = object ## The tiles of a file, or the features that refuse it by name.
     tiles*: seq[Tile]
@@ -22,7 +22,8 @@ type
   Outcome* = object
     status*: J2kStatus
     feature*: J2kFeature
-    past*: int64
+    past*: int64 ## The offset in the data. -1 when it was left as it is.
+    inSpan*: int ## The span it lies in.
     blocks*: TileBlocks
 
   Piece* = object ## A block and its bytes, for comparing two readings.
@@ -36,6 +37,19 @@ proc budgetOf*(memory = Ample, work = Ample): Budget =
 
 func span*(offset, len: int64): Span =
   Span(offset: offset, len: len)
+
+func inOnePart*(components: seq[TileComponent], data: seq[byte]): Tile =
+  ## A tile whose packets are all of `data`.
+  Tile(components: components, data: data, spans: @[span(0, data.len)])
+
+func span*(tile: Tile): Span =
+  ## The packets of a tile in one part.
+  doAssert tile.spans.len == 1
+  tile.spans[0]
+
+func span*(tile: var Tile): var Span =
+  doAssert tile.spans.len == 1
+  tile.spans[0]
 
 proc planned*(
     canvas: Canvas,
@@ -67,22 +81,6 @@ proc planned*(
   else:
     doAssert status == j2Ok, name & ": " & $status
 
-proc tileStream*(
-    file: openArray[byte], index: PartIndex, tile: TileParts
-): tuple[data: seq[byte], span: Span] =
-  ## Where the packets of a tile lie. Those of a tile with several parts run on from one to
-  ## the next, so their data is joined.
-  var part = index.parts[tile.first]
-  if tile.count == 1:
-    result = (@file, part.data)
-  else:
-    for i in 0 ..< int(tile.count):
-      if i > 0:
-        part = index.parts[part.next]
-      let first = int(part.data.offset)
-      result.data.add file.toOpenArray(first, first + int(part.data.len) - 1)
-    result.span = span(0, result.data.len)
-
 proc tilesOf*(file: openArray[byte], options = J2kOptions(), name = ""): Opening =
   ## Reads the headers and the tile-parts of a file. A failure tells `name`.
   var
@@ -108,11 +106,14 @@ proc tilesOf*(file: openArray[byte], options = J2kOptions(), name = ""): Opening
     else:
       doAssert walked == (if wrapper.cut: j2CutData else: j2Ok), name & ": " & $walked
       for tile in index.tiles:
-        let
-          components =
-            planned(canvas, styles, result.refused, options, int64(tile.tile), name)
-          (data, packetSpan) = tileStream(file, index, tile)
-        result.tiles.add Tile(components: components, data: data, span: packetSpan)
+        var stream = Tile(
+          components:
+            planned(canvas, styles, result.refused, options, int64(tile.tile), name),
+          data: @file,
+        )
+        for part in index.partsOf(tile.tile):
+          stream.spans.add part.data
+        result.tiles.add stream
       if result.refused != {}:
         result.tiles = @[]
 
@@ -122,12 +123,15 @@ proc opened*(file: openArray[byte], options = J2kOptions()): Tile =
   got.tiles[0]
 
 proc read*(tile: Tile, budget: var Budget): Outcome =
-  var scratch: PacketScratch
-  result.past = -1
+  var
+    scratch: PacketScratch
+    past = PacketPlace(offset: -1)
   result.status = readPackets(
-    tile.data, tile.span, tile.components, nil, budget, scratch, result.blocks,
-    result.past, result.feature,
+    tile.data, tile.spans, tile.components, nil, budget, scratch, result.blocks, past,
+    result.feature,
   )
+  result.past = past.offset
+  result.inSpan = past.span
 
 proc read*(tile: Tile): Outcome =
   var budget = budgetOf()

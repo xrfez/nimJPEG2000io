@@ -26,7 +26,6 @@ type
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Image and tile geometry (T.800 A.4.2 and A.5.1).
     j2fMultipleTiles = "images with multiple tiles"
-    j2fMultipleTileParts = "tiles split into multiple parts"
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fRlcp = "RLCP packet order"

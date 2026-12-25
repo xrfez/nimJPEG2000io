@@ -100,7 +100,6 @@ Outcome of a JPEG 2000 operation.
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
   j2fMultipleTiles = "images with multiple tiles",
-  j2fMultipleTileParts = "tiles split into multiple parts",
   j2fSampleDepth = "sample depths of more than 16 bits",
   j2fRlcp = "RLCP packet order", j2fRpcl = "RPCL packet order",
   j2fPcrl = "PCRL packet order", j2fCprl = "CPRL packet order",
