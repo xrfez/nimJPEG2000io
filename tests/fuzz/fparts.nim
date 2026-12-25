@@ -63,10 +63,11 @@ proc checkParts(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
     doAssert offset + part.header.len == part.data.offset and part.data.len >= 0
     doAssert data[start] == 0xFF and data[start + 1] == 0x90
     if data[stop - 2] != 0xFF or data[stop - 1] != 0x93:
-      doAssert part.unusable and part.data.len == 0 and not part.cut
+      doAssert part.data.len == 0 and part.flags == {partUnusable}
       doAssert stop + 2 <= int(span.offset + span.len), "went on past the codestream"
       doAssert data[stop] == 0xFF and data[stop + 1] in [0x90'u8, 0xD9]
-    doAssert not part.cut or i == r.index.parts.high, "a part behind a cut one"
+    doAssert partCut notin part.flags or i == r.index.parts.high,
+      "a part behind a cut one"
     offset = part.data.offset + part.data.len
   # Without a part the span may be one that is refused, or end before the first SOT.
   doAssert r.index.parts.len == 0 or offset <= span.offset + span.len,
@@ -79,13 +80,18 @@ proc checkTiles(r: Outcome) {.raises: [].} =
     doAssert r.index.find(tile.tile) == i
     doAssert tile.announced == 0 or tile.count <= tile.announced
     var number = 0
+    var usable = 0
     var unusable = false
     for part in r.index.partsOf(tile.tile):
       doAssert part.tile == tile.tile and int(part.number) == number
-      doAssert part.unusable or not unusable, "a sound part behind an unusable one"
-      unusable = part.unusable
+      doAssert partUnusable in part.flags or not unusable,
+        "a sound part behind an unusable one"
+      unusable = partUnusable in part.flags
+      usable += int(not unusable)
       inc number
-    # A tile can also lose its styles, which only a limit on memory does.
+    doAssert usable == int(tile.usable), "the usable parts are miscounted"
+    # A tile can also lose its styles, which only a limit on memory does, or have its damaged
+    # part where the walk ends.
     if unusable or r.status in {j2Ok, j2CutData}:
       doAssert r.index.decodable(tile.tile) != unusable, "the tile and its parts differ"
     if unusable:
@@ -111,7 +117,7 @@ proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
     for tile in r.index.tiles:
       doAssert tile.announced == 0 or tile.count == tile.announced, "parts missing"
     for part in r.index.parts:
-      doAssert not part.cut, "cut data without a word"
+      doAssert partCut notin part.flags, "cut data without a word"
   else:
     doAssert r.status in {j2CutData, j2BadHeader, j2LimitReached, j2InvalidRequest}
 

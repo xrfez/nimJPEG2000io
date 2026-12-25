@@ -19,13 +19,17 @@ const
   LastPartNumber = 254'u8
 
 type
+  PartFlag* = enum
+    ## What is wrong with a tile-part.
+    partCut ## The codestream ends before the length in SOT does.
+    partUnusable
+      ## The header is damaged or names a refused feature, or that of an earlier part of the
+      ## tile does.
+
   Part* = object ## One tile-part.
     tile*: uint16 ## The tile's place in raster order (Isot).
     number*: uint8 ## The part's place among those of its tile, from zero (TPsot).
-    cut*: bool ## The codestream ends before the length in SOT does.
-    unusable*: bool
-      ## The header is damaged or names a refused feature, or that of an earlier part of the
-      ## tile does. Whether a tile can be decoded is told by `decodable`.
+    flags*: set[PartFlag]
     next*: int32
       ## Where `PartIndex.parts` holds the tile's next part. Zero after the tile's last one, as
       ## the first part of all follows none.
@@ -33,7 +37,7 @@ type
       ## From the SOT marker to the end of the SOD marker. The whole part when the header is
       ## damaged, as nobody knows where its data starts.
     data*: Span
-      ## The packets, right behind `header`. When `cut`, those bytes that are there.
+      ## The packets, right behind `header`. With `partCut`, those bytes that are there.
 
   TileParts* = object ## The parts of one tile.
     tile*: uint16 ## The tile's place in raster order (Isot).
@@ -41,10 +45,16 @@ type
     announced*: uint8
       ## How many there should be (TNsot), zero when no part says so. More than `count` when
       ## parts are missing.
+    usable*: uint8
+      ## How many parts, from the first one on, have sound headers that name nothing refused.
+      ## As many as `count` unless one of those found is unusable.
+    stylesLost*: bool
+      ## The tile has a COD or QCD of its own, but memory lacked to keep it in
+      ## `CodingSet.tiles`. Nothing of the tile can be decoded without it.
+    damaged: bool ## A part is unusable, be it in the index or the one the walk ended in.
     first*: int32
       ## Where `PartIndex.parts` holds part 0. The others follow by `Part.next`.
     last: int32
-    unusable: bool ## A part is, or the tile's own styles were dropped.
     branches: array[2, int32]
       # Tiles further down in the tree that `find` goes through, zero for none: the first tile
       # is the root and hangs below no other.
@@ -81,11 +91,14 @@ func find*(index: PartIndex, tile: uint16): int {.raises: [].} =
   result = if at < index.tiles.len: at else: -1
 
 func decodable*(index: PartIndex, tile: uint16): bool {.raises: [].} =
-  ## Whether `tile` can be decoded: a part of it was found, the headers of all that were found
-  ## are sound and name nothing refused, and its own styles are in `CodingSet.tiles`. Data may
-  ## still be cut and later parts missing: then what is there can be decoded.
+  ## Whether all that is there of `tile` can be decoded: a part of it was found, the headers of
+  ## its parts are sound and name nothing refused, and its own styles are in `CodingSet.tiles`.
+  ## Data may still be cut and later parts missing.
+  ##
+  ## When this is false, the first `TileParts.usable` parts can still be decoded, as those of a
+  ## tile whose later parts are missing, unless `TileParts.stylesLost` is set.
   let at = index.find(tile)
-  result = at >= 0 and not index.tiles[at].unusable
+  result = at >= 0 and not (index.tiles[at].damaged or index.tiles[at].stylesLost)
 
 iterator partsOf*(index: PartIndex, tile: uint16): lent Part {.raises: [].} =
   ## The parts of `tile` in the order of their numbers. None when no part of it was found.
@@ -138,8 +151,8 @@ proc add(
     budget: var Budget,
     styles: var CodingSet,
 ): J2kStatus =
-  ## Adds a part with its place in the chain of its tile, and the tile's own coding styles. A
-  ## part that is unusable makes its tile so, and with it the parts that follow.
+  ## Adds a part with its place in the chain of its tile, and the tile's own coding styles. The
+  ## parts that follow an unusable one are unusable too.
   let tile = index.find(part.tile)
   let overrides = own.hasCod or own.hasQuant
   result = index.parts.reserve(budget, index.charged)
@@ -150,27 +163,29 @@ proc add(
   if result == j2Ok:
     # At most 255 parts for each of 65535 tiles, which an int32 counts.
     let place = int32(index.parts.len)
+    index.parts.add part
     if tile < 0:
       index.addTile TileParts(
         tile: part.tile,
         count: 1,
         announced: announced,
+        usable: uint8(partUnusable notin part.flags),
+        damaged: partUnusable in part.flags,
         first: place,
         last: place,
-        unusable: part.unusable,
       )
-      index.parts.add part
     else:
       index.parts[index.tiles[tile].last].next = place
       index.tiles[tile].last = place
       inc index.tiles[tile].count
       if announced != 0:
         index.tiles[tile].announced = announced
-      index.parts.add part
-      if index.tiles[tile].unusable:
-        index.parts[place].unusable = true
+      if index.tiles[tile].damaged:
+        index.parts[place].flags.incl partUnusable
+      elif partUnusable in part.flags:
+        index.tiles[tile].damaged = true
       else:
-        index.tiles[tile].unusable = part.unusable
+        inc index.tiles[tile].usable
     if overrides:
       styles.tiles.add TileCoding(id: part.tile, header: own)
 
@@ -181,7 +196,7 @@ proc note(index: var PartIndex, marker: uint16) =
 proc refuse(index: var PartIndex, part: var Part, feature: J2kFeature, marker: uint16) =
   # Building a feature takes its name out of the set, which ends its refusal here.
   if feature in PartsUnsupportedFeatures:
-    part.unusable = true
+    part.flags.incl partUnusable
     if index.fault == j2Ok:
       index.fault = j2UnsupportedFeature
       index.feature = feature
@@ -291,14 +306,27 @@ func endsWithEoc(data: openArray[byte], span: Span): bool =
   let stop = int(span.offset + span.len)
   span.len >= 2 and data[stop - 2] == 0xFF and data[stop - 1] == 0xD9
 
-func startsNext(data: openArray[byte], offset, stop: int64): bool =
-  ## Whether a part or EOC starts at `offset`, with its marker before `stop`.
+func startsNext(data: openArray[byte], at, limit: int64): bool =
+  ## Whether a part or EOC starts at `at`, with its marker before `limit`.
   result = false
   var next: Cursor
-  if initCursor(data, offset, stop - offset, next) == j2Ok:
+  if initCursor(data, at, limit - at, next) == j2Ok:
     var code: uint16
     if next.readU16(data, code) == j2Ok:
       result = code in [MarkerSot, MarkerEoc]
+
+proc passDamaged(index: var PartIndex, part: var Part, whole: Span) =
+  ## Makes one span of a part whose header is damaged, and keeps the fault if it is the first.
+  part.header = whole
+  part.data = Span(offset: whole.offset + whole.len)
+  if index.fault == j2Ok:
+    index.fault = j2BadHeader # `index.marker` is the one the reading stopped at.
+
+proc endInside(index: var PartIndex, part: Part) =
+  ## Judges the tile of an unusable part the walk ends in as if the walk had gone on.
+  let tile = index.find(part.tile)
+  if tile >= 0 and partUnusable in part.flags:
+    index.tiles[tile].damaged = true
 
 proc readPart(
     cursor: var Cursor,
@@ -320,14 +348,16 @@ proc readPart(
         available
       else:
         start + int64(sot.length)
-  var part = Part(tile: sot.tile, number: sot.number, cut: stop > available)
+  var part = Part(tile: sot.tile, number: sot.number)
+  if stop > available:
+    part.flags.incl partCut
   var body: Cursor
   var own: CodingHeader
   result =
     initCursor(data, cursor.position, min(stop, available) - cursor.position, body)
   if result == j2Ok:
     result = body.readHeader(data, extensions, budget, part, own, index)
-    if result == j2CutData and sot.length != 0 and not part.cut:
+    if result == j2CutData and sot.length != 0 and partCut notin part.flags:
       # The bytes are there, but the header does not fit into the part's own length.
       result = j2BadHeader
   if result == j2Ok:
@@ -335,20 +365,20 @@ proc readPart(
     part.data = Span(offset: body.position, len: body.remaining)
     if sot.length == 0 and endsWithEoc(data, part.data):
       part.data.len -= 2
-  elif result == j2BadHeader and startsNext(data, stop, available):
-    part.unusable = true
-    part.header = Span(offset: start, len: stop - start)
-    part.data = Span(offset: stop)
-    own = CodingHeader()
-    if index.fault == j2Ok:
-      index.fault = result # `index.marker` is the one the reading stopped at.
-    result = j2Ok
+  elif result == j2BadHeader:
+    part.flags.incl partUnusable
+    if startsNext(data, stop, available):
+      index.passDamaged(part, Span(offset: start, len: stop - start))
+      own = CodingHeader()
+      result = j2Ok
   if result == j2Ok:
     result = index.add(part, sot.count, own, budget, styles)
-    if result == j2Ok:
-      result = cursor.skip(part.data.offset + part.data.len - cursor.position)
-      if part.cut:
-        result = j2CutData
+  if result == j2Ok:
+    result = cursor.skip(part.data.offset + part.data.len - cursor.position)
+    if partCut in part.flags:
+      result = j2CutData
+  else:
+    index.endInside(part)
 
 func atEnd(cursor: Cursor, data: openArray[byte]): bool =
   # T.800 A.4.4, note 2: a stream without its EOC is still of use, and so is one that ends
@@ -412,7 +442,7 @@ proc sortTiles(
       # Out of order they would be read as if some were not there, and without them their tiles
       # would be decoded with the styles of the main header.
       for own in styles.tiles:
-        index.tiles[index.find(own.id)].unusable = true
+        index.tiles[index.find(own.id)].stylesLost = true
       let held = int64(styles.tiles.capacity) * sizeof(TileCoding)
       styles.tiles = @[]
       index.charged -= held
@@ -432,13 +462,16 @@ proc readParts*(
   ## the same span, with the first SOT reached. The COD and QCD of a tile go to `styles.tiles`,
   ## which is filled anew in ascending order of tile; `styles.main` stays.
   ##
-  ## `index.decodable` tells which tiles can be decoded, whatever the status is. A part is in the
+  ## `index.decodable` tells which tiles can be decoded, whatever the status is, and
+  ## `TileParts.usable` how much of the others. A damaged part costs its tile that part and those
+  ## behind it, whether or not the walk goes on after it. A part is in the
   ## index once its header was read to the end, and one whose data is cut is too. A part with a
   ## damaged header is there as unusable when its SOT is sound and another SOT or EOC stands
   ## where its Psot ends: the walk goes on there. A header that names a refused feature makes its
   ## part unusable as well, and never stops the walk. Anything else that is damaged or cut ends
-  ## the walk, and so does a limit: the parts before it stay, and the parts behind it, later
-  ## tiles with them, are not in the index.
+  ## the walk, and so does a limit: the parts before it stay, and that part and the ones behind
+  ## it, later tiles with them, are not in the index. A bad SOT is held against no tile, as nobody
+  ## knows whose it is.
   ## The packet lengths in a PLT are passed over unread.
   ## Bytes behind EOC are not looked at, and a missing EOC is no fault when no tile is seen to lack
   ## a part: `index.marker` is then zero. Three damaged streams cannot be told from whole ones
@@ -448,8 +481,8 @@ proc readParts*(
   ## - TNsot is zero in every part, and the file ends exactly behind one of them;
   ## - the last part has a Psot of zero, and its data is cut: its `cut` is false.
   ##
-  ## Returns the status of the first fault. One that the walk went on behind stays even if a
-  ## later part is cut or damaged or the walk meets a limit, and `index.marker` is its marker.
+  ## Returns the status of the first fault, and `index.marker` is its marker. It stays even if a
+  ## later part is cut or damaged, the walk meets a limit or memory lacks to sort the styles.
   ## - `j2UnsupportedFeature` for a legal header that needs a feature of
   ##   `PartsUnsupportedFeatures`, named in `index.feature`;
   ## - `j2CutData` when the span ends within a header or before the data of a part does, and when
@@ -462,8 +495,8 @@ proc readParts*(
   ##   charge of a call before, which leaves `index`, `styles` and the budget as they were;
   ## - `j2LimitReached` when the budget lacks the work, one unit a marker and the bytes of COD and
   ##   QCD, or the memory for the parts found and the styles of tiles. When it lacks only the
-  ##   memory to sort those styles, `styles.tiles` is empty, the tiles they belong to cannot be
-  ##   decoded, and only `j2UnsupportedFeature` comes before this status.
+  ##   memory to sort those styles, `styles.tiles` is empty, and the tiles they belong to have
+  ##   `stylesLost` set, also when a fault before gives the status.
   ##
   ## The memory stays charged until `release`, on success and on failure alike.
   if index.charged != 0:
@@ -487,9 +520,9 @@ proc readParts*(
           if index.fault != j2Ok:
             result = index.fault
           let sorted = sortTiles(styles, budget, index)
-          if sorted != j2Ok and index.fault != j2UnsupportedFeature:
+          if result == j2Ok:
             result = sorted
-          elif result == j2Ok and index.lacking(tiles):
+          if result == j2Ok and index.lacking(tiles):
             result = j2CutData
 
 proc release*(
