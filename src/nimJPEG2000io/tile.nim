@@ -3,8 +3,8 @@
 
 import
   ./[
-    budget, coding, grid, layout, order, output, packets, parts, passes, pixels,
-    segments, synthesis, types,
+    budget, channels, coding, grid, layout, order, output, packets, parts, passes,
+    pixels, segments, synthesis, types,
   ]
 
 const
@@ -33,23 +33,30 @@ func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
     result = checkedAdd(total, bytes, total)
 
 func addRows(
-    components: openArray[TileComponent], format: PixelFormat, total: var int64
+    components: openArray[TileComponent],
+    format: PixelFormat,
+    sources: openArray[ChannelSource],
+    total: var int64,
 ): J2kStatus =
   ## Adds the bytes of the rows that the samples pass through on their way out.
-  let window = components[0].window
+  # `emit` takes the width from the first channel's component: the first component of the
+  # picture may feed no channel, and be spaced otherwise.
+  let window = components[sources[0].component].window
   let width =
     if window.empty:
       0'i64
     else:
       window.x1 - window.x0
   var bytes = 0'i64
-  result = scratchBytes(width, format.channels, components[0].style.transform, bytes)
+  result =
+    scratchBytes(width, format.channels, sources, components[0].style.transform, bytes)
   if result == j2Ok:
     result = checkedAdd(total, bytes, total)
 
 func tileMemory(
     components: openArray[TileComponent],
     format: PixelFormat,
+    sources: openArray[ChannelSource],
     bytes: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
@@ -62,7 +69,7 @@ func tileMemory(
     if result == j2Ok:
       result = tc.addPlanes(total)
   if result == j2Ok:
-    result = addRows(components, format, total)
+    result = addRows(components, format, sources, total)
   if result == j2Ok:
     bytes = total
 
@@ -99,6 +106,7 @@ proc checkTile(
     index: PartIndex,
     plan: Plan,
     format: PixelFormat,
+    channels: Channels,
     tile: int64,
     budget: var Budget,
     components: var seq[TileComponent],
@@ -112,11 +120,13 @@ proc checkTile(
       result =
         plan.tileComponent(canvas, styles, tile, i, budget, components[i], feature)
   if result == j2Ok:
-    result = refusal(canvas.components, components[0].style.transform, feature)
+    result = refusal(
+      canvas.components, channels.sources, components[0].style.transform, feature
+    )
   if result == j2Ok:
     result = index.checkParts(tile, feature)
   if result == j2Ok:
-    result = tileMemory(components, format, bytes, feature)
+    result = tileMemory(components, format, channels.sources, bytes, feature)
   for tc in components:
     if result == j2Ok:
       result = checkStyle(tc.style, feature)
@@ -127,12 +137,14 @@ proc checkTiles*(
     index: PartIndex,
     plan: Plan,
     format: PixelFormat,
+    channels: Channels,
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Tells from the headers whether the tiles of a request can be decoded within the memory that
-  ## `budget` has left. `plan` was made from `canvas` and `styles`, `format` for its output, and
-  ## `index` holds the tile-parts of the same codestream. Nothing is decoded.
+  ## `budget` has left. `plan` was made from `canvas` and `styles`, `format` for its output and
+  ## the sources of `channels`, and `index` holds the tile-parts of the same codestream. Of
+  ## `channels` only the sources are looked at. Nothing is decoded.
   ##
   ## Tiles are decoded one after the other, so the largest one counts. These are alive
   ## together until its pixels are written, and added up:
@@ -146,6 +158,7 @@ proc checkTiles*(
   ##   written from all of them;
   ## - the rows that `emit` works in.
   ##
+  ## The list in `format` is not in the sum: `pixelFormat` charged it, and it stays charged.
   ## Not in the sum is what grows with the packets, of which the headers say nothing: the list of
   ## the blocks' spans, and the bytes of a block that several packets bring.
   ##
@@ -160,9 +173,10 @@ proc checkTiles*(
   ## - what `tileComponent` returns for a component that the plan cannot have.
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
-  ## int64, and `j2InvalidRequest` for a canvas without components.
+  ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
+  ## sources and for a source whose component is not there.
   let held = int64(canvas.components.len) * sizeof(TileComponent)
-  if held == 0:
+  if held == 0 or channels.sources.len == 0:
     result = j2InvalidRequest
   else:
     result = budget.charge(costMemory, held)
@@ -180,6 +194,7 @@ proc checkTiles*(
             index,
             plan,
             format,
+            channels,
             y * tiles.stride + x,
             budget,
             components,
