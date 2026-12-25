@@ -1,5 +1,6 @@
 ## The reference pictures in tests/fixtures, as manifest.txt lists them: small JPEG 2000 files and
-## the samples OpenJPEG decodes from them, with a comparison of decoded samples against those.
+## the samples OpenJPEG decodes from them or, where the manifest says so, that the tool computes,
+## with a comparison of decoded samples against those.
 ## A sample is stored in 1 or 2 bytes, as the manifest says for the picture, the low byte first;
 ## a signed one is two's complement in that width. Samples are interleaved rows. When a channel
 ## of a picture is not spaced 1x1, its channels follow one another instead, each in rows of its
