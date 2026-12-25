@@ -9,9 +9,11 @@
 ## without the one for tiles with fewer parts than announced.
 ## `reusedRecords` was seen to fail without the refusal of a charged index, `alternatingTiles`
 ## with `partsOf` stopping after the first part.
-## `referencePictures` was also seen to fail with readable pictures refused by hand in markers.nim
-## or parts.nim: by a name of the set it misses the count, by another, or by none
-## (j2fUnspecified), the name; and with a walk that ends at a refused part.
+## `referencePictures` was also seen to fail, with the name of the file, with a readable picture
+## refused by hand in markers.nim or parts.nim, by a name of the set, by another or by none
+## (j2fUnspecified); with POC let through in parts.nim; with a picture that is read put into the
+## table; and with a walk that ends at a refused part. A picture taken from the manifest is missed
+## by the count, or by its name when the table has it.
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
@@ -23,6 +25,12 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
+  PicturesRead = 84
+  RefusedPictures = {
+    "rgb53poc2.j2k": j2fPoc,
+    "rgb53poc3.j2k": j2fPoc,
+  } ## The pictures that are not read yet, each with the feature that refuses it.
+
   # T.800 J.10.
   Example = @[
     0xFF'u8, 0x4F, 0xFF, 0x51, 0, 0x29, 0, 0, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0,
@@ -722,28 +730,31 @@ block referencePictures:
   # A picture that needs a feature not built yet is refused by the name of that feature. Its
   # parts are found all the same.
   var seen: HashSet[string]
-  var whole, refused = 0
+  var whole = 0
   for r in references():
     if not seen.containsOrIncl(r.file):
       let data = r.fileBytes
       var budget: Budget
       doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
       var wrapper: Wrapper
-      doAssert unwrap(data, budget, wrapper) == j2Ok
+      doAssert unwrap(data, budget, wrapper) == j2Ok, r.file
       let stream = wrapper.codestream
       var canvas: Canvas
       var styles: CodingSet
       var header: MainHeader
+      var features: set[J2kFeature]
       let main = readMainHeader(data, stream, budget, canvas, styles, header)
       if main == j2UnsupportedFeature:
         doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
           r.file & ": " & $header.feature
+        features.incl header.feature
       else:
         doAssert main == j2Ok, r.file & ": " & $main
       let found = read(data, stream, canvas, header)
       if found.status == j2UnsupportedFeature:
         doAssert found.index.feature in PartsUnsupportedFeatures,
           r.file & ": " & $found.index.feature
+        features.incl found.index.feature
       else:
         let expected = if wrapper.cut: j2CutData else: j2Ok
         doAssert found.status == expected, r.file & ": " & $found.status
@@ -755,8 +766,14 @@ block referencePictures:
       if not wrapper.cut:
         offset += 2 # EOC
       doAssert offset == stream.offset + stream.len, r.file & ": bytes left over"
-      if j2UnsupportedFeature in [main, found.status]:
-        inc refused
-      else:
+      var known: set[J2kFeature]
+      for (file, feature) in RefusedPictures:
+        if file == r.file:
+          known.incl feature
+      doAssert features == known,
+        r.file & ": refused for " & $features & ", in the table for " & $known
+      if features == {}:
         inc whole
-  doAssert whole >= 84, $whole & " pictures read, " & $refused & " refused"
+  for (file, _) in RefusedPictures:
+    doAssert file in seen, file & " is not in the manifest"
+  doAssert whole == PicturesRead, $whole & " pictures read"

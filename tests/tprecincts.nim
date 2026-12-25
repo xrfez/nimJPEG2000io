@@ -9,8 +9,10 @@
 ## resolution; the storage of the precinct before kept for one of another shape; the bit of a
 ## root that includes nothing not taken from the header; a band still taken as included from
 ## the packet before; and a band without blocks asked for its bit or counted as a tree.
+## The pictures: each of these was done by hand and failed with the name of the file: a second
+## precinct refused; several layers let through; and a picture left out of either table.
 
-import std/[assertions, strutils]
+import std/[assertions, sequtils, strutils]
 import
   nimJPEG2000io/[
     budget, coding, grid, jp2, layout, markers, packets, segments, source, tables, types
@@ -20,6 +22,29 @@ import refpics
 const
   Ample = 1'i64 shl 40
   Planes = 37 ## Mb of every band of a made tile.
+  PicturesRead = [
+    (
+      file: "grey53prec.j2k",
+      precincts: @[(2, 3), (3, 4), (6, 5)],
+      packets: 24,
+      blocks: 54,
+    ),
+    (
+      file: "grey53prectiny.j2k",
+      precincts: @[(1, 1), (3, 3), (4, 4)],
+      packets: 78,
+      blocks: 132,
+    ),
+  ]
+    ## The pictures of several precincts in a resolution that are read, all of one tile, with
+    ## PPx and PPy, the lowest resolution first.
+  RefusedPictures = {
+    j2fMultipleLayers: @[
+      "rgb53lrcp.jp2", "rgb53rlcp.jp2", "rgb53rpcl.jp2", "rgb53pcrl.jp2",
+      "rgb53cprl.jp2", "rgb97lrcp.jp2", "rgb97rlcp.jp2", "rgb97rpcl.jp2",
+      "rgb97pcrl.jp2", "rgb97cprl.jp2",
+    ]
+  } ## Those that are not read yet, by the feature that refuses them.
 
 type
   Tile = object ## What `readPackets` is given.
@@ -451,17 +476,15 @@ let Layouts = [
 
 proc testFixtures() =
   # Every bit of a header and every byte of a body is written again from what was read.
-  for (file, precincts, count) in [
-    ("grey53prec.j2k", @[(2, 3), (3, 4), (6, 5)], 24),
-    ("grey53prectiny.j2k", @[(1, 1), (3, 3), (4, 4)], 78),
-  ]:
+  for (file, precincts, count, blocks) in PicturesRead:
     let
       stream = opened(file)
       got = stream.read()
       quant = stream.components[0].style.quant
     var packets = packetsOf(layoutOf(rect(5, 3, 66, 46), precincts, 4))
     doAssert packets.len == count, file
-    doAssert got.status == j2Ok and got.past == stream.span.offset + stream.span.len
+    doAssert got.status == j2Ok, file & ": " & $got.status
+    doAssert got.past == stream.span.offset + stream.span.len, file & " to its end"
     var
       next = 0
       bytes: seq[byte]
@@ -479,7 +502,7 @@ proc testFixtures() =
             if (piece.resolution, piece.band, piece.bounds) ==
                 (packet.resolution, part.band, bounds):
               doAssert piece.planes ==
-                int(quant.guardBits) + quant.steps[step].exponent - 1
+                int(quant.guardBits) + quant.steps[step].exponent - 1, file
               part.items[i] = Item(
                 passes: piece.passes, zeroPlanes: piece.zeroPlanes, length: piece.length
               )
@@ -489,12 +512,81 @@ proc testFixtures() =
       # The encoder may call a packet empty or say of each band that it brings nothing.
       let first = stream.data[stream.span.offset + bytes.len]
       packet.empty = first < 0x80
-      doAssert not packet.empty or body.len == 0
+      doAssert not packet.empty or body.len == 0, file
       bytes.add packed(packet.headerBits) & body
     doAssert next == got.pieces.len, file & ": a block that is in no precinct"
-    doAssert next > count, file & ": blocks in most packets"
+    doAssert next == blocks, file & ": " & $next & " blocks"
     let start = int(stream.span.offset)
     doAssert bytes == stream.data[start ..< start + int(stream.span.len)], file
+
+proc severalPrecincts(tc: TileComponent): bool =
+  for r in 0 .. int(tc.style.coding.levels):
+    var precincts: PrecinctGrid
+    doAssert tc.precinctGrid(r, precincts) == j2Ok
+    if precincts.size.count > 1:
+      result = true
+
+proc firstTile(r: Reference): seq[TileComponent] =
+  ## The first tile as the main header gives it, or none when that or the plan refuses the
+  ## picture: tpackets.nim says which do.
+  let data = r.fileBytes
+  var
+    budget = budgetOf()
+    wrapper: Wrapper
+    canvas: Canvas
+    styles: CodingSet
+    header: MainHeader
+    plan: Plan
+    feature: J2kFeature
+  doAssert unwrap(data, budget, wrapper) == j2Ok, r.file
+  var status = readMainHeader(data, wrapper.codestream, budget, canvas, styles, header)
+  if status == j2Ok:
+    status = plan(canvas, styles, J2kOptions(), budget, plan, feature)
+    # Several tiles are refused, but the plan is made, and answers for each of them.
+    if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
+      status = j2Ok
+  for c in 0 ..< canvas.components.len:
+    if status == j2Ok:
+      var tc: TileComponent
+      status = plan.tileComponent(canvas, styles, 0, c, budget, tc, feature)
+      if status == j2Ok:
+        result.add tc
+  if status != j2Ok:
+    doAssert status == j2UnsupportedFeature, r.file & ": " & $status
+    result = @[]
+
+proc testPictures() =
+  # Every picture of several precincts is in one of the tables: those of the first are read by
+  # `testFixtures`, those of the second are refused by name.
+  var seen, found: seq[string]
+  for r in references():
+    if r.file notin seen:
+      seen.add r.file
+      let components = r.firstTile
+      if components.anyIt(it.severalPrecincts):
+        found.add r.file
+        var
+          bytes: int64
+          feature: J2kFeature
+          refused, known: set[J2kFeature]
+        let status = packetMemory(components, bytes, feature)
+        if status == j2UnsupportedFeature:
+          refused.incl feature
+        else:
+          doAssert status == j2Ok, r.file & ": " & $status
+        for (reason, files) in RefusedPictures:
+          if r.file in files:
+            known.incl reason
+        doAssert refused == known,
+          r.file & ": refused for " & $refused & ", in the table for " & $known
+        doAssert (refused == {}) == PicturesRead.anyIt(it.file == r.file),
+          r.file & " is in the wrong table or in none"
+  for picture in PicturesRead:
+    doAssert picture.file in found,
+      picture.file & " is not found to have several precincts"
+  for (_, files) in RefusedPictures:
+    for file in files:
+      doAssert file in found, file & " is not found to have several precincts"
 
 proc testFourPrecincts() =
   # Written by hand: 16 by 8 samples in precincts of 8 by 4 with blocks of 8 by 4 at most. The
@@ -680,6 +772,7 @@ proc testEveryPrefix() =
     doAssert got == want, "The first " & $length & " bytes"
 
 testFixtures()
+testPictures()
 testFourPrecincts()
 testPrecinctsWithoutBlocks()
 testLayouts()

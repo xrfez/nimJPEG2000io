@@ -1,8 +1,9 @@
 ## Checks the packets of a tile: T.800 B.9, B.10 and the worked example J.10.3.
 ## Without packets.nim the import fails. Each of these was taken out of packets.nim alone, and a
 ## test here failed: every refusal of `checkStyle` and of a quantiser of Part 2; the checks for no
-## components, too few steps, too many planes and a span outside the data; the lower end of Mb, the count of a component's levels, the care for bands without
-## blocks; the bounds on Lblock, on empty bit-planes and on passes; the comparison of shapes;
+## components, too few steps, too many planes and a span outside the data; the lower end of Mb,
+## the count of a component's levels, the care for bands without blocks; the bounds on Lblock, on
+## empty bit-planes and on passes; the comparison of shapes;
 ## the cut of a body, the rest of a cut block, the end of a block with no bytes left, the choice
 ## of wanted blocks, the body of an empty packet; the emptying of the list and of the spans; and
 ## the highest wanted resolution taken from one component alone. So did: a block's inclusion
@@ -15,9 +16,11 @@
 ## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
 ## file, and with the style of the first component resolved for each in layout.nim.
 ##
-## The pictures: a feature that refuses pictures read today (put into checkStyle by hand)
-## misses the count; a refusal by a name outside the sets, or by none (j2fUnspecified), fails
-## as such, and so does a picture that gives no tile and is not refused.
+## The pictures: each of these was done by hand and failed with the name of the file: a picture
+## that is read today refused in checkStyle; several layers let through there; a picture refused
+## by another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile
+## of a picture left out. A picture taken from the manifest was missed by the count, or by its
+## name when a table has it.
 
 import std/[assertions, strutils]
 import
@@ -29,6 +32,27 @@ import refpics
 
 const
   Ample = 1'i64 shl 40
+  PicturesRead = 62
+  SeveralTiles = {
+    "rgb53thin.jp2": 9,
+    "rgb53tiles.jp2": 4,
+    "grey53offset.jp2": 4,
+    "rgb97thin.jp2": 9,
+    "rgb97tiles.jp2": 4,
+    "grey97offset.jp2": 4,
+  } ## The tiles of each picture that is read and has more than one.
+  RefusedPictures = {
+    j2fMultipleLayers: @[
+      "rgb53layers.jp2", "rgb53lrcp.jp2", "rgb53rlcp.jp2", "rgb53rpcl.jp2",
+      "rgb53pcrl.jp2", "rgb53cprl.jp2", "rgb97layers.jp2", "rgb97lrcp.jp2",
+      "rgb97rlcp.jp2", "rgb97rpcl.jp2", "rgb97pcrl.jp2", "rgb97cprl.jp2", "rgb53tpl.j2k", "mixed53.j2k", "mixed53sub.j2k",
+    ],
+    j2fRlcp: @["rgb53tpr.j2k", "rgb53tpturns.j2k"],
+    j2fCprl: @["rgb53tpc.j2k"],
+    j2fSubsampling:
+      @["rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k"],
+    j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k"],
+  } ## The pictures that are not read yet, by the feature that refuses them.
   # The whole codestream of T.800 J.10.
   Example = [
     0xFF'u8, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -78,8 +102,9 @@ proc planned(
     refused: var set[J2kFeature],
     options = J2kOptions(),
     tile = 0'i64,
+    name = "",
 ): seq[TileComponent] =
-  ## The components of a tile, or none and the feature in `refused`.
+  ## The components of a tile, or none and the feature in `refused`. A failure tells `name`.
   var
     budget = budgetOf()
     plan: Plan
@@ -95,11 +120,11 @@ proc planned(
       if status == j2Ok:
         result.add tc
   if status == j2UnsupportedFeature:
-    doAssert feature in LayoutUnsupportedFeatures, $feature
+    doAssert feature in LayoutUnsupportedFeatures, name & ": " & $feature
     refused.incl feature
     result = @[]
   else:
-    doAssert status == j2Ok, $status
+    doAssert status == j2Ok, name & ": " & $status
 
 proc tileStream(
     file: openArray[byte], index: PartIndex, tile: TileParts
@@ -117,8 +142,8 @@ proc tileStream(
       result.data.add file.toOpenArray(first, first + int(part.data.len) - 1)
     result.span = span(0, result.data.len)
 
-proc tilesOf(file: openArray[byte], options = J2kOptions()): Opening =
-  ## Reads the headers and the tile-parts of a file.
+proc tilesOf(file: openArray[byte], options = J2kOptions(), name = ""): Opening =
+  ## Reads the headers and the tile-parts of a file. A failure tells `name`.
   var
     budget = budgetOf()
     wrapper: Wrapper
@@ -126,25 +151,25 @@ proc tilesOf(file: openArray[byte], options = J2kOptions()): Opening =
     styles: CodingSet
     header: MainHeader
     index: PartIndex
-  doAssert unwrap(file, budget, wrapper) == j2Ok
+  doAssert unwrap(file, budget, wrapper) == j2Ok, name
   let main = readMainHeader(file, wrapper.codestream, budget, canvas, styles, header)
   if main == j2UnsupportedFeature:
     doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
-      $header.feature
+      name & ": " & $header.feature
     result.refused.incl header.feature
   else:
-    doAssert main == j2Ok, $main
+    doAssert main == j2Ok, name & ": " & $main
     let walked =
       readParts(file, wrapper.codestream, canvas, header, budget, styles, index)
     if walked == j2UnsupportedFeature:
-      doAssert index.feature in PartsUnsupportedFeatures, $index.feature
+      doAssert index.feature in PartsUnsupportedFeatures, name & ": " & $index.feature
       result.refused.incl index.feature
     else:
-      doAssert walked == (if wrapper.cut: j2CutData else: j2Ok), $walked
+      doAssert walked == (if wrapper.cut: j2CutData else: j2Ok), name & ": " & $walked
       for tile in index.tiles:
         let
           components =
-            planned(canvas, styles, result.refused, options, int64(tile.tile))
+            planned(canvas, styles, result.refused, options, int64(tile.tile), name)
           (data, packetSpan) = tileStream(file, index, tile)
         result.tiles.add Tile(components: components, data: data, span: packetSpan)
       if result.refused != {}:
@@ -640,6 +665,17 @@ proc testInvalidRequests() =
   let got = beyond.read()
   doAssert got.status == j2CutData and got.past == -1, "A span past the data"
 
+func tilesToRead(file: string): int =
+  result = 1
+  for (name, tiles) in SeveralTiles:
+    if name == file:
+      result = tiles
+
+func refusals(file: string): set[J2kFeature] =
+  for (feature, files) in RefusedPictures:
+    if file in files:
+      result.incl feature
+
 proc testPictures() =
   # Each tile ends with its last packet, so one wrong length anywhere misses the end. A
   # picture that needs a feature not built yet is refused by the name of that feature.
@@ -647,11 +683,11 @@ proc testPictures() =
     PacketsUnsupportedFeatures + OrderUnsupportedFeatures + SegmentsUnsupportedFeatures
   var
     seen: seq[string]
-    whole, refused = 0
+    pictures = 0
   for r in references():
     if r.file notin seen:
       seen.add r.file
-      let file = tilesOf(r.fileBytes)
+      let file = tilesOf(r.fileBytes, name = r.file)
       var
         features = file.refused
         read = 0
@@ -667,12 +703,19 @@ proc testPictures() =
           doAssert got.past == stream.span.offset + stream.span.len,
             name & " to its end"
           inc read
-      # A file without a tile would be counted neither as read nor as refused.
-      doAssert read > 0 or features != {}, r.file & ": no tile read"
-      whole += read
-      if features != {}:
-        inc refused
-  doAssert whole >= 88, $whole & " tiles read, " & $refused & " pictures refused"
+      let known = r.file.refusals
+      doAssert features == known,
+        r.file & ": refused for " & $features & ", in the table for " & $known
+      let tiles = if known == {}: r.file.tilesToRead else: 0
+      doAssert read == tiles, r.file & ": " & $read & " tiles read, not " & $tiles
+      if read > 0:
+        inc pictures
+  for (_, files) in RefusedPictures:
+    for file in files:
+      doAssert file in seen, file & " is not in the manifest"
+  for (file, _) in SeveralTiles:
+    doAssert file in seen, file & " is not in the manifest"
+  doAssert pictures == PicturesRead, $pictures & " pictures read"
 
 proc testComponentSettings() =
   # The components of mixed53.j2k have 8, 12 and 5 bits and steps of their own: the last two by
