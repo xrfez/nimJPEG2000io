@@ -3,7 +3,8 @@
 ## colours or channels of its own, a cross-reference to one, the number and the count of the
 ## codestreams of a layer, the pixel formats, the compression type in both places, a missing ihdr
 ## or jp2h, the first of each header box, the walk past the codestream and its end, the faults
-## there, those of a layer's header, a cut one, the limit, and the dropped codestream.
+## there, those of a layer's header, a cut one and that it is told, the limit, and
+## the dropped codestream.
 
 import std/[assertions, strutils]
 import nimJPEG2000io/[budget, jp2, jpx, types]
@@ -90,6 +91,7 @@ const
     crossReference("opct"),
     crossReference("creg"),
     crossReference("pxfm"),
+    crossReference("ihdr"),
   ]
 
 proc unwrapped(data: string, wrapper: var Wrapper, work = int64(AmpleWork)): J2kStatus =
@@ -283,13 +285,18 @@ block everyPrefix:
   # up to the cut.
   let
     before = Start & Header & box("jpch", Label)
-    behind =
-      Stream & box("jplh", Label & registration(0)) & box("jplh", ColourGroup) &
-      OtherStream
-    whole = before & behind
+    layer = box("jplh", Label & registration(0))
+    lastLayer = lastBox("jplh", lastBox("creg", "\0\1\0\1\0\0\1\1\0\0"))
     content = before.len + 8
-  for data in [
-    whole, before & Stream & lastBox("jplh", lastBox("creg", "\0\1\0\1\0\0\1\1\0\0"))
+    header = before.len + Stream.len
+  # The first header is told to be cut from its type on. One without a length seems whole
+  # until something is in it.
+  for (data, layerCut) in [
+    (
+      before & Stream & layer & box("jplh", ColourGroup) & OtherStream,
+      header + 8 ..< header + layer.len,
+    ),
+    (before & Stream & lastLayer, header + 9 ..< header + lastLayer.len),
   ]:
     for len in Start.len .. data.len:
       var wrapper: Wrapper
@@ -299,7 +306,7 @@ block everyPrefix:
       if got == j2Ok:
         doAssert wrapper.codestream ==
           Span(offset: content, len: min(len - content, Example.len))
-        doAssert wrapper.cut == (len < content + Example.len)
+        doAssert wrapper.cut == (len < content + Example.len or len in layerCut), $len
 
   # One that is refused is so from the byte that shows why.
   for (header, shown) in [
@@ -313,6 +320,9 @@ block everyPrefix:
       var wrapper: Wrapper
       let got = data[0 ..< len].unwrapped(wrapper)
       doAssert got == (if len < at: j2Ok else: j2UnsupportedFeature), $len
+      if got == j2Ok:
+        let headerAt = Start.len + Header.len + Stream.len + 8
+        doAssert wrapper.cut == (len < headerAt - 8 or len >= headerAt), $len
     let early = Start & Header & header & Stream
     for len in Start.len .. early.len:
       var wrapper: Wrapper

@@ -1,5 +1,6 @@
 ## Finds the codestream in a bare stream, a JP2 file or a JPX file whose first picture is a
-## plain one, and records what the header boxes say about the picture. Spans are byte ranges within the caller's buffer.
+## plain one, and records what the header boxes say about the picture. Spans are byte ranges
+## within the caller's buffer.
 
 import ./[boxes, budget, jpx, source, types]
 
@@ -9,16 +10,9 @@ const
     # T.800 I.5.1 fixes all 12 bytes.
   StreamStart = [0xFF'u8, 0x4F, 0xFF, 0x51] # SOC, and SIZ right after it (T.800 A.5.1).
 
-  # Box types (T.800 Table I.2).
+  # Types of the boxes at the top level (T.800 Table I.2). jpx.nim has those inside a header.
   FileTypeBox = 0x6674_7970'u32 # 'ftyp'
   HeaderBox = 0x6A70_3268'u32 # 'jp2h'
-  ImageHeaderBox = 0x6968_6472'u32 # 'ihdr'
-  BitDepthsBox = 0x6270_6363'u32 # 'bpcc'
-  ColourBox = 0x636F_6C72'u32 # 'colr'
-  PaletteBox = 0x7063_6C72'u32 # 'pclr'
-  ComponentMapBox = 0x636D_6170'u32 # 'cmap'
-  ChannelDefinitionsBox = 0x6364_6566'u32 # 'cdef'
-  ResolutionBox = 0x7265_7320'u32 # 'res '
   CodestreamBox = 0x6A70_3263'u32 # 'jp2c'
   # And of JPX (T.801 Table M.13).
   FragmentTableBox = 0x6674_626C'u32 # 'ftbl'
@@ -28,7 +22,6 @@ const
   Jp2Brand = 0x6A70_3220'u32 # 'jp2 '
   JpxBrand = 0x6A70_7820'u32 # 'jpx '
 
-  ImageHeaderLen = 14'u64 # T.800 I.5.3.1: 22 bytes with the box's header.
   EnumeratedMethod = 1'u8 # T.800 Table I.9.
   ProfileMethod = 2'u8
   AnyProfileMethod = 3'u8 # T.801 Table M.22.
@@ -85,8 +78,11 @@ type
       ## 0 for a bare codestream and when the box was not read.
     codestream*: Span
     cut*: bool
-      ## The data ends before the jp2c box does. Always false for a bare codestream and for
-      ## a box that runs to the end of the file: there only the codestream's reader can tell.
+      ## The data ends before the jp2c box does, or behind it inside the header of the first
+      ## layer or codestream of a JPX file, which may have said something else about the
+      ## picture than is recorded here. Always false for a bare codestream. Nothing tells that
+      ## a jp2c box is cut which runs to the end of the file (only the codestream's reader
+      ## can), nor that such a header would have followed when not even its type is there.
     headerBox*: Box
       ## jp2h, which `initColourCursor` starts from. Zero until its first child was read.
     header*: ImageHeader
@@ -299,13 +295,13 @@ proc readHeaderBoxes(
   ## to false. In other files `plain` stays as it is.
   var cursor: BoxCursor
   var box: Box
-  var imageHeaderRead = false # Or found to be missing in a JPX file.
+  var firstChildSeen = false
   let jpx = wrapper.form == j2wJpx
   result = initBoxCursor(data, parent, cursor)
   while result == j2Ok:
     result = cursor.nextBox(data, budget, box)
     if result == j2Ok:
-      if imageHeaderRead:
+      if firstChildSeen:
         result = recordChild(data, box, budget, wrapper, plain)
       elif jpx and box.kind != ImageHeaderBox:
         plain = false
@@ -314,13 +310,13 @@ proc readHeaderBoxes(
         result = readImageHeader(data, box, wrapper.header)
         if jpx and result == j2Ok and wrapper.header.compression != Jpeg2000Compression:
           plain = false
-      if result == j2Ok and not imageHeaderRead:
+      if result == j2Ok and not firstChildSeen:
         wrapper.headerBox = parent
-      imageHeaderRead = true
+      firstChildSeen = true
   if result == j2CutData and parent.missing == 0:
     # Nothing is cut inside a whole parent: its children have simply ended. One that runs to
     # the end of the file ends the walk over the file too, which then finds no codestream.
-    if imageHeaderRead:
+    if firstChildSeen:
       result = j2Ok
     elif not parent.toEnd:
       result = j2BadBox
@@ -335,7 +331,7 @@ proc walkBoxes(
   result = j2Ok
   var box: Box
   var headerRead, found = false
-  var plain = true # Stays so: only a JPX file can say otherwise.
+  var plain = true # Never read: only a JPX file can say otherwise.
   while result == j2Ok and not found:
     result = cursor.nextBox(data, budget, box)
     if result == j2Ok:
@@ -354,6 +350,20 @@ proc walkBoxes(
           result = j2BadBox
       else:
         discard # T.800 I.8: a box we do not know is passed over.
+
+proc readOwn(
+    data: openArray[byte],
+    header: Box,
+    budget: var Budget,
+    wrapper: var Wrapper,
+    walk: var JpxWalk,
+): J2kStatus {.raises: [].} =
+  ## Reads the first jpch or jplh. One that is cut is no fault of the picture, but told. The
+  ## end of the file follows it, so before the codestream the walk ends without one.
+  result = readOwnHeader(data, header, budget, walk.plain)
+  if result == j2CutData:
+    wrapper.cut = true
+    result = j2Ok
 
 proc visitJpxBox(
     data: openArray[byte],
@@ -383,11 +393,11 @@ proc visitJpxBox(
   of StreamHeaderBox:
     if not walk.streamHeader:
       walk.streamHeader = true
-      result = readOwnHeader(data, box, budget, walk.plain)
+      result = readOwn(data, box, budget, wrapper, walk)
   of LayerHeaderBox:
     if not walk.layerHeader:
       walk.layerHeader = true
-      result = readOwnHeader(data, box, budget, walk.plain)
+      result = readOwn(data, box, budget, wrapper, walk)
   else:
     discard # Reader requirements too: the codestream's own markers tell what it needs.
 
@@ -446,17 +456,20 @@ proc readBoxes(
 proc unwrap*(
     data: openArray[byte], budget: var Budget, wrapper: var Wrapper
 ): J2kStatus {.raises: [].} =
-  ## Finds the codestream in `data` and fills `wrapper` anew. Costs one unit of work a box
-  ## and one for each four bytes of the content of the file type box. A bare codestream costs
-  ## nothing. The walk ends at the codestream, in a JPX file at the last of the boxes that
-  ## describe its first picture, or at the end of the file if one of them is missing.
+  ## Finds the codestream in `data` and fills `wrapper` anew. Costs one unit of work a box,
+  ## one for each four bytes of the content of the file type box, and in a JPX file one for
+  ## each channel of a pixel format box. A bare codestream costs nothing. The walk ends at
+  ## the codestream, in a JPX file at the last of the boxes that describe its first picture,
+  ## or at the end of the file if one of them is missing.
   ##
   ## A JPX file is read when its first picture can be given as a JP2 file's is: the first
   ## codestream in the file, with the header, colour and channels of the jp2h box before it
-  ## (T.801 M.9.2). What it says of later layers and codestreams is not judged. If it is cut
-  ## behind the codestream, a header box that is lost with the rest is not missed.
+  ## (T.801 M.9.2). What it says of later layers and codestreams is not judged. If the file
+  ## ends before the header of its first layer or codestream, nothing tells whether one is
+  ## lost.
   ##
-  ## - `j2Ok`: `wrapper.codestream` is set, and `wrapper.cut` if the data ends inside its box.
+  ## - `j2Ok`: `wrapper.codestream` is set, and `wrapper.cut` if the data ends inside its box
+  ##   or inside such a header behind it.
   ##   The codestream may be short or empty. Its markers are not checked, nor whether it
   ##   agrees with the header boxes.
   ## - `j2NotJpeg2000`: `data` begins neither like a codestream nor like a JP2 file.

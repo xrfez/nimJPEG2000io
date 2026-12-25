@@ -11,19 +11,21 @@ const
   Jpeg2000Compression* = 7'u8
     ## The compression type of an image header (T.801 Table M.19).
 
-  # Box types (T.800 Table I.2 and T.801 Table M.13).
-  ImageHeaderBox = 0x6968_6472'u32 # 'ihdr'
-  ColourBox = 0x636F_6C72'u32 # 'colr'
+  # Types of the boxes that a header box may hold (T.800 Table I.2 and T.801 Table M.13).
+  ImageHeaderBox* = 0x6968_6472'u32 ## 'ihdr'
+  BitDepthsBox* = 0x6270_6363'u32 ## 'bpcc'
+  ColourBox* = 0x636F_6C72'u32 ## 'colr'
+  PaletteBox* = 0x7063_6C72'u32 ## 'pclr'
+  ComponentMapBox* = 0x636D_6170'u32 ## 'cmap'
+  ChannelDefinitionsBox* = 0x6364_6566'u32 ## 'cdef'
+  ResolutionBox* = 0x7265_7320'u32 ## 'res '
+  PixelFormatBox* = 0x7078_666D'u32 ## 'pxfm', which jp2h may hold too (T.801 M.11.7.8).
   ColourGroupBox = 0x6367_7270'u32 # 'cgrp'
-  PaletteBox = 0x7063_6C72'u32 # 'pclr'
-  ComponentMapBox = 0x636D_6170'u32 # 'cmap'
-  ChannelDefinitionsBox = 0x6364_6566'u32 # 'cdef'
   OpacityBox = 0x6F70_6374'u32 # 'opct'
   RegistrationBox = 0x6372_6567'u32 # 'creg'
   CrossReferenceBox = 0x6372_6566'u32 # 'cref'
-  PixelFormatBox* = 0x7078_666D'u32 ## 'pxfm', which jp2h may hold too (T.801 M.11.7.8).
 
-  ImageHeaderLen = 14 # T.800 I.5.3.1.
+  ImageHeaderLen* = 14 ## Bytes of the content of ihdr (T.800 I.5.3.1).
   CompressionAt = 11 # Of a byte in the content of ihdr, after HEIGHT, WIDTH, NC and BPC.
   GridLen = 4 # Of creg: XS and YS (T.801 Table M.35).
   RegistrationLen = 6 # For each codestream: its number, its scale and its offset.
@@ -63,7 +65,7 @@ proc readCrossReference(
   result = reader.readU32(data, kind)
   if result == j2CutData:
     result = j2BadBox
-  elif kind.setsLook or kind in [RegistrationBox, PixelFormatBox]:
+  elif kind.setsLook or kind in [ImageHeaderBox, RegistrationBox, PixelFormatBox]:
     plain = false
 
 proc readPixelFormats*(
@@ -101,7 +103,8 @@ proc readCompression(
 proc judge(
     data: openArray[byte], box: Box, budget: var Budget, plain: var bool
 ): J2kStatus {.raises: [].} =
-  ## Takes one box of a header box into account. A cut one counts by its type alone.
+  ## Takes one box of a header box into account. A cut one counts by its type alone, and one
+  ## that runs to the end of the file is cut when it is too short.
   result = j2Ok
   if box.kind.setsLook:
     plain = false
@@ -118,7 +121,7 @@ proc judge(
     else:
       discard # A label, metadata, a resolution, or what the codestream says itself.
     if result == j2BadBox and box.toEnd:
-      result = j2Ok # Cut: nothing says that the file holds all of it.
+      result = j2CutData # Nothing says that the file holds all of it.
 
 proc readOwnHeader*(
     data: openArray[byte], header: Box, budget: var Budget, plain: var bool
@@ -134,7 +137,8 @@ proc readOwnHeader*(
   ##
   ## Costs one unit of work a box, and one for each channel of a pixel format box.
   ##
-  ## - `j2Ok`: read, as far as the data holds it. The walk over the file tells that it is cut.
+  ## - `j2Ok`: read.
+  ## - `j2CutData`: the data ends inside it. What it holds before the cut was read.
   ## - `j2BadBox`: the length of a box in it is not legal, or too short for its fields.
   ## - `j2LimitReached`: `budget` refuses a box.
   var
@@ -148,5 +152,5 @@ proc readOwnHeader*(
       let status = judge(data, box, budget, plain)
       if status != j2Ok:
         result = status
-  if result == j2CutData:
-    result = j2Ok
+  if result == j2Ok and header.missing > 0:
+    result = j2CutData # Right behind one of its boxes, or before the first.
