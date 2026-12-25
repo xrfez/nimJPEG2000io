@@ -5,7 +5,7 @@
 ## KeyError of the lookup, and 16-bit samples read with their bytes swapped; signed samples of 8
 ## and of 16 bits read as unsigned; subsampled channels read as interleaved; the manifest's last
 ## field ignored; the lossy limits scaled by the depth; each of the four lossy limits one step
-## wider or narrower; the limits of 8 bits used at 7, those of 7 bits at 8, and those of the first
+## wider or narrower; the deep limits used from 14 or from 16 bits up, and those of the first
 ## channel for all; `>=` for `>` where the channel with the largest difference is chosen.
 ## Seen failing with another file in the place of one with tile-parts, precincts, changes of
 ## order or mixed depths, also one that differs in the order of its packets or in its components
@@ -908,15 +908,15 @@ block lossy_limits_at_every_depth:
   var depths: set[1 .. 16]
   for r in references():
     let samples = r.width * r.height
-    # in a picture of fewer than 14 samples one sample off by 2 alone exceeds the limit on the
+    # in a picture of fewer than 34 samples one sample off by 1 alone exceeds the limit on the
     # mean squared error
-    if r.kind == kLossy and r.channels == 1 and samples >= 14:
+    if r.kind == kLossy and r.channels == 1 and samples >= 34:
       let
         depth = r.layout[0].depth
-        # the most samples off by 1 that keep the mean squared error inside 0.10 or 0.30
+        # the most samples off by 1 that keep the mean squared error inside 0.03 or 0.30
         (largest, most) =
-          if depth < 8:
-            (1, samples div 10)
+          if depth < 15:
+            (1, samples * 3 div 100)
           else:
             (2, samples * 3 div 10)
       depths.incl depth
@@ -928,11 +928,19 @@ block lossy_limits_at_every_depth:
       doAssert "largest difference 1 " in tooNoisy.why, tooNoisy.why
   doAssert depths == {1, 2, 4, 7, 8, 10, 12, 16}, $depths
 
+block lossy_limits_widen_at_15_bits:
+  var r = reference("rgb97.jp2", 0)
+  let got = r.sampleBytes.off(2, 2)
+  r.layout[2].depth = 14
+  doAssert not sameSamples(got, r).same
+  r.layout[2].depth = 15
+  doAssert sameSamples(got, r).same
+
 block lossy_tolerance_is_each_channels_own:
   var r = reference("rgb97.jp2", 0)
-  r.layout[2].depth = 7
-  doAssert not sameSamples(r.sampleBytes.off(2, 2), r).same
-  doAssert sameSamples(r.sampleBytes.off(0, 2), r).same
+  r.layout[2].depth = 16
+  doAssert sameSamples(r.sampleBytes.off(2, 2), r).same
+  doAssert not sameSamples(r.sampleBytes.off(0, 2), r).same
 
 block manifest_and_folder_name_the_same_files:
   var named = ["manifest.txt"].toHashSet
@@ -1003,12 +1011,12 @@ block lossy_tolerance:
     want = r.sampleBytes
     at = (7 * r.width + 5) * 3 + 2
   doAssert sameSamples(want, r).same
-  doAssert sameSamples(want.off(at, 2), r).same
+  doAssert sameSamples(want.off(at, 1), r).same
 
-  let tooFar = sameSamples(want.off(at, 3), r)
+  let tooFar = sameSamples(want.off(at, 2), r)
   doAssert not tooFar.same
   for part in [
-    "rgb97.jp2", "reduction 0", "channel 2", "x 5, y 7", "largest difference 3"
+    "rgb97.jp2", "reduction 0", "channel 2", "x 5, y 7", "largest difference 2"
   ]:
     doAssert part in tooFar.why, tooFar.why
 
