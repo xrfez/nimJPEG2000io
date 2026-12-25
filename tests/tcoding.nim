@@ -3,6 +3,8 @@
 ## sub-bands instead of levels, and with the default precinct exponent 14.
 ## The override lookup was seen to fail when it scanned the list, did not charge its steps, or
 ## bisected one entry off. It was seen to hang when the lookup went on after a refused step.
+## `bandPlanes` was seen to fail without the lower bound of zero, and without either end of the
+## check that the band has a step.
 
 import std/assertions
 import ../src/nimJPEG2000io/[budget, coding, types]
@@ -343,6 +345,35 @@ block resolvedSteps:
   doAssert style.quant.count == 1 and
     style.quant.steps[0] == Step(exponent: 1, mantissa: 1)
   doAssert style.quant.steps[1] == Step(), "unneeded steps carried into resolved style"
+
+block bandPlanes:
+  # T.800 E-2, for every guard, every exponent E-5 can reach and every band.
+  const Bands = 1 + 3 * 32
+  for guardBits in 0 .. 7:
+    for first in -31 .. 31:
+      # Each band has an exponent of its own, so that a wrong band shows.
+      var quant = Quantisation(guardBits: uint8(guardBits), count: Bands)
+      for band in 0 ..< Bands:
+        quant.steps[band].exponent = int16((first + 31 + band) mod 63 - 31)
+      for band in 0 ..< Bands:
+        let planes = guardBits + (first + 31 + band) mod 63 - 31 - 1
+        doAssert quant.bitPlanes(band) == (if planes < 0: 0 else: planes),
+          "guard " & $guardBits & ", exponent " & $quant.steps[band].exponent
+  var quant = Quantisation(guardBits: 2, count: 4)
+  for step in quant.steps.mitems:
+    step.exponent = 8
+  doAssert quant.bitPlanes(3) == 9
+  for band in [low(int), -1, 4, Bands, high(int)]:
+    doAssert quant.bitPlanes(band) == 0, "planes of band " & $band
+  # Of the worked example T.800 J.10.1: two guard bits, exponents 8, 9, 9 and 10.
+  var s: CodingSet
+  var budget = ampleBudget()
+  var style: Style
+  doAssert readCod(Example, CodSpan, {}, budget, s.main) == j2Ok
+  doAssert readQcd(Example, QcdSpan, {}, budget, s.main) == j2Ok
+  doAssert resolve(s, 0, 0, budget, style) == j2Ok
+  for band, planes in [9, 10, 10, 11]:
+    doAssert style.quant.bitPlanes(band) == planes, "J.10, band " & $band
 
 proc codingParams(width: uint8, wavelet = wave53): CodingParams =
   CodingParams(blockWidth: width, blockHeight: 2, wavelet: wavelet)

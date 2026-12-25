@@ -424,6 +424,14 @@ proc resolveSteps(
         for i in 0 ..< count:
           resolved.steps[i] = quant.steps[i]
 
+func bitPlanes*(quant: Quantisation, band: int): int {.raises: [].} =
+  ## Mb, the most bit-planes a coefficient of a sub-band can have (T.800 E-2). `quant` comes from
+  ## `resolve`, and `band` counts from zero in codestream order. Zero when the header leaves no
+  ## planes, and for a band without a step.
+  result = 0
+  if band >= 0 and band < quant.count:
+    result = max(int(quant.guardBits) + int(quant.steps[band].exponent) - 1, 0)
+
 proc resolve*(
     styles: CodingSet, tile, component: uint16, budget: var Budget, style: var Style
 ): J2kStatus {.raises: [].} =

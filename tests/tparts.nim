@@ -1,7 +1,9 @@
 ## Walks the worked example of T.800 J.10, every prefix of it, streams of parts made by hand and the
 ## reference pictures.
-## Seen to fail without parts.nim, and with each check of parts.nim taken out alone, but for one:
-## that a refused name is in the exported set shows only once a name is taken out of it.
+## Seen to fail without parts.nim, and with each check of parts.nim taken out alone, but for two:
+## that a refused name is in the exported set shows only once a name is taken out of it, and that
+## data shorter than two bytes is not looked at for an EOC changes no result, as the bytes before
+## it are those of SOD.
 ## `packetLengths` and `referencePictures` were seen to fail with PLT refused by name.
 ## `missing` was seen to fail without the check for tiles without a part and, apart from that,
 ## without the one for tiles with fewer parts than announced.

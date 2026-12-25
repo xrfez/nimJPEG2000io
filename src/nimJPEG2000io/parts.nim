@@ -74,6 +74,7 @@ func find*(index: PartIndex, tile: uint16): int {.raises: [].} =
 
 iterator partsOf*(index: PartIndex, tile: uint16): lent Part {.raises: [].} =
   ## The parts of `tile` in the order of their numbers. None when no part of it was found.
+  ## The index must not change or be released inside the loop.
   let at = index.find(tile)
   var place =
     if at < 0:
@@ -378,18 +379,23 @@ proc readParts*(
     index: var PartIndex,
 ): J2kStatus {.raises: [].} =
   ## Walks the tile-parts of the codestream in `span` and fills `index` anew; `release` comes
-  ## first when it is filled already. `canvas` and
-  ## `header` are those `readMainHeader` filled from the same span, with the first SOT reached.
-  ## The COD and QCD of a tile go to `styles.tiles`, which is filled anew in ascending order of
-  ## tile; `styles.main` stays.
+  ## first when it is filled already. `canvas` and `header` are those `readMainHeader` filled from
+  ## the same span, with the first SOT reached. The COD and QCD of a tile go to `styles.tiles`,
+  ## which is filled anew in ascending order of tile; `styles.main` stays.
   ##
   ## A part is in the index once its header was read to the end. Whatever stops the walk, the
   ## parts before it stay, and so does one whose data is cut. A refusal does not stop the walk.
   ## A fault in the header of one part does: the parts behind it, later tiles with them, are not
   ## in the index.
   ## The packet lengths in a PLT are passed over unread.
-  ## Bytes behind EOC are not looked at, and a missing EOC is no fault when every tile has its
-  ## parts.
+  ## Bytes behind EOC are not looked at, and a missing EOC is no fault when no tile is seen to lack
+  ## a part: `index.marker` is then zero. Three damaged streams cannot be told from whole ones
+  ## here, and only their packets tell the rest:
+  ## - TNsot is zero in every part, and a part that is not the last has a Psot of zero: the parts
+  ##   behind it count as its data;
+  ## - TNsot is zero in every part, and the file ends exactly behind one of them;
+  ## - the last part has a Psot of zero, and its data is cut: its `cut` is false.
+  ##
   ## Returns
   ## - `j2UnsupportedFeature` for a legal header that needs a feature of
   ##   `PartsUnsupportedFeatures`, named in `index.feature`. This status holds even if a later

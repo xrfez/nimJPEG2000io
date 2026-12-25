@@ -30,8 +30,7 @@ const
   MarkerSod* = 0xFF93'u16 ## SOD, start of data.
   MarkerEoc* = 0xFFD9'u16 ## EOC, end of codestream.
 
-  # The marker segments of Part 2 and what each one is for. Codes, names and annexes follow T.801
-  # but have not been checked against its text.
+  # The marker segments of Part 2 and what each one is for (T.801 Table A.2).
   Part2Markers = [
     (code: 0xFF5A'u16, name: "QPD", feature: j2fPart2AnnexA),
     (code: 0xFF5B'u16, name: "QPC", feature: j2fPart2AnnexA),
