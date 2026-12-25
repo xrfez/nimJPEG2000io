@@ -11,21 +11,16 @@ import std/[math, os, sequtils, strformat, strutils]
 
 const
   Folder = currentSourcePath().parentDir / "fixtures"
-  # Our tolerance against OpenJPEG for lossy pictures, per channel, for this library's decoder
-  # (midpoint, float64, a half to the even number, as OpenJPEG). From 8 bits up it does not grow
-  # with the depth, as that decoder's rounding does not in these files: it is never more than 2
-  # off, with a mean squared error of at most 0.233. A wider limit would hide a decoder that
-  # drops the lowest bit-planes. In the four pictures of step 1 without a wavelet level
-  # (grey97level0, grey97size1x1, grey97size1x9 and grey97size17x1) it equals OpenJPEG's; any
-  # other rounding of a half is refused by at least one of them, as measured with the stand-in.
-  LossyLargest = 2
-  LossyMse = 0.30
-  # Below 8 bits that decoder rounds some samples to the unit beside OpenJPEG's, with a mean
-  # squared error below 0.07; without the lowest bit-plane it is 0.26 or more.
-  # All of this was measured with a stand-in for this library's decoder; it is to be measured
-  # again with the decoder itself when it reads these files.
-  LowDepthLargest = 1
-  LowDepthMse = 0.10
+  # Our tolerance against OpenJPEG for lossy pictures, per channel. It judges this library's
+  # decoder (midpoint, float64, a half to the even number, as OpenJPEG) and no other. What was
+  # measured with it on these files, as largest difference and mean squared error: up to 10 bits
+  # 1 and 0.0056, at 12 bits 1 and 0.0126, at 16 bits 2 and 0.2328, where OpenJPEG itself is up
+  # to 4 off its source. A wider limit would hide a decoder that drops the lowest bit-planes.
+  DeepDepth = 15 ## From this depth up the deep limits hold.
+  LossyLargest = 1
+  LossyMse = 0.03
+  DeepLargest = 2
+  DeepMse = 0.30
 
 type
   Kind* = enum
@@ -220,16 +215,16 @@ proc closeEnough(d: Difference, kind: Kind, depth: int): bool =
   of kExact:
     d.largest == 0
   of kLossy:
-    if depth < 8:
-      d.largest <= LowDepthLargest and d.mse <= LowDepthMse
-    else:
+    if depth < DeepDepth:
       d.largest <= LossyLargest and d.mse <= LossyMse
+    else:
+      d.largest <= DeepLargest and d.mse <= DeepMse
 
 proc sameSamples*(got: openArray[byte], r: Reference): Verdict =
   ## Whether `got` is close enough to `r`'s samples: equal for an exact reference; for a lossy
-  ## one, in every channel a largest difference of at most 2 and a mean squared error of at most
-  ## 0.30, or 1 and 0.10 when the channel's depth is below 8 bits. `why` names the first channel
-  ## that is not.
+  ## one, in every channel a largest difference of at most 1 and a mean squared error of at most
+  ## 0.03, or 2 and 0.30 when the channel's depth is 15 bits or more. `why` names the first
+  ## channel that is not.
   let
     comparison = compare(got, r)
     name = &"{r.file} (reduction {r.reduction}, {r.kind})"

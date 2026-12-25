@@ -1,9 +1,12 @@
 ## Checks default options, decoding limits, feature names, and status and result messages.
 ## `limitsInOneCall` was seen to fail with the refusal of a negative limit taken out of
 ## `limitsInForce`, and with one limit left out of it or given another's default.
+## `defaultPages` was seen to fail with `DefaultMaxBytes` at 512 MiB, at its grey page.
 
 import std/[assertions, enumutils]
+import nimJPEG2000io
 import nimJPEG2000io/types
+import decoding
 
 type Holder = object ## Options as a field of a program's own type.
   opts: J2kOptions
@@ -43,13 +46,35 @@ proc optionsDefaults() =
   doAssert limitInForce(-1, DefaultMaxBytes) < 0,
     "A negative limit is an invalid request"
 
+func page(components: int): seq[byte] =
+  ## The headers of a picture of 4960 by 7016, an A4 page at 600 dpi, in one tile: the settings
+  ## of T.800 J.10, a tile-part without packets, and EOC.
+  var data =
+    "\xFF\x4F\xFF\x51" & be(38 + 3 * components, 2) & be(0, 2) & be(4960, 4) &
+    be(7016, 4) & be(0, 8) & be(4960, 4) & be(7016, 4) & be(0, 8) & be(components, 2)
+  for i in 0 ..< components:
+    data.add Grey8
+  data.add Quant & Coding & "\xFF\x90\x00\x0A\x00\x00" & be(14, 4) &
+    "\x00\x01\xFF\x93\xFF\xD9"
+  data.toBytes
+
+proc defaultPages() =
+  ## Without options a grey page fits and the same page in colour does not, by its samples and
+  ## also by its memory.
+  let grey = peekJ2k(page(1))
+  doAssert grey.status == j2Ok, "a grey page: " & grey.describe
+  doAssert peekJ2k(page(3)).status == j2LimitReached, "a page in colour"
+  let anySamples = J2kOptions(maxSamples: high(int64))
+  doAssert peekJ2k(page(3), anySamples).status == j2LimitReached,
+    "the memory of a page in colour"
+
 proc limitsHoweverMade() =
   var bare: J2kOptions
   let constructed = J2kOptions()
   let byDefault = default(J2kOptions)
   var many: array[1, J2kOptions]
   let expected =
-    [4294967295'i64, 4294967295'i64, 67108864'i64, 536870912'i64, 4294967296'i64]
+    [4294967295'i64, 4294967295'i64, 67108864'i64, 1073741824'i64, 4294967296'i64]
   for opts in [
     bare,
     constructed,
@@ -86,20 +111,15 @@ proc limitsInOneCall() =
 
 proc featureNames() =
   const required = [
-    "j2fUnspecified", "j2fMultipleTiles", "j2fMultipleTileParts", "j2fComponentCount",
-    "j2fSampleDepth", "j2fSignedSamples", "j2fMixedDepths", "j2fSubsampling",
-    "j2fTileCod", "j2fMultipleLayers", "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl",
-    "j2fPoc", "j2fPrecinctSizes", "j2fBypass", "j2fReset", "j2fTermAll",
-    "j2fVerticallyCausal", "j2fPredictableTermination", "j2fSegmentationSymbols",
-    "j2fCoc", "j2fRgn", "j2fTileQcd", "j2fDerivedQuantization", "j2fQcc", "j2fTlm",
-    "j2fPlm", "j2fPlt", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph", "j2fPalette",
-    "j2fComponentMapping", "j2fChannelDefinition", "j2fOpacity",
-    "j2fPremultipliedOpacity", "j2fSycc", "j2fIccProfile", "j2fOtherColourSpace",
-    "j2fBroadcast", "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB",
-    "j2fPart2AnnexC", "j2fPart2AnnexD", "j2fPart2AnnexE", "j2fPart2AnnexF",
-    "j2fPart2AnnexG", "j2fPart2AnnexH", "j2fPart2AnnexI", "j2fPart2AnnexJ",
-    "j2fPart2AnnexK", "j2fPart2AnnexL", "j2fPart2AnnexP", "j2fMotionJpeg2000",
-    "j2fJpip", "j2fPart10",
+    "j2fUnspecified", "j2fMultipleTiles", "j2fMultipleTileParts", "j2fSampleDepth",
+    "j2fSubsampling", "j2fMultipleLayers", "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl",
+    "j2fPoc", "j2fBypass", "j2fTermAll", "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt",
+    "j2fSop", "j2fEph", "j2fPalette", "j2fComponentMapping", "j2fChannelDefinition",
+    "j2fOpacity", "j2fPremultipliedOpacity", "j2fBroadcast", "j2fHighThroughput",
+    "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB", "j2fPart2AnnexC", "j2fPart2AnnexD",
+    "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexG", "j2fPart2AnnexH",
+    "j2fPart2AnnexI", "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL",
+    "j2fPart2AnnexP", "j2fMotionJpeg2000", "j2fJpip", "j2fPart10",
   ]
   doAssert ord(J2kFeature.high) + 1 == required.len, "A feature was added or deleted"
   var names: seq[string] = @[]
@@ -158,6 +178,7 @@ proc main*() =
   optionsDefaults()
   limitsHoweverMade()
   limitsInOneCall()
+  defaultPages()
   featureNames()
   part2Subjects()
   resultMessages()

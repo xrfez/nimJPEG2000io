@@ -233,8 +233,8 @@ proc decodeTile*(
   ## `emitted` tells whether the pixels were written: all of the tile's, or else `dst` is as it was.
   ## They are after `j2Ok` and after one of `TileFaults`, where the tile holds what its bytes gave:
   ## a block that is missing has zero coefficients, and one that is damaged or whose bytes end
-  ## early has what `decodeBlock` says. The first fault is the status. A tile without a usable tile-part returns
-  ## `j2CutData`, and nothing is written.
+  ## early has what `decodeBlock` says. The first fault is the status. A tile without a usable
+  ## tile-part returns `j2CutData`, and nothing is written.
   ##
   ## `stop` is asked before each code-block, before the wavelet of each component and before the
   ## pixels are written, and not again after it said true, which returns `j2Stopped`.
