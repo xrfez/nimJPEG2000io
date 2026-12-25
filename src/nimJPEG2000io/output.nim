@@ -179,32 +179,41 @@ proc interleave(c0, c1, c2: openArray[byte], pixels: var openArray[byte]) =
     pixels[3 * i + 2] = c2[i]
   {.pop.}
 
+func rowStart[T: Sample](plane: WaveScratch[T], row: int): int =
+  ## Where a row of the rebuilt window starts. The planes of one window lie at different
+  ## places when their level counts differ, so each is asked for its own.
+  plane.rebuilt.offset + row * plane.rebuilt.stride
+
 proc undoTransform[T: Sample](
     planes: var openArray[WaveScratch[T]],
     transform: ComponentTransform,
-    first, last: int,
+    row, width: int,
 ) =
-  ## Undoes the transform on the samples `first` to `last` of the first three planes.
-  template row(c: int): untyped =
-    planes[c].samples.toOpenArray(first, last)
+  ## Undoes the transform on one row of the first three planes.
+  template samples(c: int): untyped =
+    planes[c].samples.toOpenArray(
+      planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
+    )
 
   if transform != ctNone:
     when T is SomeSignedInt:
-      undoRct(row(0), row(1), row(2))
+      undoRct(samples(0), samples(1), samples(2))
     else:
-      undoIct(row(0), row(1), row(2))
+      undoIct(samples(0), samples(1), samples(2))
 
 proc writeRow[T: Sample](
     scratch: var RowScratch,
     planes: openArray[WaveScratch[T]],
     components: openArray[Component],
-    first, width: int,
+    row, width: int,
     pixels: var openArray[byte],
 ) =
-  ## Writes one row of pixels from the samples at `first` of each plane.
+  ## Writes one row of pixels from the samples of that row in each plane.
   template clip(c: int, bytes: untyped) =
     clipRow(
-      planes[c].samples.toOpenArray(first, first + width - 1),
+      planes[c].samples.toOpenArray(
+        planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
+      ),
       int(components[c].precision),
       components[c].signed,
       bytes,
@@ -268,10 +277,9 @@ proc emit*[T: Sample](
       let left = (place.window.x0 - output.x0) * format.pixelStride
       let top = (place.window.y0 - output.y0) * format.rowStride
       for row in 0 ..< int(height):
-        let first = place.offset + row * place.stride
         let start = int(top + left) + row * int(format.rowStride)
         let stop = start + int(width * format.pixelStride)
-        planes.undoTransform(transform, first, first + int(width) - 1)
+        planes.undoTransform(transform, row, int(width))
         scratch.writeRow(
-          planes, components, first, int(width), dst.toOpenArray(start, stop - 1)
+          planes, components, row, int(width), dst.toOpenArray(start, stop - 1)
         )

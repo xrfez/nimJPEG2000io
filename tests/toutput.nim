@@ -2,7 +2,8 @@
 ## Without output.nim the import fails. Leaving out the level shift fails testLevelShift, and
 ## shifting signed components as well fails testDepths. Converting before clipping, either
 ## comparison the other way round, or another rounding fails testRange. A row or column counted
-## from the tile instead of the picture fails testTilePositions. Every check in `refusal` and
+## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
+## one's place fails testOwnPlaces. Every check in `refusal` and
 ## `emit` has a case in testRefusals, testMismatches or testBudget that fails without it.
 
 import std/[assertions, math]
@@ -213,6 +214,41 @@ proc testTilePositions() =
     for empty in [rect(7, 7, 7, 9), rect(7, 7, 9, 7), rect(0, 0, 0, 0)]:
       checkTile(target, empty, scratch)
 
+proc levelled[T](tc, window: Rect, levels, channel: int): WaveScratch[T] =
+  ## A plane of `tc` with that many decomposition levels, the samples of `window` in place.
+  ## Each level count puts them at another offset.
+  var budget = unlimited()
+  doAssert result.layOut(tc, levels, levels, window, budget) == j2Ok
+  let place = result.rebuilt
+  doAssert place.window == window
+  for y in window.y0 ..< window.y1:
+    for x in window.x0 ..< window.x1:
+      let at = (y - window.y0) * place.stride + (x - window.x0)
+      result.samples[place.offset + int(at)] = T(sampleAt(x, y, channel))
+
+proc checkOwnPlaces[T](transform: ComponentTransform) =
+  ## Planes of unequal level counts give the bytes of planes without levels.
+  let tc = rect(0, 0, 16, 16)
+  for window in [tc, rect(3, 2, 12, 11)]:
+    let target = picture(tc, 3)
+    var alike, unlike: seq[WaveScratch[T]] = @[]
+    for c in 0 .. 2:
+      alike.add levelled[T](tc, window, 0, c)
+      unlike.add levelled[T](tc, window, 2 - c, c)
+    doAssert unlike[0].rebuilt.offset != unlike[1].rebuilt.offset
+    doAssert unlike[1].rebuilt.offset != unlike[2].rebuilt.offset
+    var expected = newSeq[byte](int(target.format.totalBytes))
+    var actual = expected
+    doAssert target.emitted(alike, transform, expected) == j2Ok
+    doAssert target.emitted(unlike, transform, actual) == j2Ok
+    doAssert actual == expected, $transform & " in " & $window
+
+proc testOwnPlaces() =
+  checkOwnPlaces[int64](ctNone)
+  checkOwnPlaces[int64](ctReversible)
+  checkOwnPlaces[float64](ctNone)
+  checkOwnPlaces[float64](ctIrreversible)
+
 proc refused(
     components: openArray[Component], transform: ComponentTransform, expected: J2kStatus
 ): J2kFeature =
@@ -414,6 +450,7 @@ proc main*() =
   testRange()
   testDepths()
   testTilePositions()
+  testOwnPlaces()
   testRefusals()
   testMismatches()
   testBudget()
