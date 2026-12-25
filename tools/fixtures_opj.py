@@ -36,8 +36,12 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   moved from there to the main header here.
 - opj_compress has no option for packed packet headers (PPM, PPT). They are moved out of the
   packets here, and opj_decompress has to give the same samples.
-- opj_compress shifts every coefficient of a component given to -ROI, so no picture here has a
-  background beside its region.
+- opj_compress shifts every coefficient of a component given to -ROI, so it writes no
+  background beside a region; grey53roiwholecomponent is such a picture, and a decoder that
+  ignores RGN gives its samples too. For the other three a picture without RGN is given one and
+  every second code-block with data is made background: the headers of its packets are written
+  anew with more zero bit-planes, and the bodies stay. opj_decompress has to give the computed
+  samples, and other ones without the RGN or with a shift one less.
 - Left out: a shift that needs more than 31 bit-planes. opj_compress writes "-ROI c=0,U=24", but
   opj_decompress says "unsupported bpno_plus_one = 32 >= 31" and "Failed to decode".
 """
@@ -60,6 +64,7 @@ MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
 SOC, SOT, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF92, 0xFF93, 0xFFD9
 SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
 PPM, PPT = 0xFF60, 0xFF61
+RGN = 0xFF5E
 
 
 def run(folder, *command):
@@ -566,16 +571,313 @@ def packed_headers(out, folder):
     ]
 
 
-def regions(out, folder):
-    """Regions of interest (Maxshift, T.800 Annex H). The bands have 9 to 11 bit-planes, so a shift
-    of 5 is below and one of 12 above those of every band."""
-    size = (WIDTH, HEIGHT)
-    return [
-        arranged(out, folder, "grey53roibelow", 1, "-ROI", "c=0,U=5", size=size),
-        arranged(out, folder, "grey53roiabove", 1, "-ROI", "c=0,U=12", size=size),
-        arranged(out, folder, "rgb53roibelow", 3, "-ROI", "c=1,U=5", size=size),
-        arranged(out, folder, "rgb53roiabove", 3, "-ROI", "c=2,U=12", size=size),
+def band_grids(siz, cod, tile, component):
+    """For each resolution of a component in a tile, the number of code-blocks across and down in
+    each of its bands (T.800 B.3, B.5, B.7)."""
+    width, height, left, top, across, down, tile_left, tile_top = struct.unpack_from(
+        ">8I", siz, 2)
+    dx, dy = siz[37 + 3 * component], siz[38 + 3 * component]
+    levels, block_wide, block_high = cod[5], 4 << cod[6], 4 << cod[7]
+    column, row = tile % -(-(width - tile_left) // across), tile // -(-(width - tile_left) // across)
+    ends = [  # of the tile in this component: left, top, right, bottom
+        -(-max(left, tile_left + column * across) // dx),
+        -(-max(top, tile_top + row * down) // dy),
+        -(-min(width, tile_left + (column + 1) * across) // dx),
+        -(-min(height, tile_top + (row + 1) * down) // dy),
     ]
+
+    def grid(level, high_across, high_down):
+        half = 1 << level >> 1
+        x0, y0, x1, y1 = (
+            -(-(end - half * high) // (1 << level))
+            for end, high in zip(ends, (high_across, high_down) * 2))
+        if x1 <= x0 or y1 <= y0:
+            return 0, 0
+        return -(-x1 // block_wide) - x0 // block_wide, -(-y1 // block_high) - y0 // block_high
+
+    result = [[grid(levels, 0, 0)]]
+    for level in range(levels, 0, -1):
+        result.append([grid(level, 1, 0), grid(level, 0, 1), grid(level, 1, 1)])
+    return result
+
+
+class BitReader:
+    """The bits of a packet header: after a byte 0xFF the next one gives 7 (T.800 B.10.1)."""
+
+    def __init__(self, data):
+        self.data, self.at, self.byte, self.left = data, 0, 0, 0
+
+    def bit(self):
+        if self.left == 0:
+            self.left = 7 if self.byte == 0xFF else 8
+            self.byte = self.data[self.at]
+            self.at += 1
+        self.left -= 1
+        return self.byte >> self.left & 1
+
+    def bits(self, count):
+        return [self.bit() for _ in range(count)]
+
+    def length(self):
+        """The bytes of the header, with the one stuffed after a last 0xFF."""
+        return self.at + (self.byte == 0xFF)
+
+
+def header_bytes(bits):
+    """The bits of a packet header as bytes, stuffed (T.800 B.10.1)."""
+    result, at = [], 0
+    while at < len(bits):
+        width = 7 if result[-1:] == [0xFF] else 8
+        group = bits[at:at + width]
+        result.append(int("".join(map(str, group)), 2) << width - len(group))
+        at += width
+    if result[-1:] == [0xFF]:
+        result.append(0)
+    return bytes(result)
+
+
+class TagTree:
+    """A tag tree (T.800 B.10.2) of the blocks of a band, `across` by `down`, as far as the
+    headers have told it."""
+
+    def __init__(self, across, down):
+        self.widths, size = [], (across, down)
+        while True:
+            self.widths.append(size[0])
+            if size[0] <= 1 and size[1] <= 1:
+                break
+            size = ((size[0] + 1) // 2, (size[1] + 1) // 2)
+        self.low, self.value = {}, {}
+
+    def path(self, x, y):
+        """The nodes from the root to the leaf of a block."""
+        return [(level, (y >> level) * width + (x >> level))
+                for level, width in reversed(list(enumerate(self.widths)))]
+
+    def read(self, bits, x, y, threshold):
+        """Whether the value of a block is below `threshold`."""
+        low = 0
+        for node in self.path(x, y):
+            low = max(low, self.low.get(node, 0))
+            while low < threshold and node not in self.value:
+                if bits.bit():
+                    self.value[node] = low
+                else:
+                    low += 1
+            self.low[node] = low
+        return self.value.get(node, threshold) < threshold
+
+    def set(self, values):
+        """Takes the values of the blocks, by (x, y); a node has the least of those below it."""
+        for (x, y), value in values.items():
+            for node in self.path(x, y):
+                self.value[node] = min(value, self.value.get(node, value))
+        self.told = set()
+
+    def write(self, x, y, threshold):
+        """The bits that tell a reader what `read` asks for, after `set`."""
+        bits, low = [], 0
+        for node in self.path(x, y):
+            low = max(low, self.low.get(node, 0))
+            while low < threshold:
+                if low >= self.value[node]:
+                    if node not in self.told:
+                        bits.append(1)
+                        self.told.add(node)
+                    break
+                bits.append(0)
+                low += 1
+            self.low[node] = low
+        return bits
+
+
+def passes_and_lengths(bits, lblock):
+    """What a header holds of a block after its zero bit-planes, for one codeword segment: the
+    number of passes, the increase of Lblock and the length (T.800 B.10.6, B.10.7), as the bits
+    read, and the new Lblock."""
+    taken = bits.bits(1)
+    passes = 1
+    if taken[-1]:
+        taken += bits.bits(1)
+        passes = 2
+        if taken[-1]:
+            taken += bits.bits(2)
+            passes = 3 + 2 * taken[-2] + taken[-1]
+            if passes == 6:
+                taken += bits.bits(5)
+                passes = 6 + int("".join(map(str, taken[-5:])), 2)
+                if passes == 37:
+                    taken += bits.bits(7)
+                    passes = 37 + int("".join(map(str, taken[-7:])), 2)
+    taken += bits.bits(1)
+    while taken[-1]:
+        lblock += 1
+        taken += bits.bits(1)
+    return taken + bits.bits(lblock + passes.bit_length() - 1), lblock
+
+
+def read_header(data, grids):
+    """A packet header of the only layer: the blocks of its bands in order, each None when the
+    packet does not hold it, else its zero bit-planes and the rest of its bits."""
+    bits = BitReader(data)
+    nonempty = bits.bit()
+    blocks = []
+    for across, down in grids:
+        included, zero = TagTree(across, down), TagTree(across, down)
+        for y in range(down):
+            for x in range(across):
+                if not (nonempty and included.read(bits, x, y, 1)):
+                    blocks.append(None)
+                    continue
+                planes = 1
+                while not zero.read(bits, x, y, planes):
+                    planes += 1
+                blocks.append((planes - 1, passes_and_lengths(bits, 3)[0]))
+    return blocks, bits.length()
+
+
+def write_header(blocks, grids):
+    """The header that `read_header` reads `blocks` from."""
+    bits = [1]
+    rest = iter(blocks)
+    for across, down in grids:
+        band = {(x, y): next(rest) for y in range(down) for x in range(across)}
+        included, zero = TagTree(across, down), TagTree(across, down)
+        included.set({at: 0 if block else 1 for at, block in band.items()})
+        # a block that is not included is never asked for, and must not lower a node
+        zero.set({at: block[0] if block else 99 for at, block in band.items()})
+        for (x, y), block in band.items():
+            bits += included.write(x, y, 1)
+            if block:
+                bits += zero.write(x, y, block[0] + 1) + block[1]
+    return header_bytes(bits)
+
+
+def most_planes(header):
+    """The largest Mb of the bands: guard bits and exponent less 1 (T.800 E.1, equation E-2)."""
+    qcd = dict(header)[QCD]
+    return (qcd[0] >> 5) + max(value >> 3 for value in qcd[1:]) - 1
+
+
+def with_background(part, siz, cod, shifts):
+    """A tile-part made with -EPH and -PLT, without either, in whose components `shifts` names
+    every second code-block that has data is background: it has that many more zero bit-planes
+    (T.800 H.1). A component's `shifts` entry is the shift. The bodies stay."""
+    components = struct.unpack_from(">H", siz, 34)[0]
+    tile = struct.unpack_from(">H", part, 4)[0]
+    grids = [band_grids(siz, cod, tile, c) for c in range(components)]
+    # LRCP and one layer: resolution, then component
+    order = [(r, c) for r in range(cod[5] + 1) for c in range(components)]
+    found = packets(part)
+    assert len(found) == len(order), "not one packet a resolution and component"
+    data, met, background = [], dict.fromkeys(shifts, 0), 0
+    for (resolution, c), packet in zip(order, found):
+        end = packet.index(marker(EPH))
+        blocks, length = read_header(packet[:end], grids[c][resolution])
+        assert length == end, "the header is not read to its end"
+        if any(blocks):
+            # the headers that are written anew are those read, when nothing is changed
+            assert write_header(blocks, grids[c][resolution]) == packet[:end], "not rewritten"
+            if c in shifts:
+                for i, block in enumerate(blocks):
+                    if block:
+                        met[c] += 1
+                        if met[c] % 2 == 0:
+                            blocks[i] = (block[0] + shifts[c], block[1])
+                            background += 1
+            data.append(write_header(blocks, grids[c][resolution]))
+        else:
+            data.append(packet[:end])
+        data.append(packet[end + 2:])
+    assert background and all(count > 1 for count in met.values()), "no block beside a region"
+    own = [s for s in segments(part, 0, SOD)[0] if s[0] != PLT]
+    return tile_part(part, own, b"".join(data))
+
+
+def region(component, shift):
+    """An RGN segment of the style Maxshift (T.800 A.6.3)."""
+    return (RGN, bytes([component, 0, shift]))
+
+
+def backgrounds(folder, file, component=0, tile=None):
+    """Gives a picture made without a region of interest, with -EPH and -PLT, a background in one
+    component: RGN in the main header with the largest Mb as the shift. With `tile`, that tile has
+    an RGN of its own, with a shift 3 larger."""
+    header, parts = codestream(folder, file)
+    siz, cod = dict(header)[SIZ], dict(header)[COD]
+    shift = most_planes(header)
+    changed = []
+    for part in parts:
+        number = struct.unpack_from(">H", part, 4)[0]
+        own = shift + 3 if number == tile else shift
+        part = with_background(part, siz, cod, {component: own})
+        if number == tile:
+            found, at = segments(part, 0, SOD)
+            part = tile_part(part, found + [region(component, own)], part[at + 2:])
+        changed.append(part)
+    write_codestream(folder, file, without_eph(header) + [region(component, shift)], changed)
+
+
+def decoded_or_refused(folder, header, parts, depth):
+    """The samples opj_decompress gives for a codestream of these pieces, or None."""
+    write_codestream(folder, "other.j2k", header, parts)
+    done = subprocess.run(["opj_decompress", "-i", "other.j2k", "-o", "other.rawl"], cwd=folder,
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    with open(os.path.join(folder, "other.rawl"), "rb") as f:
+        return values(f.read(), depth, False)
+
+
+def needs_shift(folder, name, depth=8):
+    """Stops unless opj_decompress gives other samples for `name` with any of its RGN segments
+    removed, and with its shift one less. With the file as it is they are the computed ones."""
+    header, parts = codestream(folder, name + ".j2k")
+    right = decode(folder, name + ".j2k", depth, False)
+    tried = 0
+    for where in range(1 + len(parts)):
+        if where == 0:
+            found, data = header, None
+        else:
+            found, at = segments(parts[where - 1], 0, SOD)
+            data = parts[where - 1][at + 2:]
+        for i, (code, body) in enumerate(found):
+            if code != RGN:
+                continue
+            tried += 1
+            for other in ([], [(RGN, body[:-1] + bytes([body[-1] - 1]))]):
+                changed = found[:i] + other + found[i + 1:]
+                new_header, new_parts = header, list(parts)
+                if where == 0:
+                    new_header = changed
+                else:
+                    new_parts[where - 1] = tile_part(parts[where - 1], changed, data)
+                got = decoded_or_refused(folder, new_header, new_parts, depth)
+                assert got is not None and got != right, (name, where, other, got is None)
+    assert tried, name
+
+
+def regions(out, folder):
+    """Regions of interest (Maxshift, T.800 Annex H): three with a background beside the region,
+    whose samples need the shift, and one whose whole component opj_compress shifted."""
+    options = ["-EPH", "-PLT"]
+    lines = [
+        arranged(out, folder, "grey53roiwholecomponent", 1, "-ROI", "c=0,U=12",
+                 size=(WIDTH, HEIGHT)),
+    ]
+    large, blocks = (61, 43), ["-b", "16,16"]
+    for name, channels, size, made, change in (
+        ("grey53roi", 1, large, blocks, backgrounds),
+        ("grey53roitile", 1, large, [*blocks, *TILES],
+         lambda folder, file: backgrounds(folder, file, tile=1)),
+        # a smaller picture, with smaller blocks so that its bands still have several
+        ("rgb53roi", 3, (WIDTH, HEIGHT), ["-b", "8,8"],
+         lambda folder, file: backgrounds(folder, file, component=1)),
+    ):
+        lines.append(arranged(out, folder, name, channels, *options, *made, size=size,
+                              change=change))
+        needs_shift(folder, name)
+    return lines
 
 
 def write_manifest(out, lines):

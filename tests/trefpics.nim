@@ -13,8 +13,8 @@
 ## file in the place of one with a style of its blocks or with resync markers, with one style file
 ## copied over another and only its style byte set right, and with one Nsop changed; with another
 ## file in the place of one with packed headers or a region of interest, with packed headers cut
-## inside a header or behind the last one, a PPM cut between two runs, and with another shift or
-## component in RGN.
+## inside a header or behind the last one, a PPM cut between two runs, with another shift or
+## component in RGN, and without the RGN of the tile that has its own.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -414,22 +414,36 @@ block packed_headers_of_the_whole_file:
   doAssert cut == 15
 
 block regions_of_interest:
-  for (name, component, shift) in [
-    ("grey53roibelow", 0, 5),
-    ("grey53roiabove", 0, 12),
-    ("rgb53roibelow", 1, 5),
-    ("rgb53roiabove", 2, 12),
+  # the component with a region, its shift, and the shift that the second tile has of its own
+  for (name, component, shift, tiles, own) in [
+    ("grey53roiwholecomponent", 0, 12, 1, 0),
+    ("grey53roi", 0, 11, 1, 0),
+    ("grey53roitile", 0, 11, 4, 14),
+    ("rgb53roi", 1, 11, 1, 0),
   ]:
     let
-      header = reference(name & ".j2k", 0).mainHeader
+      r = reference(name & ".j2k", 0)
+      header = r.mainHeader
+      parts = r.tileParts
       qcd = header.bodies(Qcd)[0]
     # Crgn, Srgn (Maxshift) and SPrgn, the shift (T.800 A.6.3)
     doAssert header.bodies(Rgn) == @[@[byte(component), 0, byte(shift)]], name
     doAssert qcd.len == 8, name # Sqcd, then an exponent for each of the seven bands
+    var most = 0
     for value in qcd[1 .. ^1]:
       # Mb of T.800 equation E-2: guard bits and exponent less 1
-      let planes = (qcd[0] shr 5).int + (value shr 3).int - 1
-      doAssert (shift < planes) == name.endsWith("below") and shift != planes, name
+      most = max(most, (qcd[0] shr 5).int + (value shr 3).int - 1)
+    # beside a background the shift is at least every Mb (T.800 H.2), here just that
+    doAssert (if name.endsWith("component"): shift > most
+    else: shift == most), name
+    doAssert parts.len == tiles, name
+    for p in parts:
+      let expected =
+        if own > 0 and p.tile == 1:
+          @[@[byte(component), 0, byte(own)]]
+        else:
+          @[]
+      doAssert p.header.bodies(Rgn) == expected, name
 
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
