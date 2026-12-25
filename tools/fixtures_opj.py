@@ -1,7 +1,7 @@
 """Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
-of tile-parts, precincts and changes of progression order, with OpenJPEG's own programs
-(opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what
-is committed:
+of tile-parts, precincts, changes of progression order, code-block styles and resync markers,
+with OpenJPEG's own programs (opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand;
+the tests only read what is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
 
@@ -51,7 +51,7 @@ TILES = ["-t", "40,40", "-d", "5,3"]  # four tiles, each of another size
 MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
 
 # the markers of T.800 Table A.2 that are looked for or written here
-SOC, SOT, SOD, EOC = 0xFF4F, 0xFF90, 0xFF93, 0xFFD9
+SOC, SOT, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF92, 0xFF93, 0xFFD9
 SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
 
 
@@ -361,23 +361,30 @@ def take_turns(folder, file):
     save(folder, file, header + b"".join(turns) + marker(EOC))
 
 
-def arranged(out, folder, name, channels, *options, change=None):
-    """A picture of 61x43 with 8-bit components, its packets arranged as the options say, and
+def compress(folder, file, source, size, depth, *options):
+    """Compresses unsigned components of one size without loss. An option given here goes before
+    the same one in `options`, which counts."""
+    save(folder, "source.rawl", b"".join(stored(plane, depth) for plane in source))
+    run(folder, "opj_compress", "-i", "source.rawl", "-o", file, "-n", RESOLUTIONS,
+        "-F", f"{size[0]},{size[1]},{len(source)},{depth},u@1x1", "-mct", "0", *options)
+
+
+def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None):
+    """A picture of unsigned components, coded and its packets arranged as the options say, and
     then the file changed by `change`."""
-    width, height = 61, 43
-    source = [picture(width, height, 8, False, channel) for channel in range(channels)]
-    save(folder, "source.rawl", b"".join(map(bytes, source)))
-    run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
-        "-F", f"{width},{height},{channels},8,u@1x1", "-mct", "0", *options)
+    width, height = size
+    source = [picture(width, height, depth, False, channel) for channel in range(channels)]
+    compress(folder, name + ".j2k", source, size, depth, *options)
     if change:
         change(folder, name + ".j2k")
-    layout = [(8, False, 1, 1)] * channels
+    layout = [(depth, False, 1, 1)] * channels
     check_header(folder, name + ".j2k", layout)
     for part in codestream(folder, name + ".j2k")[1]:
         _, at = segments(part, 0, SOD)
         assert at + 2 < len(part), f"{name}: a tile-part without packets"
     # a raw file holds one component after another, the reference samples are interleaved
-    assert decode(folder, name + ".j2k", 8, False) == [v for plane in source for v in plane], name
+    decoded = decode(folder, name + ".j2k", depth, False)
+    assert decoded == [value for plane in source for value in plane], name
     samples = [value for pixel in zip(*source) for value in pixel]
     return take(out, folder, name, samples, width, height, layout, "exact")
 
@@ -403,6 +410,76 @@ def arrangements(out, folder):
         arranged(out, folder, "rgb53poc3", 3, *layers, *three_volumes),
         arranged(out, folder, "rgb53pocmain", 3, *layers, *three_volumes,
                  change=order_in_main_header),
+    ]
+
+
+def packet_data(folder, file):
+    """What follows SOD in the only tile-part."""
+    _, (part,) = codestream(folder, file)
+    return part[segments(part, 0, SOD)[1] + 2:]
+
+
+def styled(out, folder, name, style, *options, size=(31, 40)):
+    """A grey picture of 12 bits whose code-blocks have the style `style` (T.800 Table A.19). It
+    has more than the four coded bit-planes after which the bypass begins."""
+    line = arranged(out, folder, name, 1, *options, "-M", str(style), size=size, depth=12)
+    source = [picture(*size, 12, False)]
+    compress(folder, "plain.j2k", source, size, 12, *options)
+    assert packet_data(folder, name + ".j2k") != packet_data(folder, "plain.j2k"), name
+    if "-r" in options:
+        # a twin whose packets can be told apart: LRCP, so packet 0 is the lowest resolution in
+        # the first layer and packet `RESOLUTIONS` the same in the second. It is one code-block
+        compress(folder, "twin.j2k", source, size, 12, *options, "-M", str(style), "-EPH", "-PLT")
+        _, (part,) = codestream(folder, "twin.j2k")
+        both = packets(part)[::int(RESOLUTIONS)]
+        assert len(both) == 2, name
+        for packet in both:
+            assert len(packet) > packet.index(marker(EPH)) + 2, f"{name}: a layer without passes"
+    return line
+
+
+def block_styles(out, folder):
+    """Each style of the code-blocks alone, the pairs that change each other's meaning, and all
+    of them."""
+    bypass, reset, termall, causal, pterm, segsym = 1, 2, 4, 8, 16, 32
+    # The bands of the first level have the rows 15 to 34 and 14 to 33, so blocks of 16 rows, which
+    # are counted from row 0, leave some of 1, 2 and 3 rows at the edges.
+    place = ["-d", "5,29"]
+    small = [*place, "-b", "16,16"]
+    large = [*place, "-b", "64,64"]
+    layers = ["-r", "3,1"]
+    every = bypass + reset + termall + causal + pterm + segsym
+    return [
+        styled(out, folder, "grey53bypass", bypass, *small),
+        styled(out, folder, "grey53reset", reset, *small),
+        styled(out, folder, "grey53termall", termall, *small),
+        styled(out, folder, "grey53causal", causal, *small),
+        styled(out, folder, "grey53pterm", pterm, *small),
+        styled(out, folder, "grey53segsym", segsym, *small),
+        styled(out, folder, "grey53bypasstermall", bypass + termall, *small),
+        styled(out, folder, "grey53resettermall", reset + termall, *small),
+        styled(out, folder, "grey53termallcausal", termall + causal, *small),
+        styled(out, folder, "grey53termallpterm", termall + pterm, *small),
+        styled(out, folder, "grey53allstyles", every, *small),
+        styled(out, folder, "grey53bypass64", bypass, *large),
+        styled(out, folder, "grey53causal64", causal, *large),
+        # no wavelet level, so the whole picture is one block of the largest size
+        styled(out, folder, "grey53allstyles64", every, "-n", "1", size=(64, 64)),
+        styled(out, folder, "grey53bypasslayers", bypass, *large, *layers),
+        styled(out, folder, "grey53termalllayers", termall, *large, *layers),
+    ]
+
+
+def resync_markers(out, folder):
+    """SOP before each packet, EPH after each packet header (T.800 A.8)."""
+    size, layers = (WIDTH, HEIGHT), ["-r", "3,1"]
+    return [
+        arranged(out, folder, "grey53sop", 1, "-SOP", size=size),
+        arranged(out, folder, "grey53eph", 1, "-EPH", size=size),
+        arranged(out, folder, "grey53sopeph", 1, "-SOP", "-EPH", *layers, size=size),
+        # the packets of a tile are counted on from its first tile-part to its second
+        arranged(out, folder, "grey53sopephtiles", 1, "-SOP", "-EPH", *layers, *TILES,
+                 "-TP", "L"),
     ]
 
 
@@ -448,6 +525,8 @@ def main(out):
         lines.append(mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)]))
         lines.append(mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)]))
         lines += arrangements(out, folder)
+        lines += block_styles(out, folder)
+        lines += resync_markers(out, folder)
     write_manifest(out, lines)
     print(len(lines), "pictures")
 

@@ -9,7 +9,9 @@
 ## channel for all; `>=` for `>` where the channel with the largest difference is chosen.
 ## Seen failing with another file in the place of one with tile-parts, precincts, changes of
 ## order or mixed depths, also one that differs in the order of its packets or in its components
-## alone, and with another sign in the manifest for a channel of mixed53.j2k.
+## alone, and with another sign in the manifest for a channel of mixed53.j2k. So too with another
+## file in the place of one with a style of its blocks or with resync markers, with one style file
+## copied over another and only its style byte set right, and with one Nsop changed.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -24,6 +26,8 @@ const
   Cod = 0xFF52
   Poc = 0xFF5F
   Sot = 0xFF90
+  Sop = 0xFF91
+  Eph = 0xFF92
   Sod = 0xFF93
 
 type
@@ -34,6 +38,7 @@ type
   TilePart = object
     tile, part, parts: int ## Isot, TPsot and TNsot of T.800 A.4.2
     header: seq[Segment]
+    data: seq[byte] ## what follows SOD
 
 proc off(data: seq[byte], i, by: int): seq[byte] =
   ## A copy of `data` in which byte `i` differs by exactly `by`.
@@ -105,13 +110,28 @@ proc tileParts(r: Reference): seq[TilePart] =
   for s in r.mainHeader:
     at += s.body.len + 4
   while data.number(at, 2) == Sot:
+    let
+      header = data.segments(at, Sod)
+      next = at + data.number(at + 6, 4)
+    var start = at + 2 # after SOD, which is a marker alone
+    for s in header:
+      start += s.body.len + 4
     result.add TilePart(
       tile: data.number(at + 4, 2),
       part: data[at + 10].int,
       parts: data[at + 11].int,
-      header: data.segments(at, Sod),
+      header: header,
+      data: data[start ..< next],
     )
-    at += data.number(at + 6, 4)
+    at = next
+
+proc places(data: seq[byte], marker: int): seq[int] =
+  ## Where a marker from 0xFF90 up stands in the data of a tile-part. Neither a packet header nor
+  ## a packet body holds such a pair of bytes (T.800 B.10.1, Annex C).
+  result = @[]
+  for i in 0 .. data.len - 2:
+    if data.number(i, 2) == marker:
+      result.add i
 
 block samples_files_have_the_size_the_manifest_gives:
   for r in references():
@@ -256,6 +276,76 @@ block changes_of_order:
   doAssert inMain.mainHeader.bodies(Poc) == volumes
   for p in inMain.tileParts:
     doAssert p.header.bodies(Poc).len == 0
+
+block styles_of_the_code_blocks:
+  # the style byte (T.800 Table A.19), the exponent of the block's sides less 2, and the layers
+  var seen: seq[seq[byte]] = @[]
+  for (name, style, side, layers) in [
+    ("grey53bypass", 1, 2, 1),
+    ("grey53reset", 2, 2, 1),
+    ("grey53termall", 4, 2, 1),
+    ("grey53causal", 8, 2, 1),
+    ("grey53pterm", 16, 2, 1),
+    ("grey53segsym", 32, 2, 1),
+    ("grey53bypasstermall", 1 + 4, 2, 1),
+    ("grey53resettermall", 2 + 4, 2, 1),
+    ("grey53termallcausal", 4 + 8, 2, 1),
+    ("grey53termallpterm", 4 + 16, 2, 1),
+    ("grey53allstyles", 63, 2, 1),
+    ("grey53bypass64", 1, 4, 1),
+    ("grey53causal64", 8, 4, 1),
+    ("grey53allstyles64", 63, 4, 1),
+    ("grey53bypasslayers", 1, 4, 2),
+    ("grey53termalllayers", 4, 4, 2),
+  ]:
+    let
+      r = reference(name & ".j2k", 0)
+      cod = r.mainHeader.bodies(Cod)[0]
+      siz = r.mainHeader.bodies(Siz)[0]
+      parts = r.tileParts
+    doAssert r.kind == kExact and r.layout == @[ChannelInfo(depth: 12, dx: 1, dy: 1)],
+      name
+    doAssert cod.number(2, 2) == layers, name
+    doAssert (cod[6].int, cod[7].int, cod[8].int) == (side, side, style), name
+    if name == "grey53allstyles64":
+      # no wavelet level: the picture is one block of the largest size
+      doAssert (r.width, r.height, cod[5].int) == (64, 64, 0), name
+    else:
+      # rows 29 to 68: with blocks of 16 rows the bands of the first level, from rows 15 and 14,
+      # end in blocks of 3 and 2 rows and begin with blocks of 1 and 2
+      doAssert (siz.number(14, 4), siz.number(6, 4), cod[5].int) == (29, 69, 2), name
+    doAssert parts.len == 1, name
+    doAssert parts[0].data notin seen, name
+    seen.add parts[0].data
+
+block resync_markers:
+  for (name, sop, eph, layers, tiles, partsOfTile) in [
+    ("grey53sop", true, false, 1, 1, 1),
+    ("grey53eph", false, true, 1, 1, 1),
+    ("grey53sopeph", true, true, 2, 1, 1),
+    ("grey53sopephtiles", true, true, 2, 4, 2),
+  ]:
+    let
+      r = reference(name & ".j2k", 0)
+      cod = r.mainHeader.bodies(Cod)[0]
+      parts = r.tileParts
+      packets = 3 * layers div partsOfTile # one a resolution and layer
+    # bits 1 and 2 of Scod (T.800 Table A.13)
+    doAssert ((cod[0] and 2) != 0, (cod[0] and 4) != 0) == (sop, eph), name
+    doAssert cod.number(2, 2) == layers, name
+    doAssert parts.len == tiles * partsOfTile, name
+    for p in parts:
+      let
+        starts = p.data.places(Sop)
+        ends = p.data.places(Eph)
+      doAssert starts.len == (if sop: packets else: 0), name
+      doAssert ends.len == (if eph: packets else: 0), name
+      for i, at in starts:
+        # Lsop, and Nsop, which goes on from one part of a tile to the next (T.800 A.8.1)
+        doAssert p.data.number(at + 2, 2) == 4, name
+        doAssert p.data.number(at + 4, 2) == p.part * packets + i, name
+      if sop:
+        doAssert starts[0] == 0, name
 
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
