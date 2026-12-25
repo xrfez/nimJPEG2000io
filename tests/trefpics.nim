@@ -13,7 +13,8 @@
 ## file in the place of one with a style of its blocks or with resync markers, with one style file
 ## copied over another and only its style byte set right, and with one Nsop changed; with another
 ## file in the place of one with packed headers or a region of interest, with packed headers cut
-## between two headers or two runs, and with another shift or component in RGN.
+## inside a header or behind the last one, a PPM cut between two runs, and with another shift or
+## component in RGN.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -377,10 +378,10 @@ block packed_headers_of_each_tile_part:
       # one packet a resolution and layer
       doAssert headers.places(Eph).len == (if eph: 3 * layers else: 0), name
       if segments == 2:
-        # the first segment ends inside a header
+        # each segment ends with a whole header (T.800 A.7.5), so with its EPH; the last one
+        # ends the headers, so the first ends before that
         let cut = packed[0].len - 1
-        doAssert cut - 2 notin headers.places(Eph), name
-        doAssert cut - 1 notin headers.places(Eph), name
+        doAssert cut - 2 in headers.places(Eph) and cut < headers.len, name
 
 block packed_headers_of_the_whole_file:
   let
@@ -408,6 +409,9 @@ block packed_headers_of_the_whole_file:
     inc count
   doAssert at == runs.len and count == parts.len
   doAssert inside, "the first segment ends between two runs"
+  # Each segment ends with a whole header (T.800 A.7.4). Without EPH only a packet reader finds
+  # where one ends: byte 15 of the runs is where the second header of the first one does.
+  doAssert cut == 15
 
 block regions_of_interest:
   for (name, component, shift) in [

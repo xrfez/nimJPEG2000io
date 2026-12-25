@@ -504,12 +504,12 @@ def taken_apart(part, eph):
 
 
 def cut_in_two(pieces, headers):
-    """The joined `pieces` in two, cut in the middle of the longest of `headers`, which are some of
-    them."""
-    longest = max(headers, key=len)
-    inside = (len(longest) - longest.endswith(marker(EPH)) * 2) // 2
-    assert inside > 0, "a header of one byte cannot be cut"
-    at = sum(map(len, pieces[:pieces.index(longest)])) + inside
+    """The joined `pieces` in two, cut before the longest of `headers`, which are some of them,
+    where the header before it ends: every PPM and PPT segment has to end with a completed one
+    (T.800 A.7.4, A.7.5)."""
+    before = pieces.index(max(headers, key=len)) - 1
+    assert before >= 0 and pieces[before] in headers, "no header ends before the longest one"
+    at = sum(map(len, pieces[:before + 1]))
     data = b"".join(pieces)
     return [data[:at], data[at:]]
 
@@ -526,8 +526,8 @@ def without_eph(header):
 
 
 def packed_in_tile_parts(folder, file, split=False, eph=False):
-    """Moves the packet headers into PPT segments of their tile-part (T.800 A.7.5): one, or two
-    that split a header. The PLT segments, which measured the whole packets, go."""
+    """Moves the packet headers into PPT segments of their tile-part (T.800 A.7.5): one, or two.
+    The PLT segments, which measured the whole packets, go."""
     header, parts = codestream(folder, file)
     changed = []
     for part in parts:
@@ -539,8 +539,8 @@ def packed_in_tile_parts(folder, file, split=False, eph=False):
 
 
 def packed_in_main_header(folder, file):
-    """Moves the packet headers of all tile-parts into two PPM segments of the main header that
-    split a header (T.800 A.7.4), and drops EPH and PLT."""
+    """Moves the packet headers of all tile-parts into two PPM segments of the main header (T.800
+    A.7.4), and drops EPH and PLT."""
     header, parts = codestream(folder, file)
     changed, runs, every = [], [], []
     for part in parts:
