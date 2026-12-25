@@ -6,7 +6,7 @@
 ## and of 16 bits read as unsigned; subsampled channels read as interleaved; the manifest's last
 ## field ignored; the lossy limits scaled by the depth; each of the four lossy limits one step
 ## wider or narrower; the limits of 8 bits used at 7, those of 7 bits at 8, and those of the first
-## channel for all.
+## channel for all; `>=` for `>` where the channel with the largest difference is chosen.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -146,8 +146,9 @@ block lossy_limits_at_every_depth:
   var depths: set[1 .. 16]
   for r in references():
     let samples = r.width * r.height
-    # in a picture of a few samples one sample alone exceeds the limit on the mean squared error
-    if r.kind == kLossy and r.channels == 1 and samples > 100:
+    # in a picture of fewer than 14 samples one sample off by 2 alone exceeds the limit on the
+    # mean squared error
+    if r.kind == kLossy and r.channels == 1 and samples >= 14:
       let
         depth = r.layout[0].depth
         # the most samples off by 1 that keep the mean squared error inside 0.10 or 0.30
@@ -214,6 +215,14 @@ block compare_finds_one_changed_sample:
   for other in [0, 1]:
     doAssert c.channels[other].largest == 0
     doAssert c.channels[other].mse == 0
+
+block compare_names_the_lower_of_two_equal_channels:
+  let
+    r = reference("rgb53.jp2", 0)
+    pixel = (7 * r.width + 5) * 3
+    c = compare(r.sampleBytes.off(pixel + 1, 100).off(pixel + 2, 100), r)
+  doAssert c.channels[1].largest == 100 and c.channels[2].largest == 100
+  doAssert c.channel == 1, $c.channel
 
 block compare_reads_16_bit_samples_little_endian:
   let r = reference("grey16bit53.jp2", 0)
