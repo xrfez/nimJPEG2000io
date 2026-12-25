@@ -12,9 +12,12 @@ const
   MaxPacketPasses* = 164
     ## The most coding passes one packet can bring to a block (T.800 Table B.4). A whole block
     ## of `MaxPlanes` has fewer.
+  FirstRawPass = 10
+    # The bypass begins with the fifth bit-plane that is not empty. Before it come one pass of
+    # the first and three of each of the next three (T.800 D.6).
   MinCapacity = 64
   MaxLinks = int64(high(uint32)) # The most spans that `SpanLink.next` can name.
-  SegmentsUnsupportedFeatures* = {j2fBypass, j2fHighThroughput, j2fRgn}
+  SegmentsUnsupportedFeatures* = {j2fHighThroughput, j2fRgn}
     ## The features this module refuses. `j2fRgn` only for bands of more than `MaxPlanes`.
 
 type
@@ -59,11 +62,11 @@ type
     span*: Span
     storage*: seq[byte]
     segmentCount*: int
-      ## The entries of `segments` in use: one a pass when the style ends a segment after each
-      ## (T.800 Table D.8). Zero for a style that ends none before the block's last pass:
-      ## `span` is then the only segment.
+      ## The entries of `segments` in use, one for each segment that `cuts` gives the block's
+      ## passes. Zero for a style that ends none before the block's last pass: `span` is then
+      ## the only segment.
     segments*: array[MaxPasses, Span]
-      ## Where the bytes of each pass lie, inside `span`. A pass without bytes has length zero.
+      ## Where the bytes of each segment lie, inside `span`. One without bytes has length zero.
 
   Coeff* = object
     ## The coefficients of one decoded block, row by row without gaps. The arrays hold
@@ -140,24 +143,29 @@ proc add*(
 ): J2kStatus {.raises: [].} =
   ## Adds the next coding passes of a block, at least one, and the bytes that carry them. An
   ## empty span adds the passes alone. Returns `j2BadPacket` for more passes than the block's
-  ## planes have, `j2InvalidRequest` for less than one pass, a negative offset or length, or a
-  ## block that links past the end of the list, and `j2LimitReached` when the list cannot grow:
-  ## memory is charged before it does, and no list holds more than 2^32 - 1 spans.
+  ## planes have, `j2InvalidRequest` for less than one pass or more than `MaxPacketPasses`, a
+  ## negative offset or length, or a block that links past the end of the list, and
+  ## `j2LimitReached` when the list cannot grow: memory is charged before it does, and no list
+  ## holds more than 2^32 - 1 spans.
   ##
   ## Each span takes 24 bytes. A style that ends a segment after every pass has a span for each
-  ## pass with bytes, others one for each packet: 2,743 such passes in a picture of 30 kB hold
-  ## 66 kB. The list doubles when it is full, so it can hold twice that, and the old and the
-  ## new storage are both charged while the entries move.
+  ## pass with bytes, the default one for each block of each packet, and the bypass lies
+  ## between them: 2,743 terminated passes in a picture of 30 kB hold 66 kB. The list doubles
+  ## when it is full, so it can hold twice that, and the old and the new storage are both
+  ## charged while the entries move.
   ##
   ## A block from before `clear` or `release` that still lies inside the list is not
   ## recognised: it reads and extends the spans of other blocks. Start it anew with `initBlock`.
   ## A block has one `BlockSpec`: do not add to a copy of it. Both would extend the same chain,
   ## and one of them loses spans without an error.
-  if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
+  if passes < 1 or passes > MaxPacketPasses or span.offset < 0 or span.len < 0 or
+      spec.last > list.used:
     result = j2InvalidRequest
   elif span.len > 0 and list.used >= MaxLinks:
     result = j2LimitReached
-  elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
+  elif passes >
+      min(maxPasses(int(spec.planes) - spec.zeroPlanes), high(int16)) - spec.passes:
+    # Only a block that `initBlock` did not make has planes for more than `passes` can count.
     result = j2BadPacket
   else:
     result = j2Ok
@@ -203,12 +211,43 @@ proc release*(list: var BlockSpans, budget: var Budget): J2kStatus {.raises: [].
   if result == j2Ok:
     list = BlockSpans()
 
+func severalSegments*(flags: set[BlockFlag]): bool {.raises: [].} =
+  ## Whether the style can end a segment before the block's last pass.
+  flags * {flagTerminateAll, flagBypass} != {}
+
+func passesLeft(flags: set[BlockFlag], pass: int): int =
+  ## How many passes the segment of `pass` still holds, that one included. No packet says which
+  ## pass is the block's last, so a segment that only this one ends has no bound.
+  if flagTerminateAll in flags: # T.800 Table D.8, its right half, and D.6.
+    1
+  elif flagBypass notin flags: # Table D.8, its left half.
+    high(int)
+  elif pass < FirstRawPass: # From here on Table D.9.
+    FirstRawPass - pass
+  elif pass mod 3 == 1: # Significance propagation, which magnitude refinement follows.
+    2
+  else:
+    1
+
+iterator cuts*(flags: set[BlockFlag], first, count: int): Run {.raises: [].} =
+  ## Yields `count` passes of a block, from number `first` on, cut where the style ends a
+  ## segment (T.800 Tables D.8 and D.9). `first` is not negative, and `first + count` fits.
+  var
+    pass = first
+    left = count
+  while left > 0:
+    let
+      room = flags.passesLeft(pass)
+      raw = flagBypass in flags and pass >= FirstRawPass and pass mod 3 != 0
+      passes = min(room, left)
+    yield Run(passes: passes, raw: raw, ends: room <= left)
+    pass += passes
+    left -= passes
+
 func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
   result = true
   if coding.blockCoder != blockMq:
     feature = j2fHighThroughput
-  elif flagBypass in coding.blockFlags:
-    feature = j2fBypass
   else:
     result = false
 
@@ -219,20 +258,15 @@ proc split*(
   ## is the number of the block's passes before them. A packet header holds one length for each
   ## piece (T.800 B.10.7.2): give `add` the passes and bytes of each by themselves. For a style
   ## that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
-  if first < 0 or count < 1 or count > MaxPacketPasses:
+  if first < 0 or count < 1 or count > MaxPacketPasses or first > high(int) - count:
     result = j2InvalidRequest
   elif unbuilt(style.coding, feature):
     result = j2UnsupportedFeature
-  elif flagTerminateAll in style.coding.blockFlags:
-    runs.count = count
-    for i in 0 ..< count:
-      runs.list[i] = Run(passes: 1, ends: true)
-    result = j2Ok
   else:
-    # T.800 Table D.8: only the block's last pass ends the segment, and no packet says which
-    # pass that is.
-    runs.count = 1
-    runs.list[0] = Run(passes: count)
+    runs.count = 0
+    for run in cuts(style.coding.blockFlags, first, count):
+      runs.list[runs.count] = run
+      inc runs.count
     result = j2Ok
 
 proc measure(
@@ -255,21 +289,33 @@ proc measure(
   whole = total
   result = j2Ok
 
-proc cutAtPasses(list: BlockSpans, spec: BlockSpec, joined: var BlockBytes) =
-  ## Finds the bytes of each pass in the joined ones. A pass is one segment here, and `split`
-  ## leaves it one span at most.
-  var at = joined.span.offset
-  joined.segmentCount = min(int(spec.passes), MaxPasses)
-  for i in 0 ..< joined.segmentCount:
-    joined.segments[i] = Span(offset: at)
+proc cutSegments(
+    list: BlockSpans, spec: BlockSpec, flags: set[BlockFlag], joined: var BlockBytes
+) =
+  ## Finds the bytes of each segment in the joined ones. The pieces of a segment that several
+  ## packets brought follow one another there.
+  var
+    segmentOf: array[MaxPasses, int]
+    passes = 0
+    at = joined.span.offset
+  joined.segmentCount = 0
+  for run in cuts(flags, 0, min(int(spec.passes), MaxPasses)):
+    for _ in 0 ..< run.passes:
+      segmentOf[passes] = joined.segmentCount
+      inc passes
+    joined.segments[joined.segmentCount] = Span(offset: at)
+    inc joined.segmentCount
   for place in list.chain(spec):
     let
       len = list.links[place].span.len
       pass = int(list.links[place].pass)
     # `add` counts passes by the block's own fields, which a caller can write: only a block as
     # `initBlock` makes it has a segment for each.
-    if pass < joined.segmentCount:
-      joined.segments[pass] = Span(offset: at, len: len)
+    if pass < passes:
+      let i = segmentOf[pass]
+      if joined.segments[i].len == 0:
+        joined.segments[i].offset = at
+      joined.segments[i].len += len
     at += len
 
 proc join*(
@@ -280,8 +326,9 @@ proc join*(
     joined: var BlockBytes,
     budget: var Budget,
 ): J2kStatus {.raises: [].} =
-  ## Gives the block's bytes in one piece for the arithmetic decoder and, when `style` ends a
-  ## segment after every pass, where the bytes of each pass lie. A block with one span or none
+  ## Gives the block's bytes in one piece and, for a style of `severalSegments`, where the bytes
+  ## of each segment lie, also of one that several packets brought. `style` is the one whose
+  ## `split` cut the passes given to `add`. A block with one span or none
   ## is not copied: `joined.span` and the segments then lie in `data`. The storage grows to the
   ## largest block, charged before it grows. Returns `j2CutData` for a span outside `data`,
   ## `j2InvalidRequest` for spans that overlap and together hold more than `data`, and
@@ -302,8 +349,8 @@ proc join*(
     joined.copied = parts > 1
     joined.span = whole
     joined.segmentCount = 0
-    if flagTerminateAll in style.coding.blockFlags:
-      list.cutAtPasses(spec, joined)
+    if severalSegments(style.coding.blockFlags):
+      list.cutSegments(spec, style.coding.blockFlags, joined)
 
 proc release*(joined: var BlockBytes, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the storage and returns its charge to the budget that `join` was given.

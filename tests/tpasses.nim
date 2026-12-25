@@ -8,168 +8,35 @@
 ## storage (`small_blocks_come_back`), and with each condition on the list of segments taken
 ## out alone (`segments_that_do_not_fit`). `a_segment_wiped_out` fails when a pass with an empty
 ## segment goes on with the decoder of the pass before it.
+## For raw passes: `raw_passes_come_back` fails without the bit dropped after FF and with a sign
+## taken as the arithmetic coder's, `raw_segment_cut_short` with zeros after the last byte,
+## `segments_of_raw_passes_that_do_not_fit` without the count of the segments, and
+## `styles_not_built` when a style beside the bypass is no longer refused.
 
 import std/[assertions, bitops, random, sequtils]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
-import ./mqencoder
+import ./[blockencoder, stylepictures]
 
 const
   Ample = high(int64)
   Bands = [LL, HL, LH, HH]
   EachPass = Style(coding: CodingParams(blockFlags: {flagTerminateAll}))
+  Bypass = Style(coding: CodingParams(blockFlags: {flagBypass}))
+  BypassEach = Style(coding: CodingParams(blockFlags: {flagBypass, flagTerminateAll}))
+  RawStyles = [
+    Bypass,
+    BypassEach,
+    Style(coding: CodingParams(blockFlags: {flagBypass, flagPredictable})),
+    Style(
+      coding: CodingParams(blockFlags: {flagBypass, flagPredictable, flagTerminateAll})
+    ),
+  ]
 
-type
-  Source = object ## A block to encode: signed coefficients, row by row.
-    width, height: int
-    band: SubBand
-    values: seq[int64]
-
-  Encoded = object
-    segments: seq[seq[byte]] ## One for the block, or one a pass if each is terminated.
-    known: seq[seq[uint16]]
-      ## For each pass count from zero, how many of the coded planes each coefficient has.
-
-  BlockEncoder = object
-    ## One flag a coefficient. A decoder's packed flags must agree with it.
-    source: Source
-    mq: Encoder
-    significant, visited, refined: seq[bool]
-    known: seq[uint16]
-
-  Bench = object
-    ## What a decoder keeps from block to block, so that every test uses it again.
-    budget: Budget
-    scratch: BlockScratch
-    coeff: Coeff
-
-# The encoder.
-
-func side(enc: BlockEncoder, x, y: int): int =
-  ## 1 or -1 for a significant coefficient by its sign, 0 for another or outside the block.
-  if x in 0 ..< enc.source.width and y in 0 ..< enc.source.height:
-    let i = y * enc.source.width + x
-    if enc.significant[i]:
-      result = if enc.source.values[i] < 0: -1 else: 1
-
-func neighbours(enc: BlockEncoder, x, y: int): Neighbours =
-  Neighbours(
-    horizontal: abs(enc.side(x - 1, y)) + abs(enc.side(x + 1, y)),
-    vertical: abs(enc.side(x, y - 1)) + abs(enc.side(x, y + 1)),
-    diagonal:
-      abs(enc.side(x - 1, y - 1)) + abs(enc.side(x + 1, y - 1)) +
-      abs(enc.side(x - 1, y + 1)) + abs(enc.side(x + 1, y + 1)),
-  )
-
-func label(enc: BlockEncoder, x, y: int): int =
-  enc.neighbours(x, y).context(enc.source.band)
-
-func bitAt(enc: BlockEncoder, i, plane: int): bool =
-  ((abs(enc.source.values[i]) shr plane) and 1) == 1
-
-proc codeSign(enc: var BlockEncoder, x, y: int) =
-  let
-    i = y * enc.source.width + x
-    c = signContext(
-      signContribution(enc.side(x - 1, y), enc.side(x + 1, y)),
-      signContribution(enc.side(x, y - 1), enc.side(x, y + 1)),
-    )
-  enc.mq.encode(c.label, (enc.source.values[i] < 0) xor c.flip)
-  enc.significant[i] = true
-
-proc codeSignificance(enc: var BlockEncoder, x, y, plane: int) =
-  let
-    i = y * enc.source.width + x
-    bit = enc.bitAt(i, plane)
-  enc.mq.encode(enc.label(x, y), bit)
-  if bit:
-    enc.codeSign(x, y)
-  inc enc.known[i]
-
-iterator scan(source: Source): tuple[x, y: int] =
-  for top in countup(0, source.height - 1, 4):
-    for x in 0 ..< source.width:
-      for y in top ..< min(top + 4, source.height):
-        yield (x, y)
-
-proc propagate(enc: var BlockEncoder, plane: int) =
-  for (x, y) in enc.source.scan:
-    let i = y * enc.source.width + x
-    if not enc.significant[i] and enc.label(x, y) != 0:
-      enc.codeSignificance(x, y, plane)
-      enc.visited[i] = true
-
-proc refine(enc: var BlockEncoder, plane: int) =
-  for (x, y) in enc.source.scan:
-    let i = y * enc.source.width + x
-    if enc.significant[i] and not enc.visited[i]:
-      let context =
-        refinementContext(not enc.refined[i], enc.neighbours(x, y) != Neighbours())
-      enc.mq.encode(context, enc.bitAt(i, plane))
-      enc.refined[i] = true
-      inc enc.known[i]
-
-func startsRun(enc: BlockEncoder, x, y: int): bool =
-  result = y mod 4 == 0 and y + 4 <= enc.source.height
-  if result:
-    for row in y ..< y + 4:
-      let i = row * enc.source.width + x
-      if enc.significant[i] or enc.visited[i] or enc.label(x, row) != 0:
-        return false
-
-proc cleanUp(enc: var BlockEncoder, plane: int) =
-  var done = 0 # Rows of the column that a run has settled.
-  for (x, y) in enc.source.scan:
-    let i = y * enc.source.width + x
-    if y mod 4 == 0:
-      done = 0
-    if enc.startsRun(x, y):
-      while done < 4 and not enc.bitAt(i + done * enc.source.width, plane):
-        inc done
-      enc.mq.encode(RunLengthContext, done < 4)
-      for row in 0 ..< min(done + 1, 4):
-        inc enc.known[i + row * enc.source.width]
-      if done < 4:
-        enc.mq.encode(UniformContext, (done and 2) != 0)
-        enc.mq.encode(UniformContext, (done and 1) != 0)
-        enc.codeSign(x, y + done)
-        inc done
-    if y mod 4 >= done:
-      if not enc.significant[i] and not enc.visited[i]:
-        enc.codeSignificance(x, y, plane)
-    enc.visited[i] = false
-
-proc endPass(enc: var BlockEncoder, style: Style, encoded: var Encoded) =
-  encoded.known.add enc.known
-  if flagTerminateAll in style.coding.blockFlags:
-    encoded.segments.add enc.mq.finish()
-    enc.mq.start() # The contexts stay as they are.
-
-func bytes(encoded: Encoded): seq[byte] =
-  encoded.segments.concat
-
-proc encode(source: Source, planes: int, style = Style()): Encoded =
-  ## Codes the lowest `planes` planes, all passes of them.
-  let area = source.width * source.height
-  var enc = BlockEncoder(
-    source: source,
-    significant: newSeq[bool](area),
-    visited: newSeq[bool](area),
-    refined: newSeq[bool](area),
-    known: newSeq[uint16](area),
-  )
-  enc.mq.resetContexts()
-  enc.mq.start()
-  result.known.add enc.known
-  for plane in countdown(planes - 1, 0):
-    if plane < planes - 1:
-      enc.propagate(plane)
-      enc.endPass(style, result)
-      enc.refine(plane)
-      enc.endPass(style, result)
-    enc.cleanUp(plane)
-    enc.endPass(style, result)
-  if result.segments.len == 0:
-    result.segments.add enc.mq.finish()
+type Bench = object
+  ## What a decoder keeps from block to block, so that every test uses it again.
+  budget: Budget
+  scratch: BlockScratch
+  coeff: Coeff
 
 # The blocks.
 
@@ -211,33 +78,59 @@ proc decode(
     spec, style, data, joined, bench.scratch, bench.coeff, bench.budget, feature
   )
 
-proc joinSegments(
-    spec: BlockSpec, segments: openArray[seq[byte]], data: var seq[byte]
+proc joinPackets(
+    spec: BlockSpec,
+    segments: openArray[seq[byte]],
+    style: Style,
+    cuts: openArray[int],
+    data: var seq[byte],
 ): BlockBytes =
   ## Lays the segments of the block's passes into `data`, with bytes of something else around
-  ## each, and joins them as a decoder of packets would.
+  ## each piece, and joins them as a decoder of packets would. A packet ends before each pass
+  ## of `cuts`, in ascending order, and after the last. One that ends inside a segment takes
+  ## half of the bytes left of it.
   var
     budget: Budget
     list: BlockSpans
     fed = spec
+    runs: Runs
+    feature: J2kFeature
+    segment, at = 0 # The segment at hand, and how many of its bytes are used.
   doAssert initBudget(Ample, 0, 0, budget) == j2Ok
   fed.passes = 0
-  for segment in segments[0 ..< spec.passes]:
-    data.add [0x5A'u8, 0xA5]
-    doAssert list.add(fed, 1, Span(offset: data.len, len: segment.len), budget) == j2Ok
-    data.add segment
-  doAssert list.join(fed, EachPass, data, result, budget) == j2Ok
+  for stop in @cuts & int(spec.passes):
+    if stop > fed.passes:
+      doAssert split(style, fed.passes, stop - fed.passes, runs, feature) == j2Ok
+      for run in runs.list[0 ..< runs.count]:
+        let left = segments[segment].len - at
+        var len = left
+        # The last piece of all takes the rest, also when its segment does not end there.
+        if not run.ends and fed.passes + run.passes < spec.passes:
+          len = left div 2
+        data.add [0x5A'u8, 0xA5]
+        doAssert list.add(fed, run.passes, Span(offset: data.len, len: len), budget) ==
+          j2Ok
+        data.add segments[segment].toOpenArray(at, at + len - 1)
+        at += len
+        if run.ends:
+          inc segment
+          at = 0
+  doAssert list.join(fed, style, data, result, budget) == j2Ok
 
-proc decodeEach(
-    bench: var Bench, spec: BlockSpec, segments: openArray[seq[byte]]
+proc decodeSegments(
+    bench: var Bench,
+    spec: BlockSpec,
+    segments: openArray[seq[byte]],
+    style = EachPass,
+    cuts: openArray[int] = [],
 ): J2kStatus =
-  ## Decodes a block whose passes are terminated one by one.
+  ## Decodes a block of several segments, brought by one packet or cut into more.
   var
     data: seq[byte]
     feature: J2kFeature
-  let joined = spec.joinSegments(segments, data)
+  let joined = spec.joinPackets(segments, style, cuts, data)
   decodeBlock(
-    spec, EachPass, data, joined, bench.scratch, bench.coeff, bench.budget, feature
+    spec, style, data, joined, bench.scratch, bench.coeff, bench.budget, feature
   )
 
 proc values(coeff: Coeff): seq[int64] =
@@ -294,7 +187,7 @@ proc roundTrip(
 
     let terminated = source.encode(planes, EachPass)
     doAssert terminated.segments.len == maxPasses(planes)
-    doAssert bench.decodeEach(spec, terminated.segments) == j2Ok
+    doAssert bench.decodeSegments(spec, terminated.segments) == j2Ok
     bench.check(source, spec, terminated, "each pass, " & name)
     doAssert bench.coeff.values == source.values, "each pass, " & name
 
@@ -339,7 +232,7 @@ block cut_after_each_pass:
         let spec = source.makeSpec(37, 37 - planes, passes)
         doAssert bench.decode(spec, bytes) == j2Ok
         bench.check(source, spec, encoded, name)
-        doAssert bench.decodeEach(spec, terminated.segments) == j2Ok
+        doAssert bench.decodeSegments(spec, terminated.segments) == j2Ok
         bench.check(source, spec, terminated, "each pass, " & name)
 
 block more_passes_than_planes:
@@ -411,7 +304,7 @@ block a_segment_wiped_out:
         for left in [@[], whole[0 ..< whole.len div 2], newSeq[byte](whole.len)]:
           var segments = encoded.segments
           segments[lost] = left
-          doAssert bench.decodeEach(spec, segments) == j2Ok
+          doAssert bench.decodeSegments(spec, segments) == j2Ok
           bench.coeff.checkBefore(source, encoded, planes, lost)
           damaged += int(bench.coeff.values != source.values)
           if lost mod 3 == 2:
@@ -422,9 +315,9 @@ block a_segment_wiped_out:
         # T.800 D.4.1: a pass without bytes starts anew too, and finds ones.
         var segments = encoded.segments
         segments[lost] = @[]
-        doAssert bench.decodeEach(spec, segments) == j2Ok
+        doAssert bench.decodeSegments(spec, segments) == j2Ok
         segments[lost] = @[0xFF'u8, 0xFF]
-        doAssert filled.decodeEach(spec, segments) == j2Ok
+        doAssert filled.decodeSegments(spec, segments) == j2Ok
         doAssert bench.coeff == filled.coeff, "empty segment " & $lost
   doAssert damaged > 0, "a lost segment does lose something"
 
@@ -456,7 +349,7 @@ block any_bytes_end:
           let stop = min(at + max(rng.rand(-20 .. 60), 0), bytes.len)
           segment = bytes[at ..< stop]
           at = stop
-        doAssert bench.decodeEach(spec, segments) == j2Ok
+        doAssert bench.decodeSegments(spec, segments) == j2Ok
       else:
         doAssert bench.decode(spec, bytes) == j2Ok
       for i in 0 ..< width * height:
@@ -508,7 +401,7 @@ block segments_that_do_not_fit:
   var
     spec = source.makeSpec(3, 0, 7)
     data: seq[byte]
-  let good = spec.joinSegments(encoded.segments, data)
+  let good = spec.joinPackets(encoded.segments, EachPass, [], data)
 
   proc status(joined: BlockBytes, style = EachPass): J2kStatus =
     var
@@ -553,6 +446,186 @@ block segments_that_do_not_fit:
   joined.segmentCount = 118
   doAssert status(joined) == j2InvalidRequest
 
+proc rawRoundTrip(
+    bench: var Bench, source: Source, planes: int, styles: openArray[Style]
+) =
+  let spec = source.makeSpec(37, 37 - planes, maxPasses(planes))
+  for style in styles:
+    let
+      encoded = source.encode(planes, style)
+      name =
+        $source.width & "x" & $source.height & " " & $source.band & ", planes " & $planes &
+        " " & $style.coding.blockFlags
+    doAssert bench.decodeSegments(spec, encoded.segments, style) == j2Ok
+    bench.check(source, spec, encoded, name)
+    doAssert bench.coeff.values == source.values, name
+
+block raw_passes_come_back:
+  # T.800 D.6, with and without a segment for each pass, and both ways of padding.
+  var
+    rng = initRand(11)
+    bench = initBench()
+  for (width, height) in [(1, 1), (9, 1), (5, 2), (7, 3), (3, 5), (5, 11), (17, 9)]:
+    for band in Bands:
+      for planes in [1, 4, 5, 6, 9, 37]:
+        for (percent, even) in [(50, true), (3, true), (100, false), (0, true)]:
+          let source = rng.makeSource(width, height, planes, band, percent, even)
+          bench.rawRoundTrip(source, planes, RawStyles)
+  for (width, height, planes) in [(64, 64, 7), (4096, 1, 7), (64, 64, 37)]:
+    let source = rng.makeSource(width, height, planes, HL, 50, true)
+    bench.rawRoundTrip(source, planes, [Bypass, BypassEach])
+
+block raw_passes_begin_after_ten:
+  # Every number of passes, and so ten, eleven, twelve and thirteen. The first ten decode with
+  # the arithmetic coder as in the default style, whose bytes for them are the same.
+  var
+    rng = initRand(12)
+    bench = initBench()
+  for (width, height) in [(6, 1), (6, 2), (6, 3), (13, 10)]:
+    let
+      source = rng.makeSource(width, height, 7, LH, 60, true)
+      shifted = Source(
+        width: width, height: height, band: LH, values: source.values.mapIt(it div 8)
+      )
+    for style in RawStyles:
+      let encoded = source.encode(7, style)
+      doAssert encoded.segments.len ==
+        (if flagTerminateAll in style.coding.blockFlags: 19 else: 7)
+      if flagTerminateAll notin style.coding.blockFlags:
+        doAssert encoded.segments[0] == shifted.encode(4).bytes
+      for passes in 0 .. 19:
+        let spec = source.makeSpec(37, 30, passes)
+        doAssert bench.decodeSegments(spec, encoded.segments, style) == j2Ok
+        bench.check(source, spec, encoded, "after ten, " & $style.coding.blockFlags)
+
+block raw_segments_in_several_packets:
+  # Cut at every pass, over one, two and three packets.
+  var
+    rng = initRand(13)
+    bench = initBench()
+  let source = rng.makeSource(11, 7, 7, HL, 60, true)
+  for style in RawStyles:
+    let encoded = source.encode(7, style)
+    for passes in [10, 11, 12, 13, 16, 19]:
+      let spec = source.makeSpec(7, 0, passes)
+      for first in 0 .. passes:
+        for second in first .. passes:
+          let name = "cut at " & $first & " and " & $second
+          doAssert bench.decodeSegments(spec, encoded.segments, style, [first, second]) ==
+            j2Ok
+          bench.check(source, spec, encoded, name)
+
+func isRawSegment(segment: int, style: Style): bool =
+  ## T.800 Table D.9, for a block of more than ten passes.
+  if flagTerminateAll in style.coding.blockFlags:
+    segment >= 10 and segment mod 3 != 0
+  else:
+    segment mod 2 == 1
+
+block raw_bytes_after_ff:
+  # The bit after FF is dropped, whatever it is: an encoder writes zero (T.800 D.6).
+  var
+    rng = initRand(14)
+    bench = initBench()
+    stuffed = 0
+  for style in RawStyles:
+    let
+      source = rng.makeSource(64, 64, 9, HH, 80, false)
+      spec = source.makeSpec(9, 0, maxPasses(9))
+    var segments = source.encode(9, style).segments
+    for i, segment in segments.mpairs:
+      if i.isRawSegment(style):
+        doAssert segment.len == 0 or segment[^1] != 0xFF
+        for at in 1 ..< segment.len:
+          # A byte 7F would itself become FF, and the bit after it be dropped.
+          if segment[at - 1] == 0xFF and segment[at] != 0x7F:
+            doAssert segment[at] < 0x7F
+            segment[at] = segment[at] or 0x80
+            inc stuffed
+    doAssert bench.decodeSegments(spec, segments, style) == j2Ok
+    doAssert bench.coeff.values == source.values, $style.coding.blockFlags
+  doAssert stuffed > 20, "the blocks hold FF"
+
+block raw_segment_cut_short:
+  # Ones follow the last byte, as if bytes FF stood there (T.800 D.6 note 2 and D.4.1). Other
+  # bytes do follow it in the data, and none of them is taken.
+  var
+    rng = initRand(15)
+    bench = initBench()
+    filled = initBench()
+    damaged, endsInFF = 0
+  var source = rng.makeSource(12, 7, 7, LL, 90, false)
+  # Ones in the raw planes of the first rows, so that their refinement holds FF.
+  for value in source.values.toOpenArray(0, 47).mitems:
+    value = (if value < 0: -(abs(value) or 7) else: value or 7)
+  for style in [Bypass, BypassEach]:
+    let
+      encoded = source.encode(7, style)
+      spec = source.makeSpec(7, 0, maxPasses(7))
+      each = flagTerminateAll in style.coding.blockFlags
+    for lost, whole in encoded.segments:
+      for left in 0 ..< whole.len:
+        var segments = encoded.segments
+        segments[lost] = whole[0 ..< left]
+        doAssert bench.decodeSegments(spec, segments, style) == j2Ok
+        segments[lost].add repeat(0xFF'u8, 40) # More than the passes have bits for.
+        doAssert filled.decodeSegments(spec, segments, style) == j2Ok
+        doAssert bench.coeff == filled.coeff, "segment " & $lost & " cut at " & $left
+        let first =
+          if each or lost == 0:
+            lost
+          else:
+            10 + 3 * ((lost - 1) div 2) + 2 * ((lost - 1) mod 2)
+        bench.coeff.checkBefore(source, encoded, 7, first)
+        damaged += int(bench.coeff.values != source.values)
+        endsInFF +=
+          int(lost.isRawSegment(style) and left > 0 and whole[left - 1] == 0xFF)
+  doAssert damaged > 0, "a cut segment does lose something"
+  doAssert endsInFF > 0, "FF as the last byte is among the cuts"
+
+block segments_of_raw_passes_that_do_not_fit:
+  let
+    source = Source(width: 2, height: 2, values: @[45'i64, -33, 0, 62])
+    encoded = source.encode(6, Bypass)
+    spec = source.makeSpec(6, 0, 14)
+  var data: seq[byte]
+  let good = spec.joinPackets(encoded.segments, Bypass, [], data)
+
+  proc status(joined: BlockBytes, style = Bypass): J2kStatus =
+    var
+      bench = initBench()
+      feature: J2kFeature
+    result = decodeBlock(
+      spec, style, data, joined, bench.scratch, bench.coeff, bench.budget, feature
+    )
+    doAssert result == j2Ok or bench.coeff == Coeff()
+
+  # Passes 0 to 9, 10 and 11, 12, and 13 without its second.
+  doAssert good.segmentCount == 4
+  doAssert status(good) == j2Ok
+  doAssert status(good, Style()) == j2InvalidRequest
+  doAssert status(good, BypassEach) == j2InvalidRequest, "fourteen are needed"
+  for count in [low(int), -1, 0, 3]:
+    var joined = good
+    joined.segmentCount = count
+    doAssert status(joined) == j2InvalidRequest, "count " & $count
+  for i in 0 .. 3:
+    var joined = good
+    joined.segments[i] = Span(offset: good.span.len, len: 1)
+    doAssert status(joined) == j2InvalidRequest, "segment " & $i
+
+block pictures_with_several_segments_a_block:
+  # OpenJPEG's encoder made them, and its decoder the samples they are held against.
+  var tally: Tally
+  for name in [
+    "grey53bypass", "grey53bypass64", "grey53bypasslayers", "grey53bypasstermall",
+    "grey53termall", "grey53termalllayers",
+  ]:
+    checkPicture(name & ".j2k", tally)
+  doAssert tally.blocks > 0 and tally.rawPasses > 0
+  doAssert tally.segmentsOfTwoPackets > 0, "a raw pair that two packets bring"
+  doAssert {1'u8, 2, 3} <= tally.heights, "blocks of one to three rows"
+
 block styles_not_built:
   proc refused(coding: CodingParams): J2kFeature =
     var bench = initBench(0, 0)
@@ -569,13 +642,20 @@ block styles_not_built:
     ) == j2UnsupportedFeature
     doAssert result in PassesUnsupportedFeatures
 
-  doAssert refused(CodingParams(blockFlags: {flagBypass})) == j2fBypass
   doAssert refused(CodingParams(blockFlags: {flagReset})) == j2fReset
-  doAssert refused(CodingParams(blockFlags: {flagBypass, flagTerminateAll})) == j2fBypass
   doAssert refused(CodingParams(blockFlags: {flagReset, flagTerminateAll})) == j2fReset
   doAssert refused(CodingParams(blockFlags: {flagCausal})) == j2fVerticallyCausal
   doAssert refused(CodingParams(blockFlags: {flagSegmentation})) ==
     j2fSegmentationSymbols
+  # Raw passes do not hide what else the style asks for.
+  for flags in [{flagBypass}, {flagBypass, flagTerminateAll, flagPredictable}]:
+    for (flag, feature) in [
+      (flagReset, j2fReset),
+      (flagCausal, j2fVerticallyCausal),
+      (flagSegmentation, j2fSegmentationSymbols),
+    ]:
+      doAssert refused(CodingParams(blockFlags: flags + {flag})) == feature
+  doAssert j2fBypass notin PassesUnsupportedFeatures
   doAssert refused(CodingParams(blockCoder: blockHt)) == j2fHighThroughput
   doAssert refused(CodingParams(blockCoder: blockHtMixed)) == j2fHighThroughput
 

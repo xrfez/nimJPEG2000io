@@ -11,6 +11,12 @@
 ## keeps an old count. Without its bounds, on the count and on the pass of a span,
 ## `more_passes_than_a_block_can_have` writes past the list. `full_list` fails without the
 ## refusal of more spans than a link can name, and with one more or one less.
+## `bypass_ends_what_the_table_ends` fails with raw passes from another pass than the eleventh,
+## and with any end of Table D.9 moved. `segments_of_raw_passes` fails when a segment keeps only
+## its last piece, begins at it, or takes the bytes of passes the block no longer counts.
+## `split_far_from_the_start` ends in an overflow without the bound on `first`.
+## `more_passes_than_a_packet_can_bring` ends in a RangeDefect without the bound on the passes of
+## one call, and in an overflow without the bound on their sum or with planes counted in int16.
 
 import std/[assertions, importutils, sequtils]
 import nimJPEG2000io/[budget, coding, segments, tables, types]
@@ -128,6 +134,53 @@ block termination_ends_every_pass:
         for i in 0 ..< count:
           doAssert runs.list[i] == Run(passes: 1, raw: false, ends: true)
 
+func bypassTable(each: bool): seq[tuple[raw, ends: bool]] =
+  ## T.800 Table D.9 written out for more passes than any call can name: the bit-planes from 1,
+  ## with one pass in the first. Under `each` every pass ends its segment (T.800 D.6).
+  for plane in 1 .. 120:
+    if plane > 1:
+      result.add (raw: plane >= 5, ends: each) # Significance propagation.
+      result.add (raw: plane >= 5, ends: each or plane >= 5) # Magnitude refinement.
+    result.add (raw: false, ends: each or plane >= 4) # Clean-up.
+
+block bypass_ends_what_the_table_ends:
+  var
+    runs: Runs
+    feature: J2kFeature
+  for each in [false, true]:
+    let table = bypassTable(each)
+    var flags = {flagBypass, flagPredictable}
+    if each:
+      flags.incl flagTerminateAll
+    let style = Style(coding: CodingParams(blockFlags: flags))
+    for first in 0 .. 120:
+      for count in 1 .. 164:
+        doAssert split(style, first, count, runs, feature) == j2Ok
+        var at = first
+        for run in runs.list[0 ..< runs.count]:
+          let name = $first & "+" & $count & " at " & $at
+          doAssert run.passes > 0, name
+          # Whole up to its last pass, of one kind, and it ends where the table does.
+          for pass in at ..< at + run.passes:
+            doAssert table[pass].raw == run.raw, name
+            if pass < at + run.passes - 1:
+              doAssert not table[pass].ends, name
+          at += run.passes
+          doAssert run.ends == table[at - 1].ends, name
+          doAssert run.ends or at == first + count, name
+        doAssert at == first + count
+
+block split_far_from_the_start:
+  # `first` is any number: nothing may overflow.
+  var
+    runs: Runs
+    feature: J2kFeature
+  for flags in [{}, {flagBypass}, {flagTerminateAll}, {flagBypass, flagTerminateAll}]:
+    let style = Style(coding: CodingParams(blockFlags: flags))
+    doAssert split(style, high(int) - 164, 164, runs, feature) == j2Ok
+    doAssert split(style, high(int) - 163, 164, runs, feature) == j2InvalidRequest
+    doAssert split(style, high(int), 1, runs, feature) == j2InvalidRequest
+
 block split_outside_the_syntax:
   var
     runs = Runs(count: 5)
@@ -143,8 +196,7 @@ block styles_not_built:
     doAssert runs.count == 5
     doAssert result in SegmentsUnsupportedFeatures
 
-  doAssert refused(CodingParams(blockFlags: {flagBypass})) == j2fBypass
-  doAssert refused(CodingParams(blockFlags: {flagBypass, flagTerminateAll})) == j2fBypass
+  doAssert j2fBypass notin SegmentsUnsupportedFeatures
   doAssert refused(CodingParams(blockCoder: blockHt)) == j2fHighThroughput
   doAssert refused(CodingParams(blockCoder: blockHtMixed)) == j2fHighThroughput
 
@@ -199,7 +251,7 @@ block most_passes:
       if most > 0:
         doAssert list.add(spec, most, Span(len: 1), budget) == j2Ok
       doAssert list.add(spec, 1, Span(len: 1), budget) == j2BadPacket
-      doAssert list.add(spec, high(int), Span(len: 1), budget) == j2BadPacket
+      doAssert list.add(spec, high(int), Span(len: 1), budget) == j2InvalidRequest
       doAssert spec.passes == most
 
 block block_bounds:
@@ -490,6 +542,68 @@ block segments_of_a_single_span:
   let before = joint
   doAssert list.join(spec, EachPass, data.toOpenArray(0, 32), joint, budget) == j2CutData
   doAssert joint == before, "a refusal leaves the segments alone"
+
+block segments_of_raw_passes:
+  # Bypass alone: passes 0 to 9 in one segment, 10 and 11, 12, 13 and 14, 15. Each packet
+  # brings a pass or more, some without a byte, and segments come in up to three pieces.
+  const Bypass = Style(coding: CodingParams(blockFlags: {flagBypass}))
+  let data = numbered(200)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    spec = makeBlock(4, 4, 37)
+    expected: seq[seq[byte]]
+  for (passes, offset, len, segment) in [
+    (4, 10, 3, 0),
+    (1, 20, 0, 0),
+    (5, 30, 2, 0),
+    (1, 40, 0, 1),
+    (1, 50, 4, 1),
+    (1, 60, 0, 2),
+    (1, 70, 1, 3),
+    (1, 80, 5, 3),
+    (1, 90, 2, 4),
+    (1, 100, 6, 5),
+  ]:
+    doAssert list.add(spec, passes, Span(offset: offset, len: len), budget) == j2Ok
+    if segment == expected.len:
+      expected.add @[]
+    expected[segment].add data[offset ..< offset + len]
+    doAssert list.join(spec, Bypass, data, joint, budget) == j2Ok
+    doAssert joint.segmentsOf(data) == expected, "after pass " & $spec.passes
+    doAssert joint.joined(data) == expected.concat
+  # The count of passes is the caller's to write: later ones have no segment then.
+  var fewer = spec
+  fewer.passes = 11
+  doAssert list.join(fewer, Bypass, data, joint, budget) == j2Ok
+  doAssert joint.segmentsOf(data) == @[expected[0], @[]]
+  # One segment a pass, though the bytes are the same.
+  let both = Style(coding: CodingParams(blockFlags: {flagBypass, flagTerminateAll}))
+  doAssert list.join(spec, both, data, joint, budget) == j2Ok
+  doAssert joint.segmentCount == spec.passes
+
+block more_passes_than_a_packet_can_bring:
+  # A hand-made block with room for 98,299 passes: neither one call nor many overflow its count.
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    spec = makeBlock(4, 4, 37)
+  spec.planes = high(int16)
+  for passes in [165, 40_000, high(int)]:
+    doAssert list.add(spec, passes, Span(len: 1), budget) == j2InvalidRequest, $passes
+  doAssert spec.passes == 0 and list.spansOf(spec).len == 0
+  for _ in 0 ..< high(int16) div 164:
+    doAssert list.add(spec, 164, Span(), budget) == j2Ok
+  doAssert list.add(spec, 164, Span(), budget) == j2BadPacket
+  doAssert list.add(spec, high(int16) mod 164, Span(), budget) == j2Ok
+  doAssert spec.passes == high(int16)
+  doAssert list.add(spec, 1, Span(), budget) == j2BadPacket
+  # Nor does the count of its planes.
+  spec = makeBlock(4, 4, 37)
+  spec.planes = high(int16)
+  spec.zeroPlanes = low(int16)
+  doAssert list.add(spec, 1, Span(), budget) == j2Ok
 
 block more_passes_than_a_block_can_have:
   # `passes` is the caller's to write: the list ends at the most any block has.

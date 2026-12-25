@@ -7,6 +7,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
 - `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C).
+- `rawbits.nim` reads the stuffed bits of one bounded raw segment, which bypasses the arithmetic coder (T.800 D.6).
 - `types.nim` defines the public options, image information, outcomes, and
   messages, plus byte spans.
 - `budget.nim` checks count arithmetic and enforces limits on live bytes, work, and output samples.
@@ -23,7 +24,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD, COC, QCD and QCC, keeps the settings of single components in two lists sorted once a header, and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
-- `segments.nim` holds what a code-block consists of: its byte spans, where each codeword segment lies in them, and its decoded coefficients.
+- `segments.nim` holds what a code-block consists of: its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
 - `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
@@ -37,6 +38,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   precincts and blocks it needs.
 - `passes.nim` decodes the coding passes of one code-block into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
+- `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
+- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes, transformed, level shifted, rounded and clipped to the depth and sign of their channel, at their place in the caller's buffer.
 

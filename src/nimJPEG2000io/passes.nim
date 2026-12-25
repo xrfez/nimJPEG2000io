@@ -1,9 +1,9 @@
 ## Decodes the coding passes of one code-block into signs and magnitudes (T.800 Annex D).
 
-import ./[budget, coding, mq, segments, tables, types]
+import ./[budget, coding, mq, rawbits, segments, source, tables, types]
 
 const PassesUnsupportedFeatures* =
-  {j2fBypass, j2fReset, j2fVerticallyCausal, j2fSegmentationSymbols, j2fHighThroughput}
+  {j2fReset, j2fVerticallyCausal, j2fSegmentationSymbols, j2fHighThroughput}
   ## The features this module refuses.
 
 # The passes visit stripes of four rows, and in them column by column (T.800 D.1). One word
@@ -42,6 +42,8 @@ type
   BlockScratch* = object
     ## What decoding a block needs beside its coefficients. Keep one and use it for every block.
     flags: seq[uint32]
+
+  Coder = Mq | RawBits ## What a pass takes its bits from.
 
   Area = object
     width, height: int
@@ -108,6 +110,16 @@ proc noteSignificant(
     flags[word] or (OwnInLine shl shift) or (uint32(negative) shl (SignBits + line))
   flags[word + 1] = flags[word + 1] or (LeftOfLine shl shift)
 
+proc decision(raw: var RawBits, context: MqContext): bool {.inline.} =
+  ## Takes the place of the arithmetic coder's, without a context (T.800 D.6).
+  raw.bit()
+
+proc decodeSign(
+    raw: var RawBits, flags: openArray[uint32], word, row: int
+): bool {.inline.} =
+  ## True for negative: the bit itself, which no neighbour predicts (T.800 D-2).
+  raw.bit()
+
 proc decodeSign(mq: var Mq, flags: openArray[uint32], word, row: int): bool {.inline.} =
   ## True for negative (T.800 D.3.2).
   let
@@ -124,8 +136,8 @@ proc decodeSign(mq: var Mq, flags: openArray[uint32], word, row: int): bool {.in
     context = signContext(horizontal, vertical)
   result = mq.decision(context.label) xor context.flip
 
-proc becomeSignificant(
-    mq: var Mq,
+proc becomeSignificant[C: Coder](
+    coder: var C,
     flags: var openArray[uint32],
     negative: var openArray[bool],
     magnitude: var openArray[int64],
@@ -135,7 +147,7 @@ proc becomeSignificant(
 ) {.inline.} =
   ## Decodes the sign that follows a coefficient's first one bit, and records both.
   let
-    sign = mq.decodeSign(flags, column.word, row)
+    sign = coder.decodeSign(flags, column.word, row)
     i = column.first + row * area.width
   negative[i] = sign
   magnitude[i] = 1'i64 shl plane
@@ -146,8 +158,8 @@ proc becomeSignificant(
   elif row == RowsPerStripe - 1:
     flags.noteSignificant(column.word + area.stride, 0, sign)
 
-proc propagateSignificance(
-    coder: var Mq,
+proc propagateSignificance[C: Coder](
+    coder: var C,
     flags: var openArray[uint32],
     negative: var openArray[bool],
     magnitude: var openArray[int64],
@@ -156,20 +168,20 @@ proc propagateSignificance(
     plane: int,
 ) =
   ## Decodes the insignificant coefficients that have a significant neighbour (T.800 D.3.1).
-  var mq = coder # A copy of its own costs a pass fewer loads and stores.
+  var bits = coder # A copy of its own costs a pass fewer loads and stores.
   for column in area.columns:
     if (flags[column.word] and AnySignificant) != 0:
       for row in 0 ..< column.rows:
         # Read again for each row: the one above may just have become significant.
         let window = flags[column.word].window(row)
         if (window and Self) == 0 and (window and Around) != 0:
-          if mq.decision(int(WindowContexts[band][int(window)])):
-            mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
+          if bits.decision(int(WindowContexts[band][int(window)])):
+            bits.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
           flags[column.word] = flags[column.word] or visited(row)
-  coder = mq
+  coder = bits
 
-proc refineMagnitude(
-    coder: var Mq,
+proc refineMagnitude[C: Coder](
+    coder: var C,
     flags: var openArray[uint32],
     magnitude: var openArray[int64],
     area: Area,
@@ -177,7 +189,7 @@ proc refineMagnitude(
 ) =
   ## Decodes one more bit of each coefficient that was significant before this plane
   ## (T.800 D.3.3).
-  var mq = coder
+  var bits = coder
   for column in area.columns:
     var word = flags[column.word]
     if (word and AnySignificant) != 0:
@@ -187,12 +199,12 @@ proc refineMagnitude(
           let
             context =
               refinementContext((word and refined(row)) == 0, (window and Around) != 0)
-            bit = mq.decision(context)
+            bit = bits.decision(context)
             i = column.first + row * area.width
           magnitude[i] = magnitude[i] or (int64(bit) shl plane)
           word = word or refined(row)
       flags[column.word] = word
-  coder = mq
+  coder = bits
 
 proc cleanUp(
     coder: var Mq,
@@ -272,8 +284,6 @@ func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
   result = true
   if coding.blockCoder != blockMq:
     feature = j2fHighThroughput
-  elif flagBypass in coding.blockFlags:
-    feature = j2fBypass
   elif flagReset in coding.blockFlags:
     feature = j2fReset
   elif flagCausal in coding.blockFlags:
@@ -283,55 +293,91 @@ func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
   else:
     result = false
 
-func covers(joined: BlockBytes, passes: int): bool =
-  ## Whether each pass has a segment inside `joined.span`, which itself lies in its bytes.
-  result = passes <= min(joined.segmentCount, joined.segments.len)
-  if result:
-    let stop = joined.span.offset + joined.span.len
-    for i in 0 ..< passes:
-      let segment = joined.segments[i]
-      if segment.offset < joined.span.offset or segment.len < 0 or
-          segment.len > stop - segment.offset:
-        return false
+func covers(joined: BlockBytes, flags: set[BlockFlag], passes: int): bool =
+  ## Whether each segment of the passes lies inside `joined.span`, which itself lies in its
+  ## bytes.
+  let stop = joined.span.offset + joined.span.len
+  var i = 0
+  for _ in cuts(flags, 0, passes):
+    if i >= min(joined.segmentCount, joined.segments.len):
+      return false
+    let segment = joined.segments[i]
+    if segment.offset < joined.span.offset or segment.len < 0 or
+        segment.len > stop - segment.offset:
+      return false
+    inc i
+  result = true
 
-proc start(
-    mq: var Mq, data: openArray[byte], joined: BlockBytes, segment: Span
-): J2kStatus =
-  ## Starts a segment in the storage or in the data, wherever the block's bytes are.
+func checkSpan(data: openArray[byte], joined: BlockBytes): J2kStatus =
+  ## Whether the block's bytes lie where `joined` says, in the storage or in the data.
+  var cursor: Cursor
   if joined.copied:
-    mq.start(joined.storage, segment)
+    initCursor(joined.storage, joined.span.offset, joined.span.len, cursor)
   else:
-    mq.start(data, segment)
+    initCursor(data, joined.span.offset, joined.span.len, cursor)
+
+proc start[C: Coder](
+    coder: var C, data: openArray[byte], joined: BlockBytes, segment: Span
+) =
+  ## Starts a segment that was checked to lie in the block's bytes, so this cannot fail.
+  if joined.copied:
+    discard coder.start(joined.storage, segment)
+  else:
+    discard coder.start(data, segment)
 
 proc decodePasses(
-    mq: var Mq,
     data: openArray[byte],
     joined: BlockBytes,
-    eachPass: bool,
+    flags: set[BlockFlag],
     scratch: var BlockScratch,
     coeff: var Coeff,
     spec: BlockSpec,
     passes: int,
 ) =
-  ## Decodes from the segment `mq` has started, or with `eachPass` every pass from its own.
-  let
-    area = initArea(spec)
-    top = spec.planes - spec.zeroPlanes - 1
-  for pass in 0 ..< passes:
-    # The first plane has a cleanup pass only, each other one all three (T.800 D.3).
-    let plane = top - (pass + 2) div 3
-    if eachPass:
-      # `covers` found the segment inside the bytes, so this cannot fail. The contexts stay.
-      discard mq.start(data, joined, joined.segments[pass])
-    case pass mod 3
-    of 0:
-      mq.cleanUp(scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane)
-    of 1:
-      mq.propagateSignificance(
-        scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
-      )
+  ## Decodes the passes segment by segment, each from its own bytes. The contexts of the
+  ## arithmetic coder go on from one to the next.
+  let area = initArea(spec)
+  var
+    mq: Mq
+    raw: RawBits
+    segment, pass = 0
+    plane = spec.planes - spec.zeroPlanes - 1
+  mq.resetContexts()
+  for run in cuts(flags, 0, passes):
+    let bytes =
+      if severalSegments(flags):
+        joined.segments[segment]
+      else:
+        joined.span
+    if run.raw:
+      raw.start(data, joined, bytes)
     else:
-      mq.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
+      mq.start(data, joined, bytes)
+    for _ in 0 ..< run.passes:
+      # The first plane has a cleanup pass only, each other one all three (T.800 D.3), so it
+      # begins with significance propagation.
+      case pass mod 3
+      of 0:
+        mq.cleanUp(
+          scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
+        )
+      of 1:
+        dec plane
+        if run.raw:
+          raw.propagateSignificance(
+            scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
+          )
+        else:
+          mq.propagateSignificance(
+            scratch.flags, coeff.negative, coeff.magnitude, area, spec.band, plane
+          )
+      else:
+        if run.raw:
+          raw.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
+        else:
+          mq.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
+      inc pass
+    inc segment
   scratch.flags.countKnown(coeff.known, area, spec.zeroPlanes, passes)
 
 proc decodeBlock*(
@@ -348,44 +394,42 @@ proc decodeBlock*(
   ## given, `joined` is what it returned.
   ##
   ## Passes beyond those the block's planes have are ignored. Bytes that end before the passes
-  ## do are no error: the arithmetic decoder goes on as if ones followed (T.800 D.4.1), also
-  ## for a block with passes and no bytes. When the style ends a segment after every pass, this
-  ## holds for each pass by itself: one with too few bytes takes none from the next. Damage is
-  ## not detected, and any bytes give some coefficients.
+  ## do are no error: the arithmetic decoder and the raw bits go on as if bytes FF followed
+  ## (T.800 D.4.1 and D.6), also for a block with passes and no bytes. When the style ends more
+  ## segments than one, this holds for each by itself: one with too few bytes takes none from
+  ## the next. Damage is not detected, and any bytes give some coefficients.
   ##
   ## Charges the block's area times its passes as work before it decodes, and the memory of
   ## `scratch` and `coeff` on first use. Later calls use both without a memory charge, whatever
   ## budget they are given: `release` both before you use another budget.
   ##
   ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
-  ## for a span that does not lie in its bytes. Also returns `j2InvalidRequest` when `joined` was
-  ## made for another style: it lacks a segment for a pass that needs one, or has segments when
-  ## the style does not end one after every pass. So it does for a segment outside the span.
+  ## for a span that does not lie in its bytes. Returns `j2InvalidRequest` when the segment of a
+  ## pass to decode does not lie inside `joined.span`, and when `joined` was made for another
+  ## style: it lacks a segment for a pass that needs one, or has segments though the style ends
+  ## none before the block's last pass.
   ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
   ## After a failure `coeff` still holds what it held before.
   if unbuilt(style.coding, feature):
     result = j2UnsupportedFeature
   else:
     let
-      area = initArea(spec)
+      flags = style.coding.blockFlags
       passes = min(int(spec.passes), maxPasses(spec.planes - spec.zeroPlanes))
-      eachPass = flagTerminateAll in style.coding.blockFlags
-    var mq: Mq
-    mq.resetContexts()
-    result = budget.charge(costWork, int64(area.width * area.height) * passes)
+    result = budget.charge(costWork, int64(spec.width) * spec.height * passes)
     if result == j2Ok:
-      result = mq.start(data, joined, joined.span)
+      result = checkSpan(data, joined)
     if result == j2Ok:
       let fits =
-        if eachPass:
-          joined.covers(passes)
+        if severalSegments(flags):
+          joined.covers(flags, passes)
         else:
           joined.segmentCount == 0
       if not fits:
         result = j2InvalidRequest
     if result == j2Ok:
-      result = scratch.start(area, budget)
+      result = scratch.start(initArea(spec), budget)
     if result == j2Ok:
       result = coeff.start(spec, budget)
     if result == j2Ok:
-      mq.decodePasses(data, joined, eachPass, scratch, coeff, spec, passes)
+      decodePasses(data, joined, flags, scratch, coeff, spec, passes)
