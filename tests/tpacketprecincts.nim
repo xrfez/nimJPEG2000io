@@ -3,12 +3,13 @@
 ## the headers are written by a small coder, so a file read by packets.nim can be written again
 ## and compared byte for byte.
 ## Against a packets.nim that refuses a second precinct every test here fails. Each of these was
-## changed in packets.nim alone, and a test here failed: the largest precinct looked for in the
-## first row or the first column alone, or also in the resolutions that are not read; the blocks
-## of an empty window counted; the block size not halved with the precinct above the lowest
-## resolution; the storage of the precinct before kept for one of another shape; the bit of a
-## root that includes nothing not taken from the header; a band still taken as included from
-## the packet before; and a band without blocks asked for its bit or counted as a tree.
+## changed alone, in packets.nim or packetcounts.nim, and a test here failed: the largest
+## precinct looked for in the first row or the first column alone, or also in the resolutions
+## that are not read; the blocks of an empty window counted; the block size not halved with the
+## precinct above the lowest resolution; the storage of the precinct before kept for one of
+## another shape; the bit of a root that includes nothing not taken from the header; a band
+## still taken as included from the packet before; and a band without blocks asked for its bit
+## or counted as a tree.
 ## The pictures: each of these was done by hand and failed with the name of the file: a second
 ## precinct refused; several layers let through; and a picture left out of either table.
 
@@ -528,7 +529,7 @@ proc severalPrecincts(tc: TileComponent): bool =
 
 proc firstTile(r: Reference): seq[TileComponent] =
   ## The first tile as the main header gives it, or none when that or the plan refuses the
-  ## picture: tpackets.nim says which do.
+  ## picture: tpacketpictures.nim says which do.
   let data = r.fileBytes
   var
     budget = budgetOf()

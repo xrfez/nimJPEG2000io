@@ -28,10 +28,12 @@ type
     wanted*: Rect ## Columns and rows of the blocks to keep.
 
   PrecinctShape* = object
-    count*: int
+    ## What a precinct holds in each band of its resolution, as `measure` works it out.
+    count*: int ## The bands: LL alone at resolution 0, else HL, LH and HH.
     bands*: array[3, BandShape] ## The first `count` entries, in codestream order.
 
-  BlockState* = object ## What the headers of a precinct say of one block.
+  BlockState* = object
+    ## What the packet headers of a precinct say of one block. packets.nim fills it.
     length*: int64 ## Bytes in the packet at hand.
     lengthBits*: uint8 ## Lblock (T.800 B.10.7.1).
     zeroPlanes*: uint8
@@ -193,10 +195,10 @@ func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
   ## Whether a packet can give a block more than one length (T.800 B.10.7.2), and the feature
   ## that is the reason. The block coder is asked first, as segments.nim and passes.nim do, so
   ## that a style with two such features has one name.
-  # `readLength` of packets.nim adds the lengths up and `keep` stores one span, so the ends of the segments
-  # would be lost and the picture wrong without an error. That `split` can cut a style is not
-  # enough to read it. A name goes from here when its lengths are read and stored one by one:
-  # `split`, then `add` for each run in order, also for a length of zero.
+  # `readLength` of packets.nim adds the lengths up and `keep` stores one span, so the ends of
+  # the segments would be lost and the picture wrong without an error. That `split` can cut a
+  # style is not enough to read it. A name goes from here when its lengths are read and stored
+  # one by one: `split`, then `add` for each run in order, also for a length of zero.
   result = true
   if coding.blockCoder != blockMq:
     feature = j2fHighThroughput

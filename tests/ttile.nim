@@ -7,7 +7,7 @@
 ## release, the refusal of several tile-parts, found or only announced, those of the packet order,
 ## the passes and the output, and the checks for a tile without a part and a canvas without
 ## components. Also with the tiles added up, and with the last one counted instead of the largest.
-## In packets.nim, with the first precinct counted instead of the largest: that of each
+## In packetcounts.nim, with the first precinct counted instead of the largest: that of each
 ## resolution, or that of the tile.
 ## And with the rows sized for the components in place of the channels' sources, their width taken
 ## from the first component in place of the first channel's, or channels without sources let in.

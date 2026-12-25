@@ -190,7 +190,8 @@ proc readBlock(
     feature: var J2kFeature,
 ): J2kStatus {.inline.} =
   ## Reads what a header says of a block that no packet before has included (T.800 B.10.8).
-  # Inline, because it is called for every block of a precinct: 2 % of the reading of small ones.
+  # Inline, because it is called for every block of a precinct: 0.4 % of the instructions of
+  # reading the pictures of tests/fixtures.
   var
     included = false
     zeroPlanes, passes = 0
