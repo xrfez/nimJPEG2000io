@@ -1,84 +1,27 @@
 ## Checks the packets of a tile: T.800 B.9, B.10 and the worked example J.10.3.
 ## Without packets.nim the import fails. Each of these was taken out of packets.nim or
-## packetcounts.nim alone, and a test here failed: every refusal of `checkStyle` and of a quantiser of Part 2; the checks for no
-## components, too few steps, too many planes and a span outside the data; the lower end of Mb,
-## the count of a component's levels, the care for bands without blocks; the bounds on Lblock, on
-## empty bit-planes and on passes; the comparison of shapes;
+## packetcounts.nim alone, and a test here failed: every refusal of `checkStyle` and of a quantiser
+## of Part 2; the checks for no components, too few steps, too many planes and a span outside the
+## data; the lower end of Mb, the count of a component's levels, the care for bands without blocks;
+## the bounds on Lblock, on empty bit-planes and on passes; the comparison of shapes;
 ## the cut of a body, the rest of a cut block, the end of a block with no bytes left, the choice
 ## of wanted blocks, the body of an empty packet; the emptying of the list and of the spans; and
 ## the highest wanted resolution taken from one component alone. So did: a block's inclusion
 ## asked of the wrong layer, every packet read with the first component's geometry or checked
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim, resolutions of
-## several precincts in tpacketprecincts.nim.
+## several precincts in tpacketprecincts.nim, the reference pictures in tpacketpictures.nim.
 ## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
 ## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
 ## With the block coder asked last, TERMALL in a high-throughput block was named j2fTermAll.
-## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
-## file, and with the style of the first component resolved for each in layout.nim.
-##
 ## `testExponentsPastTheirBound` was seen to fail with the check for too many planes taken out of
 ## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
-##
-## The pictures: each of these was done by hand and failed with the name of the file: a picture
-## that is read today refused in checkStyle; several layers, SOP or EPH let through there; BYPASS
-## or TERMALL let through in `severalLengths`, or RESET refused in segments.nim; POC, RGN, PPM or PPT
-## let through before the packets, where all but RGN are then refused for their layers; a
-## picture refused by another feature, or by a name outside the sets or by none
-## (j2fUnspecified); the last tile of a picture left out. A picture taken from the manifest was
-## missed by the count, or by its name when a table has it.
 
 import std/[assertions, strutils]
-import
-  nimJPEG2000io/[
-    budget, coding, grid, jp2, layout, markers, order, packets, parts, segments, source,
-    tables, types,
-  ]
-import refpics
+import nimJPEG2000io/[coding, grid, layout, packets, tables, types]
+import packetstreams
 
 const
-  Ample = 1'i64 shl 40
-  PicturesRead = 87
-    ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
-    ## nothing in a packet, and those with a palette, channel definitions or opacity, which
-    ## only the wrapper's boxes tell.
-  SeveralTiles = {
-    "rgb53thin.jp2": 9,
-    "rgb53tiles.jp2": 4,
-    "grey53offset.jp2": 4,
-    "rgb97thin.jp2": 9,
-    "rgb97tiles.jp2": 4,
-    "grey97offset.jp2": 4,
-  } ## The tiles of each picture that is read and has more than one.
-  RefusedPictures = {
-    j2fMultipleLayers: @[
-      "rgb53layers.jp2", "rgb53lrcp.jp2", "rgb53rlcp.jp2", "rgb53rpcl.jp2",
-      "rgb53pcrl.jp2", "rgb53cprl.jp2", "rgb97layers.jp2", "rgb97lrcp.jp2",
-      "rgb97rlcp.jp2", "rgb97rpcl.jp2", "rgb97pcrl.jp2", "rgb97cprl.jp2",
-      "rgb53tpl.j2k", "grey53sopeph.j2k", "grey53sopephtiles.j2k", "mixed53.j2k",
-      "mixed53sub.j2k",
-    ],
-    j2fRlcp: @["rgb53tpr.j2k", "rgb53tpturns.j2k"],
-    j2fCprl: @["rgb53tpc.j2k"],
-    j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
-    j2fBypass: @[
-      "grey53bypass.j2k", "grey53bypass64.j2k", "grey53bypasstermall.j2k",
-      "grey53allstyles.j2k", "grey53allstyles64.j2k", "grey53bypasslayers.j2k",
-    ],
-    j2fTermAll: @[
-      "grey53termall.j2k", "grey53resettermall.j2k", "grey53termallcausal.j2k",
-      "grey53termallpterm.j2k", "grey53termalllayers.j2k",
-    ],
-    j2fSop: @["grey53sop.j2k"],
-    j2fEph: @["grey53eph.j2k"],
-    j2fPpt:
-      @["grey53ppt.j2k", "grey53pptsplit.j2k", "grey53pptparts.j2k", "grey53pptsop.j2k"],
-    j2fPpm: @["grey53ppm.j2k"],
-    j2fRgn: @[
-      "grey53roiwholecomponent.j2k", "grey53roi.j2k", "grey53roitile.j2k",
-      "rgb53roi.j2k",
-    ],
-  } ## The pictures that are not read yet, by the feature that refuses them.
   # The whole codestream of T.800 J.10.
   Example = [
     0xFF'u8, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -91,151 +34,8 @@ const
     0x76, 0xFF, 0xD9,
   ]
 
-type
-  Tile = object ## What `readPackets` is given.
-    components: seq[TileComponent]
-    data: seq[byte]
-    span: Span
-
-  Opening = object ## The tiles of a file, or the features that refuse it by name.
-    tiles: seq[Tile]
-    refused: set[J2kFeature]
-
-  Outcome = object
-    status: J2kStatus
-    feature: J2kFeature
-    past: int64
-    blocks: TileBlocks
-
-  Piece = object ## A block and its bytes, for comparing two readings.
-    component, resolution, planes, zeroPlanes, passes: int
-    band: SubBand
-    bounds: Rect
-    spans: seq[Span]
-
-proc budgetOf(memory = Ample, work = Ample): Budget =
-  doAssert initBudget(memory, work, 0, result) == j2Ok
-
 func rect(x0, y0, x1, y1: int64): Rect =
   Rect(x0: x0, y0: y0, x1: x1, y1: y1)
-
-func span(offset, len: int64): Span =
-  Span(offset: offset, len: len)
-
-proc planned(
-    canvas: Canvas,
-    styles: CodingSet,
-    refused: var set[J2kFeature],
-    options = J2kOptions(),
-    tile = 0'i64,
-    name = "",
-): seq[TileComponent] =
-  ## The components of a tile, or none and the feature in `refused`. A failure tells `name`.
-  var
-    budget = budgetOf()
-    plan: Plan
-    feature: J2kFeature
-  var status = plan(canvas, styles, options, budget, plan, feature)
-  # Several tiles are refused, but the plan is made, and answers for each of them.
-  if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
-    status = j2Ok
-  for c in 0 ..< canvas.components.len:
-    if status == j2Ok:
-      var tc: TileComponent
-      status = plan.tileComponent(canvas, styles, tile, c, budget, tc, feature)
-      if status == j2Ok:
-        result.add tc
-  if status == j2UnsupportedFeature:
-    doAssert feature in LayoutUnsupportedFeatures, name & ": " & $feature
-    refused.incl feature
-    result = @[]
-  else:
-    doAssert status == j2Ok, name & ": " & $status
-
-proc tileStream(
-    file: openArray[byte], index: PartIndex, tile: TileParts
-): tuple[data: seq[byte], span: Span] =
-  ## Where the packets of a tile lie. Those of a tile with several parts run on from one to
-  ## the next, so their data is joined.
-  var part = index.parts[tile.first]
-  if tile.count == 1:
-    result = (@file, part.data)
-  else:
-    for i in 0 ..< int(tile.count):
-      if i > 0:
-        part = index.parts[part.next]
-      let first = int(part.data.offset)
-      result.data.add file.toOpenArray(first, first + int(part.data.len) - 1)
-    result.span = span(0, result.data.len)
-
-proc tilesOf(file: openArray[byte], options = J2kOptions(), name = ""): Opening =
-  ## Reads the headers and the tile-parts of a file. A failure tells `name`.
-  var
-    budget = budgetOf()
-    wrapper: Wrapper
-    canvas: Canvas
-    styles: CodingSet
-    header: MainHeader
-    index: PartIndex
-  doAssert unwrap(file, budget, wrapper) == j2Ok, name
-  let main = readMainHeader(file, wrapper.codestream, budget, canvas, styles, header)
-  if main == j2UnsupportedFeature:
-    doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
-      name & ": " & $header.feature
-    result.refused.incl header.feature
-  else:
-    doAssert main == j2Ok, name & ": " & $main
-    let walked =
-      readParts(file, wrapper.codestream, canvas, header, budget, styles, index)
-    if walked == j2UnsupportedFeature:
-      doAssert index.feature in PartsUnsupportedFeatures, name & ": " & $index.feature
-      result.refused.incl index.feature
-    else:
-      doAssert walked == (if wrapper.cut: j2CutData else: j2Ok), name & ": " & $walked
-      for tile in index.tiles:
-        let
-          components =
-            planned(canvas, styles, result.refused, options, int64(tile.tile), name)
-          (data, packetSpan) = tileStream(file, index, tile)
-        result.tiles.add Tile(components: components, data: data, span: packetSpan)
-      if result.refused != {}:
-        result.tiles = @[]
-
-proc opened(file: openArray[byte], options = J2kOptions()): Tile =
-  let got = tilesOf(file, options)
-  doAssert got.refused == {}, $got.refused
-  got.tiles[0]
-
-proc read(tile: Tile, budget: var Budget): Outcome =
-  var scratch: PacketScratch
-  result.past = -1
-  result.status = readPackets(
-    tile.data, tile.span, tile.components, budget, scratch, result.blocks, result.past,
-    result.feature,
-  )
-
-proc read(tile: Tile): Outcome =
-  var budget = budgetOf()
-  tile.read(budget)
-
-func pieces(blocks: TileBlocks): seq[Piece] =
-  for kept in blocks.list:
-    var piece = Piece(
-      component: kept.component,
-      resolution: kept.resolution,
-      planes: kept.spec.planes,
-      zeroPlanes: kept.spec.zeroPlanes,
-      passes: kept.spec.passes,
-      band: kept.spec.band,
-      bounds: kept.bounds,
-    )
-    for part in blocks.spans.spans(kept.spec):
-      piece.spans.add part
-    result.add piece
-
-func size(piece: Piece): int64 =
-  for part in piece.spans:
-    result += part.len
 
 proc packed(bits: string): seq[byte] =
   ## Header bits as bytes, with a zero bit stuffed after each FF. Blanks mean nothing.
@@ -712,76 +512,6 @@ proc testExponentsPastTheirBound() =
     let got = read(exponent)
     doAssert got.status == j2BadPacket and got.blocks.list.len == 0, $exponent
 
-func tilesToRead(file: string): int =
-  result = 1
-  for (name, tiles) in SeveralTiles:
-    if name == file:
-      result = tiles
-
-func refusals(file: string): set[J2kFeature] =
-  for (feature, files) in RefusedPictures:
-    if file in files:
-      result.incl feature
-
-proc testPictures() =
-  # Each tile ends with its last packet, so one wrong length anywhere misses the end. A
-  # picture that needs a feature not built yet is refused by the name of that feature.
-  const Refusable =
-    PacketsUnsupportedFeatures + OrderUnsupportedFeatures + SegmentsUnsupportedFeatures
-  var
-    seen: seq[string]
-    pictures = 0
-  for r in references():
-    if r.file notin seen:
-      seen.add r.file
-      let file = tilesOf(r.fileBytes, name = r.file)
-      var
-        features = file.refused
-        read = 0
-      for i, stream in file.tiles:
-        let
-          got = stream.read()
-          name = r.file & ", tile " & $i
-        if got.status == j2UnsupportedFeature:
-          doAssert got.feature in Refusable, name & ": " & $got.feature
-          features.incl got.feature
-        else:
-          doAssert got.status == j2Ok, name & ": " & $got.status
-          doAssert got.past == stream.span.offset + stream.span.len,
-            name & " to its end"
-          inc read
-      let known = r.file.refusals
-      doAssert features == known,
-        r.file & ": refused for " & $features & ", in the table for " & $known
-      let tiles = if known == {}: r.file.tilesToRead else: 0
-      doAssert read == tiles, r.file & ": " & $read & " tiles read, not " & $tiles
-      if read > 0:
-        inc pictures
-  for (_, files) in RefusedPictures:
-    for file in files:
-      doAssert file in seen, file & " is not in the manifest"
-  for (file, _) in SeveralTiles:
-    doAssert file in seen, file & " is not in the manifest"
-  doAssert pictures == PicturesRead, $pictures & " pictures read, not " & $PicturesRead
-
-proc testComponentSettings() =
-  # The components of mixed53.j2k have 8, 12 and 5 bits and steps of their own: the last two by
-  # a QCC each. Of its two layers the first is read, so that it need not wait for layers.
-  const Gains: array[SubBand, int] = [LL: 0, HL: 1, LH: 1, HH: 2] # T.800 Table E.1.
-  var stream = opened(reference("mixed53.j2k", 0).fileBytes)
-  for tc in stream.components.mitems:
-    doAssert tc.style.packets.layers == 2
-    tc.style.packets.layers = 1
-  let got = stream.read()
-  doAssert got.status == j2Ok and got.past < stream.span.offset + stream.span.len
-  var blocks: array[3, int]
-  for p in got.blocks.pieces:
-    # T.800 E-2 with two guard bits, and E-4.
-    let planes = 2 + [8, 12, 5][p.component] + Gains[p.band] - 1
-    doAssert p.planes == planes, "Component " & $p.component & ", " & $p.band
-    inc blocks[p.component]
-  doAssert 0 notin blocks, $blocks
-
 proc testTileInTwoParts() =
   # The worked example cut in two, so that joining parts needs no picture that may be refused.
   let
@@ -803,56 +533,6 @@ proc testTileInTwoParts() =
   doAssert got.status == j2Ok and got.past == packets.len
   doAssert got.blocks.pieces.len == whole.read().blocks.pieces.len
 
-proc testPartsOfPictures() =
-  # A smaller request keeps the blocks of the whole one that lie in its windows, no others.
-  for file in ["grey53blocks.jp2", "rgb53.jp2", "rgb97mct.jp2", "grey53offset.jp2"]:
-    let
-      data = reference(file, 0).fileBytes
-      all = opened(data).read().blocks.pieces
-    for options in [
-      J2kOptions(reduce: 1),
-      J2kOptions(reduce: 2),
-      J2kOptions(region: J2kRect(x: 40, y: 30, width: 1, height: 1)),
-      J2kOptions(reduce: 1, region: J2kRect(x: 3, y: 5, width: 9, height: 20)),
-    ]:
-      let
-        stream = opened(data, options)
-        got = stream.read()
-      var want: seq[Piece]
-      for piece in all:
-        let
-          window =
-            stream.components[piece.component].windowOf(piece.resolution, piece.band)
-          b = piece.bounds
-        if max(b.x0, window.x0) < min(b.x1, window.x1) and
-            max(b.y0, window.y0) < min(b.y1, window.y1):
-          want.add piece
-      doAssert got.status == j2Ok
-      # The packets of the resolutions that a reduced size leaves out are not read.
-      let tileEnd = stream.span.offset + stream.span.len
-      doAssert (got.past < tileEnd) == (options.reduce > 0), file
-      doAssert options.reduce == 0 or want.len < all.len, "Fewer levels, fewer blocks"
-      doAssert got.blocks.pieces == want, file
-
-proc testPrefixesOfAPicture() =
-  let
-    stream = opened(reference("grey53blocks.jp2", 0).fileBytes)
-    whole = stream.read().blocks.pieces
-  for length in 0'i64 ..< stream.span.len:
-    var cut = stream
-    cut.span.len = length
-    let
-      got = cut.read()
-      kept = got.blocks.pieces
-    doAssert got.status == j2CutData, $length
-    doAssert kept.len <= whole.len
-    for i, piece in kept:
-      var want = whole[i]
-      if i == kept.high and piece.size < want.size:
-        doAssert want.spans[0].offset + piece.size == stream.span.offset + length
-        want.spans[0].len = piece.size
-      doAssert piece == want, "Block " & $i & " of the first " & $length & " bytes"
-
 testWorkedExample()
 testEveryPrefix()
 testPassCounts()
@@ -871,8 +551,4 @@ testRefusals()
 testSeveralLengths()
 testInvalidRequests()
 testExponentsPastTheirBound()
-testPictures()
-testComponentSettings()
 testTileInTwoParts()
-testPartsOfPictures()
-testPrefixesOfAPicture()
