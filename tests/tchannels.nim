@@ -5,7 +5,8 @@
 ## opacity of either sort, a row said twice, what those rules leave out, each of the two
 ## opacity refusals and their place after the others, channels and colours past the last
 ## number, the number of colours of each colour space and the least length of a profile, a
-## bare codestream, each charge, the release of the memory that only the check of cdef needs,
+## bare codestream, the opacity of an opct box, its two types, its place before cdef and its
+## length, each charge, the release of the memory that only the check of cdef needs,
 ## each refused feature, and the reset of the list.
 
 import std/[assertions, os, sequtils, strutils]
@@ -26,6 +27,7 @@ type
     pclr = "-"
     cmap = "-"
     cdef = "-"
+    opct = "-"
 
   Outcome = object
     status: J2kStatus
@@ -74,6 +76,7 @@ func placed(boxes: Boxes, form: J2kWrapper, wrapper: var Wrapper): string =
     (boxes.pclr, addr wrapper.palette),
     (boxes.cmap, addr wrapper.componentMap),
     (boxes.cdef, addr wrapper.channelDefinitions),
+    (boxes.opct, addr wrapper.opacity),
   ]:
     if content != "-":
       span[] = Span(offset: result.len, len: content.len)
@@ -280,6 +283,35 @@ block opacityNamedLast:
   discard refused(Boxes(cdef: swapped), canvas(8, 8), j2fChannelDefinition)
   let got = refused(Boxes(cdef: both), canvas(8, 8, 8), j2fOpacity)
   doAssert got.definitions.len == 3, "the list stays whole"
+
+block opacityBox:
+  # The last channel of a layer is its opacity, and the others are colours (T.801 M.11.7.6).
+  func last(channel: int, kind: J2kChannelKind): J2kChannel =
+    row(channel, kind, 0)
+  let depths = canvas(8, 8, 8)
+  for (content, feature, kind) in [
+    ("\0", j2fOpacity, j2chOpacity),
+    ("\1", j2fPremultipliedOpacity, j2chPremultipliedOpacity),
+    ("\0more", j2fOpacity, j2chOpacity),
+  ]:
+    doAssert refused(Boxes(opct: content), depths, feature).definitions ==
+      @[colour(0, 1), colour(1, 2), last(2, kind)]
+    doAssert refused(Boxes(opct: content), canvas(8), feature).definitions ==
+      @[last(0, kind)]
+    # A cdef box does not count beside it.
+    let both = Boxes(opct: content, cdef: cdef([(0, 0, 3), (1, 0, 2), (2, 0, 1)]))
+    doAssert refused(both, depths, feature).definitions.len == 3
+  # The channels are those of the mapping.
+  let mapped = Boxes(opct: "\0", cmap: cmap([(0, 0, 0), (1, 0, 0)]))
+  doAssert refused(mapped, depths, j2fComponentMapping).definitions ==
+    @[colour(0, 1), last(1, j2chOpacity)]
+  # A chroma key makes no channel.
+  doAssert sound(Boxes(opct: "\2\1\0"), depths).definitions ==
+    @[colour(0, 1), colour(1, 2), colour(2, 3)]
+  bad(Boxes(opct: ""), depths, "no type")
+  for work in 0 ..< 6:
+    doAssert read(Boxes(opct: "\0"), depths, work = work).status == j2LimitReached
+  doAssert read(Boxes(opct: "\0"), depths, work = 6).status == j2UnsupportedFeature
 
 block changedOrder:
   let rgb = canvas(8, 9, 10)
@@ -552,6 +584,7 @@ block foreignSpans:
     for wrapper in [
       Wrapper(form: j2wJp2, componentMap: span),
       Wrapper(form: j2wJp2, channelDefinitions: span),
+      Wrapper(form: j2wJpx, opacity: span),
       Wrapper(form: j2wJp2, palette: span, componentMap: span),
     ]:
       var

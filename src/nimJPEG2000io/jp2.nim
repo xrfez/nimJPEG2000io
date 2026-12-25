@@ -14,14 +14,13 @@ const
   FileTypeBox = 0x6674_7970'u32 # 'ftyp'
   HeaderBox = 0x6A70_3268'u32 # 'jp2h'
   CodestreamBox = 0x6A70_3263'u32 # 'jp2c'
-  # And of JPX (T.801 Table M.13).
-  FragmentTableBox = 0x6674_626C'u32 # 'ftbl'
-  StreamHeaderBox = 0x6A70_6368'u32 # 'jpch'
-  LayerHeaderBox = 0x6A70_6C68'u32 # 'jplh'
+  FragmentTableBox = 0x6674_626C'u32 # 'ftbl', of JPX (T.801 Table M.13).
 
   Jp2Brand = 0x6A70_3220'u32 # 'jp2 '
   JpxBrand = 0x6A70_7820'u32 # 'jpx '
 
+  ImageHeaderLen = 14 # T.800 I.5.3.1: 22 bytes with the box's header.
+  Jpeg2000Compression = 7'u8 # T.801 Table M.19.
   EnumeratedMethod = 1'u8 # T.800 Table I.9.
   ProfileMethod = 2'u8
   AnyProfileMethod = 3'u8 # T.801 Table M.22.
@@ -52,7 +51,7 @@ type
     profile*: Span ## The ICC profile, unchecked.
 
   ColourSpec* = object
-    ## One colour box of the header, as a walk over all of them gives it.
+    ## One colour box of the picture, as a walk over all of them gives it.
     meth*: uint8
       ## How the box names the colour space: 1 by a number, 2 by an ICC profile of the
       ## restricted sort that T.800 knows, 3 by any ICC profile (T.801 Table M.22). Of a box
@@ -64,14 +63,18 @@ type
     colour*: Colour
 
   ColourCursor* = object
-    ## A walk over the colour boxes of a header. One that was never started is over.
+    ## A walk over the colour boxes of a picture. One that was never started is over.
     boxes: BoxCursor
     allMethods: bool # Gives a box also when its method is not known.
-    cut: bool # The data ends inside the header, so colours may be lost.
+    cut: bool # The data ends inside the box that holds them.
 
   Wrapper* = object
     ## What stands around the codestream. A recorded box has its content as a span. Its
     ## offset is 0 when the box is missing.
+    ##
+    ## In a JPX file a box in the header of the first codestream (jpch) or of the first layer
+    ## (jplh) stands in place of the one of its type in jp2h, which holds the defaults (T.801
+    ## M.5.2.1). What counts for the first picture is recorded here, wherever it stood.
     form*: J2kWrapper
     brand*: uint32
       ## The file type box's own brand, its four bytes as a number: 'jp2 ' is 0x6A703220.
@@ -79,12 +82,13 @@ type
     codestream*: Span
     cut*: bool
       ## The data ends before the jp2c box does, or behind it inside the header of the first
-      ## layer or codestream of a JPX file, which may have said something else about the
-      ## picture than is recorded here. Always false for a bare codestream. Nothing tells that
+      ## layer or codestream of a JPX file. Its colours, depths or resolution may then have
+      ## been others than are recorded here. Always false for a bare codestream. Nothing tells that
       ## a jp2c box is cut which runs to the end of the file (only the codestream's reader
       ## can), nor that such a header would have followed when not even its type is there.
-    headerBox*: Box
-      ## jp2h, which `initColourCursor` starts from. Zero until its first child was read.
+    colourBox*: Box
+      ## The box that holds the colours, which `initColourCursor` starts from: jp2h, once its
+      ## first child was read, or the colour group (cgrp) of the first layer.
     header*: ImageHeader
     colour*: Colour
       ## The first colour that we understand, or else the first number. `initColourCursor`
@@ -92,13 +96,23 @@ type
     bitDepths*: Span ## bpcc
     palette*: Span ## pclr
     componentMap*: Span ## cmap
-    channelDefinitions*: Span ## cdef
-    resolution*: Span ## res, a box that holds others
+    channelDefinitions*: Span ## cdef. Missing beside `opacity`, which makes it void.
+    opacity*: Span
+      ## opct of the first layer of a JPX file: a short way to say that the last channel is
+      ## opacity and the others are colours.
+    resolution*: Span
+      ## res, a box that holds others. Not told: one that a cross-reference stands for.
+
+  OwnHeader = object ## What the first jpch or jplh says itself.
+    met: bool
+    cut: bool # The data ends inside it.
+    needed: bool # And there inside a box that says which channels the picture has.
+    boxes: Wrapper # Its boxes, recorded as those of jp2h are.
 
   JpxWalk = object ## What a walk over a JPX file has met so far.
-    header, codestream, streamHeader, layerHeader: bool
-      # The first jp2h, jp2c, jpch and jplh.
-    plain: bool # The first picture is the one that jp2h and the first jp2c give.
+    header, codestream: bool # The first jp2h and jp2c.
+    stream, layer: OwnHeader # The first jpch and jplh.
+    plain: bool # The first picture can be given as a JP2 file's is.
 
 func recorded*(span: Span): bool {.inline, raises: [].} =
   ## Whether a box's content was recorded. No content starts at offset 0, where the
@@ -112,6 +126,9 @@ func declaredLen(box: Box): uint64 =
 func understood(colour: Colour): bool =
   colour.kind == ckProfile or
     (colour.kind == ckEnumerated and colour.number in 16'u32 .. 18'u32)
+
+func isJpeg2000(header: ImageHeader): bool =
+  header.compression == Jpeg2000Compression
 
 func beginsLike(data, start: openArray[byte]): bool =
   ## Whether `data` agrees with `start` as far as both go.
@@ -280,8 +297,7 @@ proc recordChild(
         result = readPixelFormats(data, box.content, budget, plain)
     else:
       discard # T.800 I.8, and I.5.3.1 for another ihdr.
-    if result == j2BadBox and box.toEnd:
-      result = j2CutData # Nothing says that the file holds all of it.
+    result = result.ofShortBox(box)
 
 proc readHeaderBoxes(
     data: openArray[byte],
@@ -291,8 +307,8 @@ proc readHeaderBoxes(
     plain: var bool,
 ): J2kStatus {.raises: [].} =
   ## Reads the children of jp2h, of which ihdr is the first (T.800 I.5.3). A JPX file may have
-  ## its ihdr elsewhere (T.801 M.11.5.1), or name another compression in it: that sets `plain`
-  ## to false. In other files `plain` stays as it is.
+  ## its ihdr elsewhere (T.801 M.11.5.1): `wrapper.header` stays zero then. Samples that are
+  ## not integers set `plain` to false there. In other files `plain` stays as it is.
   var cursor: BoxCursor
   var box: Box
   var firstChildSeen = false
@@ -301,17 +317,12 @@ proc readHeaderBoxes(
   while result == j2Ok:
     result = cursor.nextBox(data, budget, box)
     if result == j2Ok:
-      if firstChildSeen:
-        result = recordChild(data, box, budget, wrapper, plain)
-      elif jpx and box.kind != ImageHeaderBox:
-        plain = false
+      if firstChildSeen or (jpx and box.kind != ImageHeaderBox):
         result = recordChild(data, box, budget, wrapper, plain)
       else:
         result = readImageHeader(data, box, wrapper.header)
-        if jpx and result == j2Ok and wrapper.header.compression != Jpeg2000Compression:
-          plain = false
       if result == j2Ok and not firstChildSeen:
-        wrapper.headerBox = parent
+        wrapper.colourBox = parent
       firstChildSeen = true
   if result == j2CutData and parent.missing == 0:
     # Nothing is cut inside a whole parent: its children have simply ended. One that runs to
@@ -351,18 +362,82 @@ proc walkBoxes(
       else:
         discard # T.800 I.8: a box we do not know is passed over.
 
-proc readOwn(
+proc readColourGroup(
+    data: openArray[byte],
+    group: Box,
+    budget: var Budget,
+    own: var Wrapper,
+    plain: var bool,
+): J2kStatus {.raises: [].} =
+  ## Records a cgrp box and chooses among its colours as among those of jp2h (T.801 M.11.7.1).
+  ## The box counts also when it is cut: the colours were not jp2h's, whatever they were.
+  var
+    cursor: BoxCursor
+    box: Box
+    done = false
+  own.colourBox = group
+  result = initBoxCursor(data, group, cursor)
+  while result == j2Ok and not done:
+    result = cursor.next(data, budget, box, done)
+    if result == j2Ok and not done and box.kind == ColourBox:
+      result = recordChild(data, box, budget, own, plain)
+
+proc readOwnBox(
+    data: openArray[byte],
+    header: uint32,
+    box: Box,
+    budget: var Budget,
+    own: var OwnHeader,
+    plain: var bool,
+): J2kStatus {.raises: [].} =
+  ## Takes one box of the first jpch or jplh, whose type is `header`, into account. `j2CutData`
+  ## is for one that is not whole. Of each type only the first one counts.
+  result = j2Ok
+  if box.kind == ImageHeaderBox:
+    if own.boxes.header == ImageHeader():
+      result = readImageHeader(data, box, own.boxes.header)
+      if result == j2Ok:
+        plain = plain and own.boxes.header.isJpeg2000
+          # In a jplh too, where it only errs.
+  elif not box.kind.replaces(header):
+    result = judge(data, box, budget, plain)
+  elif box.kind == ColourGroupBox:
+    if not own.boxes.colourBox.content.recorded:
+      result = readColourGroup(data, box, budget, own.boxes, plain)
+  else:
+    if box.kind != OpacityBox:
+      result = recordChild(data, box, budget, own.boxes, plain)
+    elif box.missing > 0:
+      result = j2CutData
+    elif not own.boxes.opacity.recorded:
+      own.boxes.opacity = box.content
+      result = readOpacity(data, box.content, plain).ofShortBox(box)
+    if result == j2CutData and box.kind.setsChannels:
+      own.needed = true
+
+proc readOwnHeader(
     data: openArray[byte],
     header: Box,
     budget: var Budget,
-    wrapper: var Wrapper,
-    walk: var JpxWalk,
+    own: var OwnHeader,
+    plain: var bool,
 ): J2kStatus {.raises: [].} =
-  ## Reads the first jpch or jplh. One that is cut is no fault of the picture, but told. The
-  ## end of the file follows it, so before the codestream the walk ends without one.
-  result = readOwnHeader(data, header, budget, walk.plain)
+  ## Reads the first jpch or jplh into `own`. Sets `plain` to false if it makes the first
+  ## picture one that a JP2 file could not hold. One that is cut is `j2Ok`: `own.cut` tells.
+  var
+    cursor: BoxCursor
+    box: Box
+    done = false
+  own = OwnHeader(met: true, boxes: Wrapper(form: j2wJpx))
+  result = initBoxCursor(data, header, cursor)
+  while result == j2Ok and not done:
+    result = cursor.next(data, budget, box, done)
+    if result in {j2Ok, j2CutData} and not done:
+      let status = readOwnBox(data, header.kind, box, budget, own, plain)
+      if status != j2Ok:
+        result = status
+  own.cut = result == j2CutData or header.missing > 0
   if result == j2CutData:
-    wrapper.cut = true
     result = j2Ok
 
 proc visitJpxBox(
@@ -391,15 +466,52 @@ proc visitJpxBox(
       if not walk.header:
         walk.plain = false # Legal (T.801 M.11.5), but not for a basic reader (M.9.2.7).
   of StreamHeaderBox:
-    if not walk.streamHeader:
-      walk.streamHeader = true
-      result = readOwn(data, box, budget, wrapper, walk)
+    if not walk.stream.met:
+      result = readOwnHeader(data, box, budget, walk.stream, walk.plain)
   of LayerHeaderBox:
-    if not walk.layerHeader:
-      walk.layerHeader = true
-      result = readOwn(data, box, budget, wrapper, walk)
+    if not walk.layer.met:
+      result = readOwnHeader(data, box, budget, walk.layer, walk.plain)
   else:
     discard # Reader requirements too: the codestream's own markers tell what it needs.
+
+func replace(span: var Span, own: Span) =
+  if own.recorded:
+    span = own
+
+func replaceBoxes(wrapper: var Wrapper, own: Wrapper) =
+  ## Puts the boxes that a layer or a codestream has itself in place of jp2h's, box type by
+  ## box type (T.801 M.5.2.1).
+  if own.colourBox.content.recorded:
+    wrapper.colourBox = own.colourBox
+    wrapper.colour = own.colour
+  wrapper.bitDepths.replace(own.bitDepths)
+  wrapper.palette.replace(own.palette)
+  wrapper.componentMap.replace(own.componentMap)
+  wrapper.channelDefinitions.replace(own.channelDefinitions)
+  wrapper.resolution.replace(own.resolution)
+  if own.opacity.recorded:
+    wrapper.opacity = own.opacity
+    wrapper.channelDefinitions = Span() # T.801 M.11.7: no cdef counts beside opct.
+
+func judgeWhole(walk: JpxWalk, status: J2kStatus, wrapper: var Wrapper): J2kStatus =
+  ## The status of a JPX file whose header boxes are all in their place in `wrapper`. `status`
+  ## is the walk's own. Sets `wrapper.cut` also for a header box that is cut.
+  let
+    known = wrapper.header != ImageHeader()
+    cut = wrapper.cut or walk.stream.cut or walk.layer.cut
+    # The end of the file may have taken the ihdr that jp2h lacks.
+    lost = walk.stream.cut or (cut and not walk.stream.met)
+  result = status
+  if status != j2LimitReached:
+    if not walk.plain or (known and not wrapper.header.isJpeg2000):
+      result = j2UnsupportedFeature # Whatever else is wrong, as for another brand.
+    elif status == j2Ok:
+      if walk.stream.needed or walk.layer.needed or (not known and lost):
+        result = j2CutData
+      elif not known:
+        result = j2UnsupportedFeature
+      else:
+        wrapper.cut = cut
 
 proc walkJpx(
     data: openArray[byte],
@@ -418,13 +530,16 @@ proc walkJpx(
     if result == j2Ok:
       result = visitJpxBox(data, box, budget, wrapper, walk)
       going =
-        not (walk.header and walk.codestream and walk.streamHeader and walk.layerHeader)
+        not (walk.header and walk.codestream and walk.stream.met and walk.layer.met)
     elif walk.codestream and result != j2LimitReached:
       # As in a JP2 file, a fault behind the codestream is none of the picture.
       result = j2Ok
       going = false
-  if not walk.plain and result != j2LimitReached:
-    result = j2UnsupportedFeature # Whatever else is wrong, as for another brand.
+  if walk.stream.boxes.header != ImageHeader():
+    wrapper.header = walk.stream.boxes.header
+  wrapper.replaceBoxes(walk.stream.boxes)
+  wrapper.replaceBoxes(walk.layer.boxes)
+  result = judgeWhole(walk, result, wrapper)
 
 proc readBoxes(
     data: openArray[byte], budget: var Budget, wrapper: var Wrapper
@@ -463,27 +578,29 @@ proc unwrap*(
   ## or at the end of the file if one of them is missing.
   ##
   ## A JPX file is read when its first picture can be given as a JP2 file's is: the first
-  ## codestream in the file, with the header, colour and channels of the jp2h box before it
-  ## (T.801 M.9.2). What it says of later layers and codestreams is not judged. If the file
-  ## ends before the header of its first layer or codestream, nothing tells whether one is
-  ## lost.
+  ## codestream in the file, with the header, colour and channels that its first layer and its
+  ## first codestream have themselves, or else those of the jp2h box before it (T.801 M.5.2.1
+  ## and M.9.2). What the file says of later layers and codestreams is not judged. If it ends
+  ## before the header of its first layer or codestream, nothing tells whether one is lost.
   ##
   ## - `j2Ok`: `wrapper.codestream` is set, and `wrapper.cut` if the data ends inside its box
-  ##   or inside such a header behind it.
-  ##   The codestream may be short or empty. Its markers are not checked, nor whether it
-  ##   agrees with the header boxes.
+  ##   or inside such a header behind it. The codestream may be short or empty. Its markers
+  ##   are not checked, nor whether it agrees with the header boxes.
   ## - `j2NotJpeg2000`: `data` begins neither like a codestream nor like a JP2 file.
   ## - `j2CutData`: no codestream box before the data ends, or a bare codestream of fewer
-  ##   than four bytes, or no data at all.
-  ## - `j2LimitReached`: `budget` refuses a box or the brand list.
+  ##   than four bytes, or no data at all. In a JPX file also when the data ends behind the
+  ##   codestream, but inside a palette, a component mapping, channel definitions or opacity
+  ##   of the first picture, or where its only ihdr may have followed.
+  ## - `j2LimitReached`: `budget` refuses a box, the brand list or the channels of a pixel format box.
   ## - `j2BadBox`: a box length is not legal, or a box that is needed is too short or stands
   ##   in the wrong place.
   ## - `j2UnsupportedFeature`: the file names neither JP2 nor JPX, `wrapper.brand` is its brand
   ##   and `wrapper.form` is `j2wUnknown`. Or the form is `j2wJpx`, and the first picture needs
   ##   more of JPX (`j2fJpx`): its codestream is in fragments, not JPEG 2000 or without a jp2h
-  ##   box before it that starts with ihdr, its layer has other codestreams, or its layer or
-  ##   its codestream has colours, channels, opacity or a sample format of its own
-  ##   (`readOwnHeader`). The header boxes are read all the same, as far as they can be.
+  ##   box before it, or neither does jp2h start with an ihdr nor has jpch one. Or its layer
+  ##   has other codestreams or a chroma key, its samples are not integers, or one of its
+  ##   header boxes says in the wrong place, or only by a reference, how it looks (`judge`).
+  ##   The header boxes are read all the same, as far as they can be.
   ##
   ## On failure `wrapper` keeps what was read before it, without a codestream.
   wrapper = default(Wrapper)
@@ -502,12 +619,13 @@ proc unwrap*(
 proc initColourCursor*(
     data: openArray[byte], wrapper: Wrapper, cursor: var ColourCursor
 ): J2kStatus {.raises: [].} =
-  ## Starts a walk over the colour boxes of the jp2h box that `unwrap` found in the same
-  ## `data`, whatever status it gave. Without such a box the walk is over at once.
-  ## `j2InvalidRequest` and `j2CutData` are for a `wrapper` that is not of this `data`.
+  ## Starts a walk over the colour boxes of the picture that `unwrap` found in the same `data`,
+  ## whatever status it gave: those of jp2h, or of the first layer's own colour group. Without
+  ## either the walk is over at once. `j2InvalidRequest` and `j2CutData` are for a
+  ## `wrapper` that is not of this `data`.
   cursor =
-    ColourCursor(allMethods: wrapper.form == j2wJpx, cut: wrapper.headerBox.missing > 0)
-  result = initBoxCursor(data, wrapper.headerBox, cursor.boxes)
+    ColourCursor(allMethods: wrapper.form == j2wJpx, cut: wrapper.colourBox.missing > 0)
+  result = initBoxCursor(data, wrapper.colourBox, cursor.boxes)
 
 proc next*(
     cursor: var ColourCursor,
@@ -516,15 +634,15 @@ proc next*(
     spec: var ColourSpec,
     done: var bool,
 ): J2kStatus {.raises: [].} =
-  ## Gives the next colour box of the header, in the file's order. Pass the same `data`
-  ## throughout. Costs one unit of work for each box of the header on the way, and no memory.
+  ## Gives the next colour box of the picture, in the file's order. Pass the same `data`
+  ## throughout. Costs one unit of work for each box on the way, and no memory.
   ##
   ## Boxes with the methods 1 to 3 are given for every file, others for a JPX file only (T.800
   ## Table I.9 has a reader of JP2 ignore them). A box too short for its fields is passed over.
   ##
   ## - `j2Ok`: `spec` is a colour, or `done` is true and the walk is over.
-  ## - `j2CutData`: the data ends inside the header, so there may have been more colours. A
-  ##   box that is cut itself is not given.
+  ## - `j2CutData`: the data ends inside the box that holds the colours, so there may have been
+  ##   more. A colour box that is cut itself is not given.
   ## - `j2BadBox`: a box length is not legal.
   ## - `j2LimitReached`: `budget` refuses a box. The walk stands before that box and can go on
   ##   with another budget.

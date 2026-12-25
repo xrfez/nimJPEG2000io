@@ -1,8 +1,8 @@
 ## Lists the channels of a picture: the component or palette column each one comes from, and
-## the colour or opacity it holds (T.800 I.5.3.4 to I.5.3.6).
+## the colour or opacity it holds (T.800 I.5.3.4 to I.5.3.6, and T.801 M.11.7.6).
 
 import std/algorithm
-import ./[budget, grid, jp2, source, types]
+import ./[budget, grid, jp2, jpx, source, types]
 
 const
   NoColumn* = -1 ## The column of a channel that is a component as it stands.
@@ -355,6 +355,31 @@ proc listDefinitions(
         list.add J2kChannel(index: i, kind: j2chColour, association: uint16(i + 1))
     definitions = list
 
+proc listWithOpacity(
+    data: openArray[byte],
+    box: Span,
+    channels, colours: int,
+    budget: var Budget,
+    definitions: var seq[J2kChannel],
+): J2kStatus {.raises: [].} =
+  ## Reads opct (T.801 Table M.33): the last channel is opacity for the whole picture, and the
+  ## others are as without cdef. Another type says nothing of a channel.
+  var
+    reader: Cursor
+    kind = 0'u8
+  result = initCursor(data, box.offset, box.len, reader)
+  if result == j2Ok:
+    result = reader.readU8(data, kind)
+  result = result.tooShort
+  if result == j2Ok:
+    result = listDefinitions(channels, colours, false, budget, definitions)
+  if result == j2Ok and definitions.len > 0:
+    let last = high(definitions)
+    if kind == LastOpacity:
+      definitions[last] = J2kChannel(index: last, kind: j2chOpacity)
+    elif kind == LastPremultipliedOpacity:
+      definitions[last] = J2kChannel(index: last, kind: j2chPremultipliedOpacity)
+
 func usesPalette(sources: seq[ChannelSource]): bool =
   result = false
   for source in sources:
@@ -417,6 +442,10 @@ proc readChannels*(
   ## Yxy, HSV, HLS and CMY. The channels past that number are unspecified, without an
   ## association. With another colour space, or none, the number has no bound.
   ##
+  ## With an opct box of a JPX file the last channel is opacity for the whole picture, and the
+  ## others are colours as without a cdef box, which does not count then. A chroma key makes
+  ## no channel, and `unwrap` refuses it.
+  ##
   ## Component depths and signs are the codestream's, so the bpcc box is never looked at. A
   ## channel that the cdef box leaves out stays unspecified, whatever colours are left over,
   ## and so is one of a reserved type. A cdef row that repeats another is listed again.
@@ -432,10 +461,10 @@ proc readChannels*(
   ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several
   ##   apply, `feature` is the first of: a palette, a mapping, another order of the colours,
   ##   opacity, premultiplied opacity.
-  ## - `j2BadBox`: a pclr, cmap or cdef box is too short for what it claims, holds a value that
-  ##   is not legal, names a component, column or channel that is not there, or gives one
-  ##   colour, or its opacity, to two channels, or both sorts of opacity to one colour. Also a
-  ##   palette without a cmap box to say who uses it.
+  ## - `j2BadBox`: a pclr, cmap, cdef or opct box is too short for what it claims, holds a
+  ##   value that is not legal, names a component, column or channel that is not there, or
+  ##   gives one colour, or its opacity, to two channels, or both sorts of opacity to one
+  ##   colour. Also a palette without a cmap box to say who uses it.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
   ## On the last two `channels` keeps what was read before. `feature` changes only when a
@@ -456,7 +485,16 @@ proc readChannels*(
       result = listComponents(canvas.components, budget, channels.sources)
   if result == j2Ok:
     let count = channels.sources.len
-    if wrapper.channelDefinitions.recorded:
+    if wrapper.opacity.recorded:
+      result = listWithOpacity(
+        data,
+        wrapper.opacity,
+        count,
+        colourCount(data, wrapper.colour),
+        budget,
+        channels.definitions,
+      )
+    elif wrapper.channelDefinitions.recorded:
       result = readDefinitions(
         data, wrapper.channelDefinitions, count, budget, channels.definitions
       )

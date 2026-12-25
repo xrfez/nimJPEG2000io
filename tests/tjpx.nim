@@ -1,13 +1,15 @@
 ## Without the walk over a JPX file every file here is refused. Broken on purpose, one at a time,
-## each seen to fail here: a fragment table, each box that gives the first layer or codestream
-## colours or channels of its own, a cross-reference to one, the number and the count of the
-## codestreams of a layer, the pixel formats, the compression type in both places, a missing ihdr
-## or jp2h, the first of each header box, the walk past the codestream and its end, the faults
-## there, those of a layer's header, a cut one and that it is told, the limit, and
-## the dropped codestream.
+## each seen to fail here: a fragment table, each box that a layer or a codestream may not have,
+## a cross-reference to one that counts, the number and the count of the codestreams of a layer,
+## the pixel formats, the compression type of each header, a missing ihdr or jp2h, the first of
+## each header box, the walk past the codestream and its end, the faults there, those of a
+## layer's header, a cut one and that it is told, the limit, and the dropped codestream.
+## Of what the first layer and codestream say themselves: each box type that takes the place of
+## jp2h's, the first of each, the colours of the group and the walk over them, the cdef that an
+## opct makes void, each type of opct, and what a cut in them leaves.
 
 import std/[assertions, strutils]
-import nimJPEG2000io/[budget, jp2, jpx, types]
+import nimJPEG2000io/[budget, channels, grid, jp2, jpx, types]
 
 const
   # T.800 J.10 prints these bytes in hexadecimal and each row offset in octal.
@@ -71,18 +73,14 @@ const
   ColourGroup = box("cgrp", Grey)
   Palette = box("pclr", "\0\1\1\7\0")
   Mapping = box("cmap", "\0\0\1\0")
-  Opacity = box("opct", "\0")
+  ChromaKey = box("opct", "\2\1\0")
   FloatFormat = 0x400A # T.801 Table M.35ter.
-  # Boxes that give a layer or a codestream another look than jp2h does.
-  OwnLooks = [
-    ColourGroup,
+  # Boxes that refuse the file in the header of a layer and in that of a codestream.
+  NotPlain = [
     Grey,
-    Definitions,
-    Palette,
-    Mapping,
-    Opacity,
     formats(0, FloatFormat),
     formats(FloatFormat, 0),
+    imageHeader(11),
     crossReference("cgrp"),
     crossReference("colr"),
     crossReference("cdef"),
@@ -93,6 +91,13 @@ const
     crossReference("pxfm"),
     crossReference("ihdr"),
   ]
+  # And those that do so in one of the two: a codestream has no colours, and a layer no palette.
+  NotPlainStream =
+    @NotPlain &
+    @[ColourGroup, Definitions, box("opct", "\0"), box("opct", "\1"), ChromaKey]
+  NotPlainLayer =
+    @NotPlain &
+    @[Palette, Mapping, ChromaKey, box("opct", "\3"), box("opct", "\xFF\1\0")]
 
 proc unwrapped(data: string, wrapper: var Wrapper, work = int64(AmpleWork)): J2kStatus =
   var budget: Budget
@@ -137,7 +142,7 @@ block oneCodestream:
 block compatibleWithJp2:
   # The same boxes in a file that names 'jp2 ' are read as in any JP2 file (D13).
   let start = Signature & box("ftyp", "jpx " & be(0, 4) & "jpx jp2 jpxb")
-  for own in OwnLooks:
+  for own in NotPlainStream & NotPlainLayer:
     let data =
       start & Fragments & Header & box("jpch", own) & box("jplh", own) & Stream &
       be(3, 4) & "jplh"
@@ -173,11 +178,12 @@ block plainLayers:
       discard sound(Start & Header & header & Stream, own.escape)
       discard sound(Start & Header & Stream & header, own.escape)
 
-block ownLooks:
-  for own in OwnLooks:
-    for kind in ["jplh", "jpch"]:
+block notPlain:
+  for (kind, boxes) in [("jpch", NotPlainStream), ("jplh", NotPlainLayer)]:
+    for own in boxes:
       for header in [box(kind, own), box(kind, Label & own & Label)]:
         refused(Start & Header & header & Stream, kind & own.escape)
+        refused(Start & header & Header & Stream, "before jp2h " & kind & own.escape)
         refused(Start & Header & Stream & header, "behind " & kind & own.escape)
       # The last box may lack a length, and so may the one in it.
       let last = lastBox(kind, lastBox(own[4 .. 7], own[8 .. ^1]))
@@ -194,19 +200,19 @@ block registrations:
 block laterLayers:
   # Only the first header of each sort is the picture's.
   let both = Start & Header & box("jpch", "") & box("jplh", registration(0))
-  for own in OwnLooks:
+  for own in NotPlainStream & NotPlainLayer:
     let later = box("jpch", imageHeader(11) & own) & box("jplh", registration(1) & own)
     discard sound(both & later & Stream & OtherStream, own.escape)
     discard sound(both & Stream & later & OtherStream, own.escape)
     discard sound(both & Stream & OtherStream & later & Fragments, own.escape)
   # In whatever order the two come.
   let apart =
-    Start & Header & Stream & box("jplh", "") & box("jplh", ColourGroup) & OtherStream
+    Start & Header & Stream & box("jplh", "") & box("jplh", Grey) & OtherStream
   discard sound(apart & box("jpch", ""))
-  refused(apart & box("jpch", Palette), "the first codestream header is the picture's")
+  refused(apart & box("jpch", Grey), "the first codestream header is the picture's")
   refused(
-    Start & Header & Stream & box("jpch", "") & box("jpch", Palette) &
-      box("jplh", Opacity),
+    Start & Header & Stream & box("jpch", "") & box("jpch", Grey) &
+      box("jplh", ChromaKey),
     "the first layer is the picture's",
   )
 
@@ -238,16 +244,31 @@ block headerFormats:
     discard stopped(Start & header & Stream, j2BadBox)
 
 block headerElsewhere:
-  # Legal in a JPX file, but no reader of the basic sort has to follow it.
-  let noImageHeader = box("jp2h", Grey & Definitions)
-  let got = stopped(
-    Start & noImageHeader & box("jpch", imageHeader()) & Stream, j2UnsupportedFeature
-  )
-  doAssert got.colour.number == 17 and got.channelDefinitions.len > 0
-  doAssert got.header == ImageHeader()
+  # The codestream's own ihdr will do, wherever it stands.
+  let
+    noImageHeader = box("jp2h", Grey & Definitions)
+    own = box("jpch", Label & imageHeader())
+  for data in [
+    Start & noImageHeader & own & Stream,
+    Start & own & noImageHeader & Stream,
+    Start & noImageHeader & Stream & own,
+  ]:
+    doAssert data.text(sound(data).channelDefinitions) == Definitions[8 .. ^1]
+  # Without one nothing says that the codestream is JPEG 2000.
+  for data in [
+    Start & noImageHeader & Stream,
+    Start & noImageHeader & box("jpch", Label) & Stream,
+    Start & noImageHeader & box("jplh", imageHeader()) & Stream,
+    Start & noImageHeader & Stream & box("jpch", "") & box("jpch", imageHeader()),
+  ]:
+    let got = stopped(data, j2UnsupportedFeature)
+    doAssert got.colour.number == 17 and got.channelDefinitions.len > 0
+    doAssert got.header == ImageHeader()
+  discard stopped(Start & noImageHeader, j2CutData, "no codestream either")
+
   refused(Start & Stream & Header, "jp2h behind the codestream")
-  let none = stopped(Start & box("jpch", imageHeader()) & Stream, j2UnsupportedFeature)
-  doAssert none == Wrapper(form: j2wJpx, brand: JpxBrand)
+  let none = stopped(Start & own & Stream, j2UnsupportedFeature)
+  doAssert none.header.height == 9 and none.colour == Colour(), "without jp2h"
   # The first jp2h counts.
   discard sound(Start & Header & box("jp2h", imageHeader(11)) & Stream)
 
@@ -276,9 +297,17 @@ block faults:
     for kind in ["jplh", "jpch"]:
       discard stopped(Start & Header & box(kind, own) & Stream, j2BadBox, own.escape)
       discard stopped(Start & Header & Stream & box(kind, own), j2BadBox, own.escape)
+  for own in [
+    box("opct", ""),
+    box("cgrp", bad),
+    box("cgrp", box("colr", "\1\0\0")),
+    box("cgrp", lastBox("colr", Grey[8 .. ^1])),
+  ]:
+    discard stopped(Start & Header & box("jplh", own) & Stream, j2BadBox, own.escape)
+    discard stopped(Start & Header & Stream & box("jplh", own), j2BadBox, own.escape)
   # A refusal by name stays the reason, whatever else is wrong.
   refused(Start & Header & Fragments & bad & Stream)
-  refused(Start & Header & box("jplh", Opacity & bad) & Stream)
+  refused(Start & Header & box("jplh", ChromaKey & bad) & Stream)
 
 block everyPrefix:
   # A cut file is cut data before the codestream. From there on it is read, by what it says
@@ -293,7 +322,7 @@ block everyPrefix:
   # until something is in it.
   for (data, layerCut) in [
     (
-      before & Stream & layer & box("jplh", ColourGroup) & OtherStream,
+      before & Stream & layer & box("jplh", ChromaKey) & OtherStream,
       header + 8 ..< header + layer.len,
     ),
     (before & Stream & lastLayer, header + 9 ..< header + lastLayer.len),
@@ -310,7 +339,7 @@ block everyPrefix:
 
   # One that is refused is so from the byte that shows why.
   for (header, shown) in [
-    (box("jplh", Label & ColourGroup), 8 + Label.len + 8),
+    (box("jplh", Label & Grey), 8 + Label.len + 8),
     (box("jplh", registration(0, 1)), 8 + 8 + 16),
     (box("jpch", formats(0, FloatFormat)), 8 + 8 + 10),
   ]:
@@ -330,12 +359,237 @@ block everyPrefix:
       doAssert got == (if len < at - Stream.len: j2CutData else: j2UnsupportedFeature),
         $len
 
+type Walked = object ## What a walk over the colours gave, and how it ended.
+  numbers: seq[uint32]
+  status: J2kStatus
+
+proc walkColours(data: string, wrapper: Wrapper): Walked =
+  ## The numbers of the colours, 0 for one that has none.
+  result = Walked(numbers: @[], status: j2Ok)
+  var
+    budget: Budget
+    cursor: ColourCursor
+    done = false
+  doAssert initBudget(0, AmpleWork, 0, budget) == j2Ok
+  doAssert initColourCursor(data.toOpenArrayByte(0, data.high), wrapper, cursor) == j2Ok
+  while result.status == j2Ok and not done:
+    var spec: ColourSpec
+    result.status = cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done)
+    if result.status == j2Ok and not done:
+      result.numbers.add spec.colour.number
+
+func arrangements(header, stream, layer: string): seq[string] =
+  ## The file in every order that a reader meets: each own header before the codestream or
+  ## behind it, and before jp2h too.
+  @[
+    Start & header & stream & layer & Stream,
+    Start & header & layer & stream & Stream,
+    Start & header & stream & Stream & layer,
+    Start & header & layer & Stream & stream,
+    Start & header & Stream & stream & layer & OtherStream,
+    Start & layer & stream & header & Stream,
+  ]
+
+proc read(data: string): Wrapper =
+  ## Unwraps a JPX file that must be sound, whatever colour it has.
+  result = default(Wrapper)
+  let got = data.unwrapped(result)
+  doAssert got == j2Ok, $got & " " & data.escape
+  doAssert data.text(result.codestream) == Example and not result.cut
+
+block ownColours:
+  let rgb = box("jplh", box("cgrp", enumerated(16)))
+  # In the layer alone, and in both places.
+  for header in [box("jp2h", imageHeader()), Header]:
+    for data in arrangements(header, box("jpch", ""), rgb):
+      let got = read(data)
+      doAssert got.colour == Colour(kind: ckEnumerated, number: 16)
+      doAssert data.walkColours(got) == Walked(numbers: @[16'u32], status: j2Ok)
+  # Those of the second layer are none of the picture's.
+  for data in arrangements(Header, box("jpch", ""), box("jplh", Label) & rgb):
+    doAssert data.walkColours(sound(data)) == Walked(numbers: @[17'u32], status: j2Ok)
+
+  # Several in the group: the first that we understand, and a walk over all of them.
+  let
+    several =
+      enumerated(12) & Label & box("colr", "\x04\x05\x01vendor") &
+      box("colr", "\x03\x00\x02any profile") & enumerated(16)
+    group = box("jplh", box("cgrp", several) & box("cgrp", enumerated(18)))
+  for data in arrangements(Header, box("jpch", ""), group):
+    let got = read(data)
+    doAssert data.text(got.colour.profile) == "any profile"
+    doAssert data.walkColours(got) == Walked(numbers: @[12'u32, 0, 0, 16], status: j2Ok)
+  # A group that names no colour we know still stands in place of jp2h's.
+  for own in ["", box("colr", "\x04\x05\x01vendor")]:
+    let data = Start & Header & box("jplh", box("cgrp", own)) & Stream
+    doAssert read(data).colour == Colour()
+
+block ownBoxes:
+  # Box type by box type: what a header does not say itself stays as jp2h has it.
+  func filled(which: string): string =
+    result = ""
+    for kind in ["bpcc", "pclr", "cmap", "cdef", "res "]:
+      result.add box(kind, which & kind)
+  func spans(wrapper: Wrapper): array[5, Span] =
+    [
+      wrapper.bitDepths, wrapper.palette, wrapper.componentMap,
+      wrapper.channelDefinitions, wrapper.resolution,
+    ]
+  for (i, kind, header) in [
+    (0, "bpcc", "jpch"),
+    (1, "pclr", "jpch"),
+    (2, "cmap", "jpch"),
+    (3, "cdef", "jplh"),
+    (4, "res ", "jplh"),
+  ]:
+    let own = box(header, Label & box(kind, "own") & box(kind, "second"))
+    let other = box(if header == "jpch": "jplh" else: "jpch", "")
+    for common in ["", filled("jp2h ")]:
+      let jp2h = box("jp2h", imageHeader() & Grey & common)
+      for data in arrangements(jp2h, own, other) & arrangements(jp2h, other, own):
+        for j, span in sound(data).spans:
+          let want =
+            if i == j:
+              "own"
+            elif common.len > 0:
+              "jp2h " & ["bpcc", "pclr", "cmap", "cdef", "res "][j]
+            else:
+              ""
+          doAssert (if span.recorded: data.text(span) else: "") == want, kind
+
+  # An ihdr of the codestream counts, also over one with another compression.
+  let deeper = box("ihdr", be(9, 4) & be(1, 4) & be(3, 2) & "\x0B\7\1\0")
+  for jp2h in [Header, box("jp2h", imageHeader(11) & Grey), box("jp2h", Grey)]:
+    for data in arrangements(jp2h, box("jpch", deeper & imageHeader(11)), ""):
+      let got = sound(data).header
+      doAssert got.components == 3 and got.bpc == 11 and got.colourUnknown
+
+proc channelsOf(data: string, components: int, feature: J2kFeature): seq[J2kChannel] =
+  ## The channels of a picture that unwraps and is then refused for `feature`.
+  let wrapper = read(data)
+  var
+    canvas = Canvas(components: @[])
+    budget: Budget
+    channels: Channels
+    got: J2kFeature
+  for _ in 0 ..< components:
+    canvas.components.add Component(dx: 1, dy: 1, precision: 8)
+  doAssert initBudget(1 shl 20, AmpleWork, 0, budget) == j2Ok
+  let status = readChannels(
+    data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels, got
+  )
+  doAssert status == j2UnsupportedFeature and got == feature, $status & " " & $got
+  result = channels.definitions
+
+block opacity:
+  func colour(index: int): J2kChannel =
+    J2kChannel(index: index, kind: j2chColour, association: uint16(index + 1))
+  for (kind, feature, meaning) in [
+    ("\0", j2fOpacity, j2chOpacity),
+    ("\1", j2fPremultipliedOpacity, j2chPremultipliedOpacity),
+  ]:
+    let own = box("jplh", box("cgrp", enumerated(16)) & box("opct", kind) & ChromaKey)
+    # A cdef in jp2h says nothing about this layer, not even that it has no opacity.
+    for header in [Header, box("jp2h", imageHeader() & Grey & Definitions)]:
+      for data in arrangements(header, "", own):
+        doAssert channelsOf(data, 4, feature) ==
+          @[colour(0), colour(1), colour(2), J2kChannel(index: 3, kind: meaning)]
+        doAssert not read(data).channelDefinitions.recorded
+  # Between the colours of the space and the opacity a channel holds neither.
+  let wide = Start & Header & box("jplh", box("opct", "\0")) & Stream
+  doAssert channelsOf(wide, 3, j2fOpacity)[1].kind == j2chUnspecified
+  # A chroma key is a feature of JPX itself.
+  for data in arrangements(Header, "", box("jplh", ChromaKey)):
+    refused(data)
+
+block palettes:
+  # Both boxes of a palette in the codestream's header, the colours in the layer's.
+  let own = box(
+    "jpch", box("pclr", "\0\1\3\7\7\7abc") & box("cmap", "\0\0\1\0\0\0\1\1\0\0\1\2")
+  )
+  for data in arrangements(Header, own, box("jplh", box("cgrp", enumerated(16)))):
+    doAssert channelsOf(data, 1, j2fPalette).len == 3
+
+block writers:
+  # As Kakadu writes it: the colour stands in the group of the layer alone.
+  let
+    requirements = box("rreq", "\x01\xC0\x80\0\2\0\5\x80\0\x2D\x40\0\0")
+    kakadu =
+      Start & requirements & box("jp2h", imageHeader()) & box("jpch", "") &
+      box("jplh", box("cgrp", enumerated(16))) & Stream
+    # As Adobe does: a profile, a registration, and metadata around them.
+    adobe =
+      Start & requirements & box("jp2h", imageHeader() & box("res ", "")) &
+      box("uuid", "0123456789abcdef<x/>") & box("jpch", Label) &
+      box("jplh", Label & registration(0) & box("cgrp", box("colr", "\2\0\1ICC"))) &
+      lastBox("jp2c", Example)
+  doAssert read(kakadu).colour.number == 16
+  doAssert adobe.text(read(adobe).colour.profile) == "ICC"
+
+block ownBoxesCut:
+  # Behind the codestream. A box that says which channels there are is needed whole: jp2h's
+  # would show another picture. Of the others what was read stays, and the cut is told.
+  let before = Start & Header & Stream
+  for (header, own) in [
+    ("jpch", Palette),
+    ("jpch", Mapping),
+    ("jplh", Definitions),
+    ("jplh", box("opct", "\0")),
+    ("jplh", ChromaKey),
+    ("jpch", box("bpcc", "\7")),
+    ("jplh", box("res ", "\0\0\0")),
+    ("jpch", imageHeader()),
+  ]:
+    let needed = own[4 .. 7] in ["pclr", "cmap", "cdef", "opct"]
+    let data = before & box(header, Label & own)
+    let typeAt = data.len - own.len + 8
+    for len in before.len + 8 ..< data.len:
+      if needed and len >= typeAt:
+        let got = stopped(data[0 ..< len], j2CutData, own.escape & $len)
+        doAssert got.colour.number == 17
+      else:
+        var wrapper: Wrapper
+        doAssert data[0 ..< len].unwrapped(wrapper) == j2Ok, own.escape & $len
+        doAssert wrapper.cut and wrapper.header.height == 9
+        doAssert not wrapper.bitDepths.recorded and not wrapper.resolution.recorded
+  # One that lacks its length is cut when it is too short.
+  discard stopped(before & lastBox("jplh", lastBox("opct", "")), j2CutData)
+  # So is a file whose only ihdr is lost, by all that can be seen.
+  let noImageHeader = Start & box("jp2h", Grey)
+  for (rest, status) in [
+    (Stream & box("jpch", Label & imageHeader())[0 .. ^2], j2CutData),
+    (Stream & box("jpch", Label & imageHeader())[0 .. 8], j2CutData),
+    (Stream[0 .. ^2], j2CutData),
+    (Stream & box("jplh", Label)[0 .. ^2], j2CutData),
+    (box("jpch", "") & Stream[0 .. ^2], j2UnsupportedFeature),
+    (Stream, j2UnsupportedFeature),
+  ]:
+    discard stopped(noImageHeader & rest, status, rest.escape)
+
+  # The colours of a cut group are those before the cut, never jp2h's.
+  let
+    group = box("jplh", box("cgrp", enumerated(12) & enumerated(16)))
+    data = before & group
+    typeAt = before.len + 16
+  for len in before.len + 8 ..< data.len:
+    var wrapper: Wrapper
+    let file = data[0 ..< len]
+    doAssert file.unwrapped(wrapper) == j2Ok and wrapper.cut, $len
+    let count = (len - typeAt) div Grey.len
+    if len < typeAt:
+      doAssert file.walkColours(wrapper) == Walked(numbers: @[17'u32], status: j2Ok)
+    else:
+      doAssert file.walkColours(wrapper) ==
+        Walked(numbers: @[12'u32, 16][0 ..< count], status: j2CutData), $len
+      doAssert wrapper.colour.number == [0'u32, 12][count], $len
+
 block workLimit:
-  # Six boxes at the top, four in them, and the four words of the file type box.
+  # Six boxes at the top, five in them, one in the colour group, and the four words of the
+  # file type box.
   let data =
-    Start & Header & box("jpch", Label) & Stream & box("jplh", registration(0)) &
-    OtherStream.repeat(50)
-  const Needed = 6 + 4 + 4
+    Start & Header & box("jpch", Label) & Stream &
+    box("jplh", registration(0) & ColourGroup) & OtherStream.repeat(50)
+  const Needed = 6 + 5 + 1 + 4
   discard sound(data)
   var wrapper: Wrapper
   doAssert data.unwrapped(wrapper, Needed) == j2Ok, "no box behind the last one needed"
