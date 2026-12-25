@@ -103,3 +103,5 @@ rgb53sub2x2.j2k rgb53sub2x2.r0.raw 31 23 3 8 0 exact u8@1x1:u8@2x2:u8@2x2
 rgb53sub2x1.j2k rgb53sub2x1.r0.raw 31 23 3 8 0 exact u8@1x1:u8@2x1:u8@2x1
 rgb53sub1x2.j2k rgb53sub1x2.r0.raw 31 23 3 8 0 exact u8@1x1:u8@1x2:u8@1x2
 rgb53all2x2.j2k rgb53all2x2.r0.raw 31 23 3 8 0 exact u8@2x2:u8@2x2:u8@2x2
+mixed53.j2k mixed53.r0.raw 31 22 3 16 0 exact u8@1x1:s12@1x1:u5@1x1
+mixed53sub.j2k mixed53sub.r0.raw 31 22 3 16 0 exact u8@1x1:s12@2x1:u5@2x2

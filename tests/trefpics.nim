@@ -109,6 +109,20 @@ block depth_sign_and_spacing_of_each_channel:
     doAssert (spaced.layout[c].dx, spaced.layout[c].dy) == (2, 2)
     doAssert spaced.channelSize(c) == (16, 12)
 
+block mixed_depths_and_signs:
+  for (name, spacings) in [
+    ("mixed53", [(1, 1), (1, 1), (1, 1)]), ("mixed53sub", [(1, 1), (2, 1), (2, 2)])
+  ]:
+    let
+      r = reference(name & ".j2k", 0)
+      got = planes(r.sampleBytes, r)
+    doAssert r.kind == kExact and r.bits == 16, name
+    for c, (depth, signed, lowest) in [(8, false, 0), (12, true, -2048), (5, false, 0)]:
+      let (dx, dy) = spacings[c]
+      doAssert r.layout[c] == ChannelInfo(depth: depth, signed: signed, dx: dx, dy: dy),
+        name
+      doAssert min(got[c]) == lowest and max(got[c]) == lowest + (1 shl depth) - 1, name
+
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
     let
