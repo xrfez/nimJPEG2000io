@@ -1,7 +1,6 @@
 ## Checks the packets of a tile in several tile-parts (T.800 B.11): `readPackets` takes a span for
 ## each part, and what it reads is held to what it reads of the same packets in one span.
-## With one span for a tile it does not compile. Each of these was changed alone in packets.nim,
-## and a test here failed:
+## Each of these was changed alone in packets.nim, and a test here failed:
 ## - the walk not going on in the next span, or over one empty span only: `splits`;
 ## - a packet that is cut in its span passed over: `cutInside`;
 ## - `past` moved on with the span before a packet of it was read: `cutInside`;
