@@ -135,10 +135,10 @@ type
 
   J2kWrapper* = enum
     ## Container identified in the input.
-    j2wUnknown
-    j2wCodestream
-    j2wJp2
-    j2wJpx
+    j2wUnknown ## Not read yet, or a brand other than those below.
+    j2wCodestream ## No wrapper.
+    j2wJp2 ## 'jp2 ' is the brand or in the compatibility list.
+    j2wJpx ## 'jpx ' is, and 'jp2 ' is not.
 
   J2kColourKind* = enum
     ## Colour space identified from the file's declaration.

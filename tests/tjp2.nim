@@ -89,10 +89,10 @@ proc refused(data: string, status: J2kStatus): Wrapper =
 
 block forms:
   doAssert sound(Example) ==
-    Wrapper(form: ffCodestream, codestream: Span(offset: 0, len: Example.len))
+    Wrapper(form: j2wCodestream, codestream: Span(offset: 0, len: Example.len))
   for stream in [Stream, extendedBox("jp2c", Example), lastBox("jp2c", Example)]:
     let wrapper = sound(Signature & FileType & Header & stream)
-    doAssert wrapper.form == ffJp2 and wrapper.brand == Jp2
+    doAssert wrapper.form == j2wJp2 and wrapper.brand == Jp2
     doAssert wrapper.header ==
       ImageHeader(height: 9, width: 1, components: 1, bpc: 7, compression: 7)
     doAssert wrapper.colour == Colour(kind: ckEnumerated, number: 17)
@@ -115,7 +115,7 @@ block shortInput:
       doAssert refused(bare, j2CutData) == Wrapper()
     else:
       # The codestream's reader tells a short one, in a jp2c box as bare.
-      let want = Wrapper(form: ffCodestream, codestream: Span(offset: 0, len: len))
+      let want = Wrapper(form: j2wCodestream, codestream: Span(offset: 0, len: len))
       var wrapper: Wrapper
       doAssert bare.unwrapped(wrapper) == j2Ok and wrapper == want, $len
       let boxed = Signature & FileType & Header & box("jp2c", bare)
@@ -145,7 +145,7 @@ block everyPrefix:
       var wrapper: Wrapper
       let status = prefix.unwrapped(wrapper)
       doAssert status == (if len < content: j2CutData else: j2Ok), $len
-      doAssert wrapper.form == (if len < Signature.len + 12: ffUnknown else: ffJp2),
+      doAssert wrapper.form == (if len < Signature.len + 12: j2wUnknown else: j2wJp2),
         $len
       doAssert (wrapper.header.height == 9) == (len >= ends[0]), $len
       doAssert (wrapper.colour.kind == ckProfile) == (len >= ends[1]), $len
@@ -156,11 +156,12 @@ block everyPrefix:
 
 block fileTypes:
   const Jpx = "jpx " & be(0, 4)
-  doAssert sound(typed(Jpx & "jpx jp2 jpxb")).form == ffJp2, "only in the list"
-  doAssert sound(typed("jp2 " & be(7, 4))).form == ffJp2, "no list, another version"
-  doAssert refused(typed(Jpx & "jpx "), j2UnsupportedFeature).form == ffJpx
-  doAssert refused(typed("abcd" & be(0, 4) & "jpx "), j2UnsupportedFeature).form == ffJpx
-  doAssert refused(typed("jpx jp2 jpx "), j2UnsupportedFeature).form == ffJpx,
+  doAssert sound(typed(Jpx & "jpx jp2 jpxb")).form == j2wJp2, "only in the list"
+  doAssert sound(typed("jp2 " & be(7, 4))).form == j2wJp2, "no list, another version"
+  doAssert refused(typed(Jpx & "jpx "), j2UnsupportedFeature).form == j2wJpx
+  doAssert refused(typed("abcd" & be(0, 4) & "jpx "), j2UnsupportedFeature).form ==
+    j2wJpx
+  doAssert refused(typed("jpx jp2 jpx "), j2UnsupportedFeature).form == j2wJpx,
     "the version is not a brand"
   for bad in ["", "jp2 ", "jp2 " & be(0, 4) & "jp2 j", "jp2 " & be(0, 4) & "jp"]:
     doAssert refused(typed(bad), j2BadBox) == Wrapper()
@@ -175,7 +176,7 @@ block otherBrands:
   # The picture is told, and the brand is the reason whatever else is wrong.
   const Jpx = "jpx " & be(0, 4) & "jpx jpxb"
   let jpx = refused(typed(Jpx), j2UnsupportedFeature)
-  doAssert jpx.form == ffJpx and jpx.brand == Jpx2
+  doAssert jpx.form == j2wJpx and jpx.brand == Jpx2
   doAssert jpx.header.width == 1 and jpx.header.height == 9
   doAssert jpx.colour == Colour(kind: ckEnumerated, number: 17)
   let recorded = box("jp2h", ImageHeader & box("cdef", "ab"))
@@ -186,7 +187,7 @@ block otherBrands:
   for (name, brand) in [("mjp2", Mjp2), ("jph ", Jph)]:
     let fileType = box("ftyp", name & be(0, 4) & name)
     let whole = refused(Signature & fileType & Header & Stream, j2UnsupportedFeature)
-    doAssert whole.brand == brand and whole.form == ffUnknown
+    doAssert whole.brand == brand and whole.form == j2wUnknown
     doAssert whole.header.height == 9 and whole.colour.number == 17
     let before = Signature & fileType
     for rest in [
@@ -245,12 +246,13 @@ block imageHeader:
     (box("ihdr", Fields[0 .. ^2]) & Grey, "too short"),
     (box("ihdr", Fields & "\x00") & Grey, "too long"),
   ]:
-    doAssert refused(file(header), j2BadBox) == Wrapper(form: ffJp2, brand: Jp2),
+    doAssert refused(file(header), j2BadBox) == Wrapper(form: j2wJp2, brand: Jp2),
       message
   let before = Signature & FileType
   let long = box("jp2h", box("ihdr", Fields & "\x00"))
-  doAssert refused(before & long[0 .. 20], j2BadBox) == Wrapper(form: ffJp2, brand: Jp2),
-    "a wrong length is seen before the data ends"
+  doAssert refused(before & long[0 .. 20], j2BadBox) == Wrapper(
+    form: j2wJp2, brand: Jp2
+  ), "a wrong length is seen before the data ends"
   let again = box("ihdr", be(0, 14))
   doAssert sound(file(ImageHeader & again)).header.height == 9, "only the first counts"
 
@@ -321,10 +323,10 @@ block topLevel:
     discard sound(Before & Header & Stream & tail)
     discard sound(Before & Header & Stream & box("free", "") & tail)
   doAssert refused(Before & Stream & Header, j2BadBox) ==
-    Wrapper(form: ffJp2, brand: Jp2)
+    Wrapper(form: j2wJp2, brand: Jp2)
   let missing = refused(Before & Header & other, j2CutData)
   doAssert missing.header.height == 9 and missing.colour.number == 17, "no jp2c"
-  doAssert refused(Before, j2CutData) == Wrapper(form: ffJp2, brand: Jp2)
+  doAssert refused(Before, j2CutData) == Wrapper(form: j2wJp2, brand: Jp2)
   let badLength = refused(Before & Header & be(7, 4) & "jp2c", j2BadBox)
   doAssert badLength.colour.number == 17
   let badChild = refused(file(ImageHeader & Grey & be(9, 4) & "cdef"), j2BadBox)
@@ -355,7 +357,7 @@ block referencePictures:
     let data = readFile(path)
     var wrapper: Wrapper
     doAssert data.unwrapped(wrapper) == j2Ok, path
-    doAssert wrapper.form == ffJp2 and not wrapper.cut, path
+    doAssert wrapper.form == j2wJp2 and not wrapper.cut, path
     doAssert data.text(wrapper.codestream).startsWith("\xFF\x4F\xFF\x51"), path
     doAssert wrapper.header.width > 0 and wrapper.colour.kind != ckNone, path
     inc pictures
