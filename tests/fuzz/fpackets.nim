@@ -3,7 +3,7 @@
 ## the request, the limits and where the packets end. The rest are the packets.
 ##
 ## Build and run from the project root:
-##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
+##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fpackets.nim
 ##   bin/fpackets -max_len=512 -max_total_time=60 <corpus folder>
@@ -73,9 +73,11 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     wavelet: if (flags and 1) != 0: wave53 else: wave97,
   )
   let quant = quantOf(options[7], levels, (flags and 1) != 0)
-  # Styles that are refused stay rare, so that most inputs reach the packets.
-  if flags >= 0xF8:
-    coding.blockFlags = {BlockFlag((flags and 7) mod 6)}
+  # Only bypass and TERMALL are refused, so only they stay rare, behind 0xF8. The other four
+  # styles are read, so most inputs reach them.
+  let flag = BlockFlag((flags and 7) mod 6)
+  if flag notin {flagBypass, flagTerminateAll} or flags >= 0xF8:
+    coding.blockFlags = {flag}
   for r in 0 .. levels:
     coding.precincts[r] = precinctOf(options[6], r, levels - r)
   CodingHeader(

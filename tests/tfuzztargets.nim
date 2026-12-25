@@ -35,6 +35,9 @@ proc run(check: ptr Check) {.thread.} =
     switches(check.target) & check.target
   (check.output, check.code) =
     execCmdEx(quoteShellCommand(args), {poStdErrToStdOut, poUsePath}, workingDir = Root)
+  # ORC keeps a thread's buffer of possible cycles until a collection; a thread that ends
+  # with it still allocated leaves it to LeakSanitizer as a leak.
+  GC_fullCollect()
 
 proc runEvery(checks: var seq[Check], jobs: int) =
   ## `jobs` at a time: a thread waits for its compiler, so no pipe fills up unread.
