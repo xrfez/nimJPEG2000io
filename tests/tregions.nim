@@ -226,7 +226,7 @@ block anotherBudget:
 block reusedRecords:
   var budget: Budget
   doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
-  let data = Lead & part(0, 0, 1, header = Cod & Ppt) & Eoc
+  let data = Lead & part(0, 0, 1, header = Cod & Dco) & Eoc
   let header = MainHeader(sot: Lead.len)
   var styles: CodingSet
   var index: PartIndex
@@ -235,7 +235,7 @@ block reusedRecords:
 
   let whole = Span(len: data.len)
   doAssert walk(whole) == j2UnsupportedFeature
-  doAssert index.feature == j2fPpt and styles.tiles.len == 1
+  doAssert index.feature == j2fPart2AnnexB and styles.tiles.len == 1
   styles.main.hasQuant = true
   let
     before = index
@@ -250,8 +250,9 @@ block reusedRecords:
   doAssert release(index, styles, budget) == j2Ok
   doAssert budget.left(costMemory, Ample) == Ample, "memory stays charged"
   # What an index or styles hold without a charge goes.
-  index.feature = j2fPpt
+  index.feature = j2fPart2AnnexB
   styles.tiles = own.tiles
+  styles.packed = @[PackedSpan(span: Span(len: 1))]
   doAssert walk(Span(len: 2)) == j2InvalidRequest
   doAssert index == PartIndex(), "an old index stayed"
-  doAssert styles.tiles.len == 0 and styles.main.hasQuant
+  doAssert styles.tiles.len == 0 and styles.packed.len == 0 and styles.main.hasQuant

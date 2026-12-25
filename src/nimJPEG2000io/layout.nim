@@ -7,11 +7,12 @@
 import ./[budget, coding, grid, lift53, lift97, tables, types]
 
 const LayoutUnsupportedFeatures* =
-  {j2fMultipleTiles, j2fPoc, j2fRgn, j2fPart2AnnexA, j2fPart2AnnexL}
+  {j2fMultipleTiles, j2fPpm, j2fPpt, j2fPoc, j2fRgn, j2fPart2AnnexA, j2fPart2AnnexL}
   ## Pictures that `plan` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
-  ## define its filter. `j2fPoc` is for a tile whose packets change their order. The region of
-  ## interest of a component is `j2fRgn` when it has a shift, and `j2fPart2AnnexL` when its style is
-  ## one of Part 2.
+  ## define its filter. `j2fPpm` and `j2fPpt` are for a tile whose packet headers stand apart from
+  ## its packets, `j2fPoc` for one whose packets change their order. The region of
+  ## interest of a component is `j2fRgn` when it has a shift, and `j2fPart2AnnexL` when its style
+  ## is one of Part 2.
 
 type
   Plan* = object ## A request that was checked against the headers.
@@ -96,11 +97,16 @@ func waveletReach(
     result = j2UnsupportedFeature
 
 func styleRefusal(style: Style, feature: var J2kFeature): J2kStatus =
-  ## Refuses the changes of the packet order that the packets do not follow, and the regions of
-  ## interest that no stage undoes. Every reading of a component's packets starts from its
-  ## `TileComponent`, so that none gets past this.
+  ## Refuses the packet headers that stand apart, which nothing reads yet, the changes of the
+  ## packet order that the packets do not follow, and the regions of interest that no stage undoes.
+  ## Every reading of a component's packets starts from its `TileComponent`, so that none gets past
+  ## this.
   result = j2UnsupportedFeature
-  if style.hasChanges:
+  if style.headers == headersInMain:
+    feature = j2fPpm
+  elif style.headers == headersInParts:
+    feature = j2fPpt
+  elif style.hasChanges:
     feature = j2fPoc
   elif style.region.kind == regionPart2:
     feature = j2fPart2AnnexL
@@ -122,11 +128,11 @@ proc tileComponent*(
   ## plan was made from. The style is resolved here, which charges its work to `budget`.
   ##
   ## An absent tile or component, or fewer levels than the plan skips, return
-  ## `j2InvalidRequest`. A tile with changes of the packet order, a Part 2 wavelet and a region of
-  ## interest, with a shift or of Part 2, return `j2UnsupportedFeature` with the name in
-  ## `feature`. A bad tile lattice, a bad spacing or depth of this component and a style that does
-  ## not resolve return `j2BadHeader`, a budget without the work to resolve it `j2LimitReached`.
-  ## On failure `tc` is unchanged.
+  ## `j2InvalidRequest`. A tile with packet headers in PPM or PPT or with changes of the packet
+  ## order, a Part 2 wavelet and a region of interest, with a shift or of Part 2, return
+  ## `j2UnsupportedFeature` with the name in `feature`. A bad tile lattice, a bad spacing or depth
+  ## of this component and a style that does not resolve return `j2BadHeader`, a budget without the
+  ## work to resolve it `j2LimitReached`. On failure `tc` is unchanged.
   var part: TileComponent
   var wanted: Rect
   var reach = 0'i64
@@ -253,10 +259,10 @@ proc plan*(
   ##   beyond one of them. The other limits in `options` are those of `budget`.
   ## - `j2UnsupportedFeature` for one of `LayoutUnsupportedFeatures`, named in `feature`.
   ## - `j2BadHeader` for a component whose style does not resolve, `j2InvalidRequest` for one with
-  ##   fewer levels than the reduction, `j2UnsupportedFeature` for a change of the packet order,
-  ##   a Part 2 wavelet or a region of interest with a shift or of a Part 2 style, `j2LimitReached`
-  ##   for more work than the budget has left. Components are checked in turn, and the first
-  ##   failure ends the plan.
+  ##   fewer levels than the reduction, `j2UnsupportedFeature` for packet headers in PPM or PPT,
+  ##   a change of the packet order, a Part 2 wavelet or a region of interest with a shift or of a
+  ##   Part 2 style, `j2LimitReached` for more work than the budget has left. Components are
+  ##   checked in turn, and the first failure ends the plan.
   ## - `j2BadHeader` for a component transform over two wavelets: the first three components,
   ##   which it takes, need the same one. It is told in the turn of the component that differs.
   ##

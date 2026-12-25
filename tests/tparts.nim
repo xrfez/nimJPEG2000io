@@ -5,14 +5,13 @@
 ## data shorter than two bytes is not looked at for an EOC changes no result, as the bytes before
 ## it are those of SOD.
 ## `packetLengths` and `referencePictures` were seen to fail with PLT refused by name.
+## What a PPT brings is tested in tpacked.nim.
 ## `missing` was seen to fail without the check for tiles without a part and, apart from that,
 ## without the one for tiles with fewer parts than announced.
 ## `alternatingTiles` was seen to fail with `partsOf` stopping after the first part.
 ## `referencePictures` was also seen to fail, with the name of the file, with a readable picture
 ## refused by hand in markers.nim or parts.nim, by a name of the set, by another or by none
-## (j2fUnspecified); with PPT let through in parts.nim, or PPM in markers.nim; with a
-## picture that is read put into the table; and with a walk that ends at a refused part. A
-## picture taken from the manifest is missed by the count, or by its name when the table has it.
+## (j2fUnspecified). A picture taken from the manifest is missed by the count.
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
@@ -26,17 +25,11 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 127
-    ## Among them are those of several layers, of SOP and EPH and of the styles of code-blocks:
-    ## no marker segment here refuses these, the packets and the coding passes do. So are those
-    ## with a palette, channel definitions or opacity, which only the wrapper's boxes tell.
-  RefusedPictures = {
-    "grey53ppt.j2k": j2fPpt,
-    "grey53pptsplit.j2k": j2fPpt,
-    "grey53pptparts.j2k": j2fPpt,
-    "grey53pptsop.j2k": j2fPpt,
-    "grey53ppm.j2k": j2fPpm,
-  } ## The pictures that are not read yet, each with the feature that refuses it.
+  PicturesRead = 132
+    ## All of them. No marker segment here refuses those of several layers, of SOP and EPH, with
+    ## packet headers that stand apart and of the styles of code-blocks: the plan, the packets and
+    ## the coding passes do. Those with a palette, channel definitions or opacity are told by the
+    ## wrapper's boxes only.
 
   # T.800 J.10.
   Example = @[
@@ -247,8 +240,8 @@ block missing:
   lacks(swallowing, 1, 1, "Psot 0 in the first of 3")
   read(Eoc, 1).expect(j2CutData, 0, 0xFFD9, "no part at all")
   # A refusal, a bad value and a limit keep their own status.
-  let refusal = part(0, 0, 2, header = Ppt)
-  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF61, "refused and lacking")
+  let refusal = part(0, 0, 2, header = Dco)
+  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF70, "refused and lacking")
   read(part(0, 0, 2) & part(0, 0, 2)).expect(j2BadHeader, 1, 0xFF90, "bad and lacking")
   read(part(0, 0, 2) & Eoc, work = 1).expect(j2LimitReached, 0, 0, "limit and lacking")
 
@@ -405,7 +398,6 @@ proc refused(r: Outcome, feature: J2kFeature, marker, parts: int, message: strin
 block notBuiltYet:
   var named: set[J2kFeature]
   for (code, feature) in {
-    0xFF61: j2fPpt,
     0xFF5A: j2fPart2AnnexA,
     0xFF5B: j2fPart2AnnexA,
     0xFF70: j2fPart2AnnexB,
@@ -428,12 +420,12 @@ block notBuiltYet:
     refused(read(start & part(2, 0, 1)[0 .. 12]), feature, code, 2, "refusal, then cut")
     refused(read(start & part(2, 0, 1), work = 5), feature, code, 2, "then a limit")
     # The first one names the stream.
-    let more = part(2, 0, 1, header = Ppt & segment(0xFF76, @[]))
+    let more = part(2, 0, 1, header = Dco & segment(0xFF76, @[]))
     refused(read(start & more & Eoc), feature, code, 3, "two refusals")
   doAssert named == PartsUnsupportedFeatures, "a name nothing refuses"
   # What may come in a later part of a tile.
-  let later = part(0, 0, 2) & part(0, 1, 2, header = Ppt)
-  refused(read(later & Eoc), j2fPpt, 0xFF61, 2, "in the second part")
+  let later = part(0, 0, 2) & part(0, 1, 2, header = Dco)
+  refused(read(later & Eoc), j2fPart2AnnexB, 0xFF70, 2, "in the second part")
 
 block packetLengths:
   # T.800 A.7.3: PLT may stand in every part, several times. The first one here holds bytes that
@@ -449,9 +441,9 @@ block packetLengths:
   for i, (header, data) in [(plt.len, 1), (Com.len + plt.len, 0), (plt.len, 2)]:
     doAssert r.index.parts[i].header.len == 14 + header
     doAssert r.index.parts[i].data.len == data
-  # Packet headers that are moved are still refused, also behind the lengths.
-  let moved = part(0, 0, 1, header = plt & segment(0xFF61, @[0'u8, 0]))
-  refused(read(moved & Eoc), j2fPpt, 0xFF61, 1, "PPT behind PLT")
+  # What stands behind the lengths is still looked at.
+  let refusal = part(0, 0, 1, header = plt & Dco)
+  refused(read(refusal & Eoc), j2fPart2AnnexB, 0xFF70, 1, "a refusal behind PLT")
 
   for length in [0, 1]:
     let bad = part(1, 0, 1, header = u16(0xFF58) & u16(length))
@@ -680,7 +672,7 @@ block sortedWithinMemory:
       doAssert tile.usable == 1 and tile.stylesLost == (tile.tile != 8), "lost unsaid"
   # A fault in the last tile keeps its status, and the tiles are marked all the same.
   let rest = data[0 .. ^(part(8, 0, 1).len + 1)]
-  for (header, status) in {Ppt: j2UnsupportedFeature, BadCod: j2BadHeader}:
+  for (header, status) in {Dco: j2UnsupportedFeature, BadCod: j2BadHeader}:
     let faulty = rest & part(8, 0, 1, header = header) & Eoc
     let short = read(faulty, 9, memory = enough - 1)
     doAssert short.status == status and short.styles.tiles.len == 0
@@ -722,10 +714,8 @@ block requests:
   doAssert ask(Span(offset: high(int64), len: 9), 2) == j2CutData
 
 block referencePictures:
-  # A picture that needs a feature not built yet is refused by the name of that feature. Its
-  # parts are found all the same.
+  # What no module reads yet is refused by later stages: here every picture is walked whole.
   var seen: HashSet[string]
-  var whole = 0
   for r in references():
     if not seen.containsOrIncl(r.file):
       let data = r.fileBytes
@@ -737,22 +727,12 @@ block referencePictures:
       var canvas: Canvas
       var styles: CodingSet
       var header: MainHeader
-      var features: set[J2kFeature]
       let main = readMainHeader(data, stream, budget, canvas, styles, header)
-      if main == j2UnsupportedFeature:
-        doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
-          r.file & ": " & $header.feature
-        features.incl header.feature
-      else:
-        doAssert main == j2Ok, r.file & ": " & $main
+      doAssert main == j2Ok, r.file & ": " & $main & ", " & $header.feature
       let found = read(data, stream, canvas, header)
-      if found.status == j2UnsupportedFeature:
-        doAssert found.index.feature in PartsUnsupportedFeatures,
-          r.file & ": " & $found.index.feature
-        features.incl found.index.feature
-      else:
-        let expected = if wrapper.cut: j2CutData else: j2Ok
-        doAssert found.status == expected, r.file & ": " & $found.status
+      let expected = if wrapper.cut: j2CutData else: j2Ok
+      doAssert found.status == expected,
+        r.file & ": " & $found.status & ", " & $found.index.feature
       var offset = header.sot
       for p in found.index.parts:
         doAssert p.header.offset == offset, r.file & ": a gap before a part"
@@ -761,14 +741,4 @@ block referencePictures:
       if not wrapper.cut:
         offset += 2 # EOC
       doAssert offset == stream.offset + stream.len, r.file & ": bytes left over"
-      var known: set[J2kFeature]
-      for (file, feature) in RefusedPictures:
-        if file == r.file:
-          known.incl feature
-      doAssert features == known,
-        r.file & ": refused for " & $features & ", in the table for " & $known
-      if features == {}:
-        inc whole
-  for (file, _) in RefusedPictures:
-    doAssert file in seen, file & " is not in the manifest"
-  doAssert whole == PicturesRead, $whole & " pictures read, not " & $PicturesRead
+  doAssert seen.len == PicturesRead, $seen.len & " pictures, not " & $PicturesRead

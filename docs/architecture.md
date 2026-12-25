@@ -20,10 +20,11 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer, charges the samples and the memory of the list of channels, and tells whether a layout is the one for given channels.
-- `coding.nim` holds the records of a header's settings, keeps those of single components in three lists sorted once a header, with the charge of their memory, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order. It reads no bytes and imports only `budget.nim` and `types.nim`; every module that needs a setting imports it.
+- `coding.nim` holds the records of a header's settings, keeps those of single components in three lists sorted once a header, with the charge of their memory, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order and where the packet headers of a tile stand. It reads no bytes and imports only `budget.nim` and `types.nim`; every module that needs a setting imports it.
 - `codingbytes.nim` reads the segments COD, COC, QCD, QCC and RGN into those records. It imports `coding.nim`, which knows nothing of it. Only the readers of headers import it: `markers.nim` and `parts.nim` for these segments, and `changes.nim` for the opening of a segment and the width of a component's number.
 - `changes.nim` reads the changes of the packet order that a POC signals, each a volume of packets with an order of its own, and tells which of them a tile follows: its own, from all its parts, or those of the main header.
 - `coding.nim` reads COD, COC, QCD, QCC and RGN, keeps the settings of single components in three lists sorted once a header, and resolves coding, quantisation and the shift of a region of interest for each tile-component.
+- `packed.nim` reads the packet headers that stand apart from their packets, in PPM or PPT segments: it puts the segments in the order of their numbers, gives each tile-part its share of the PPM, and tells the headers of a tile as a list of spans of the file, with nothing copied.
 - `segments.nim` holds what a code-block consists of: its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
 - `segments.nim` holds what a code-block consists of: its size and bit-planes, with those a region of interest adds, its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
@@ -36,8 +37,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
-  precincts and blocks it needs. It refuses a tile whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
-- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
+  precincts and blocks it needs. It refuses a tile whose packet headers stand apart from its packets or whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
+- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
@@ -53,8 +54,9 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 1. `types.nim`: the limits in force. A negative one ends the call.
 2. `jp2.nim`: the wrapper, where the codestream lies, and the colour. A colour profile is told by its place in
    the caller's bytes and never copied.
-3. `markers.nim` with `codingbytes.nim` and `changes.nim`: the main header.
-4. `parts.nim`: the tile-parts, and the coding styles and packet orders of single tiles.
+3. `markers.nim` with `codingbytes.nim`, `changes.nim` and `packed.nim`: the main header.
+4. `parts.nim`: the tile-parts, the coding styles and packet orders of single tiles, and where the packet
+   headers stand that are not in the packets.
 5. `channels.nim`: what each channel is and where it comes from.
 6. `layout.nim`: the region and reduction, checked against the headers.
 7. `pixels.nim`: how the channels lie in the caller's buffer.

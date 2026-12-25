@@ -604,6 +604,14 @@ proc testRefusals() =
   var changed = styled(coding(1, wavePart2))
   changed.main.changes = @[OrderChange()]
   checkRefused(oneTile(image), changed, j2fPoc)
+  # Packet headers that stand apart come before that: those in the main header are for every
+  # tile, the others for the tiles that have some.
+  changed.packed = @[PackedSpan(span: Span(len: 1))]
+  checkRefused(oneTile(image), changed, j2fPpt)
+  changed.ppm.numbers = {0'u8}
+  checkRefused(oneTile(image), changed, j2fPpm)
+  changed.packed = @[]
+  checkRefused(oneTile(image), changed, j2fPpm)
   var ofOneTile = styles
   ofOneTile.tiles =
     @[TileCoding(id: 1, header: CodingHeader(changes: @[OrderChange()]))]
@@ -618,6 +626,19 @@ proc testRefusals() =
       doAssert got == j2Ok, "another tile's change"
     else:
       doAssert got == j2UnsupportedFeature and feature == j2fPoc
+  var apart = styles
+  apart.packed = @[PackedSpan(id: 1, span: Span(len: 1))]
+  for tile in 0 .. 1:
+    var
+      budget = budgetOf(Unlimited)
+      tc: TileComponent
+      feature: J2kFeature
+    let got =
+      Plan(region: image).tileComponent(tiles, apart, tile, 0, budget, tc, feature)
+    if tile == 0:
+      doAssert got == j2Ok, "another tile's packet headers"
+    else:
+      doAssert got == j2UnsupportedFeature and feature == j2fPpt
 
 func sizSegment(components: int): seq[byte] =
   # T.800 A.5.1: 16 by 16 samples in one tile, every component of 8 bits.
