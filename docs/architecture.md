@@ -26,6 +26,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `lift53.nim` undoes the reversible 5/3 wavelet in place, on one line or a step at a time on samples side by side.
 - `lift97.nim` undoes the irreversible 9/7 wavelet in place, on one line or a step at a time on samples side by side.
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one.
+- `order.nim` walks the packets of a tile lazily in layer, resolution, component, position order.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
