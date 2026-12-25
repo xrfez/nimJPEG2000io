@@ -14,7 +14,8 @@
 ## copied over another and only its style byte set right, and with one Nsop changed; with another
 ## file in the place of one with packed headers or a region of interest, with packed headers cut
 ## inside a header or behind the last one, a PPM cut between two runs, with another shift or
-## component in RGN, and without the RGN of the tile that has its own.
+## component in RGN, and without the RGN of the tile that has its own; with another file in the
+## place of the one with two tile-parts a tile or with SOP beside its packed headers.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -356,27 +357,38 @@ block resync_markers:
 
 block packed_headers_of_each_tile_part:
   # with EPH a header ends in FF92, which stands nowhere inside one
-  for (name, tiles, layers, segments, eph) in [
-    ("grey53ppt", 4, 2, 1, false), ("grey53pptsplit", 1, 2, 2, true)
+  for (name, tiles, partsOfTile, layers, segments, eph, sop) in [
+    ("grey53ppt", 4, 1, 2, 1, false, false),
+    ("grey53pptsplit", 1, 1, 2, 2, true, false),
+    ("grey53pptparts", 4, 2, 2, 1, false, false),
+    ("grey53pptsop", 4, 1, 2, 1, false, true),
   ]:
     let
       r = reference(name & ".j2k", 0)
       parts = r.tileParts
       cod = r.mainHeader.bodies(Cod)[0]
-    doAssert ((cod[0] and 4) != 0) == eph, name
+      packets = 3 * layers div partsOfTile # one a resolution and layer
+    # bits 1 and 2 of Scod (T.800 Table A.13)
+    doAssert ((cod[0] and 2) != 0, (cod[0] and 4) != 0) == (sop, eph), name
     doAssert cod.number(2, 2) == layers, name
     doAssert r.mainHeader.bodies(Ppm).len == 0, name
-    doAssert parts.len == tiles, name
+    doAssert parts.len == tiles * partsOfTile, name
     for p in parts:
       let packed = p.header.bodies(Ppt)
-      doAssert packed.len == segments, name
+      doAssert p.parts == partsOfTile, name
+      # in grey53pptparts the first part of a tile holds the headers of both (T.800 A.7.5)
+      let early = name == "grey53pptparts"
+      doAssert packed.len == (if early and p.part > 0: 0 else: segments), name
       var headers: seq[byte] = @[]
       for i, body in packed:
         doAssert body[0].int == i and body.len > 1, name # Zppt
         headers.add body[1 .. ^1]
       doAssert p.data.places(Eph).len == 0, name
-      # one packet a resolution and layer
-      doAssert headers.places(Eph).len == (if eph: 3 * layers else: 0), name
+      doAssert headers.places(Eph).len == (if eph: packets else: 0), name
+      doAssert (headers.len > 0) == (packed.len > 0), name
+      # SOP stays before the packet bodies (T.800 A.8.1)
+      doAssert p.data.places(Sop).len == (if sop: packets else: 0), name
+      doAssert headers.places(Sop).len == 0, name
       if segments == 2:
         # each segment ends with a whole header (T.800 A.7.5), so with its EPH; the last one
         # ends the headers, so the first ends before that
@@ -408,7 +420,7 @@ block packed_headers_of_the_whole_file:
     at = next
     inc count
   doAssert at == runs.len and count == parts.len
-  doAssert inside, "the first segment ends between two runs"
+  doAssert inside, "the first PPM segment ends inside a run"
   # Each segment ends with a whole header (T.800 A.7.4). Without EPH only a packet reader finds
   # where one ends: byte 15 of the runs is where the second header of the first one does.
   doAssert cut == 15

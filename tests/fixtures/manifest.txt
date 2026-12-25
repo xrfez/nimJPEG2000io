@@ -136,6 +136,8 @@ grey53sopeph.j2k grey53sopeph.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53sopephtiles.j2k grey53sopephtiles.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53ppt.j2k grey53ppt.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53pptsplit.j2k grey53pptsplit.r0.raw 31 23 1 8 0 exact u8@1x1
+grey53pptparts.j2k grey53pptparts.r0.raw 61 43 1 8 0 exact u8@1x1
+grey53pptsop.j2k grey53pptsop.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53ppm.j2k grey53ppm.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53roiwholecomponent.j2k grey53roiwholecomponent.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53roi.j2k grey53roi.r0.raw 61 43 1 8 0 exact u8@1x1

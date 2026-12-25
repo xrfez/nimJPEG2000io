@@ -36,6 +36,9 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   moved from there to the main header here.
 - opj_compress has no option for packed packet headers (PPM, PPT). They are moved out of the
   packets here, and opj_decompress has to give the same samples.
+- Left out: PPT segments in two tile-parts of one tile. T.800 A.7.5 counts Zppt within a
+  header, so each starts at 0, but opj_decompress says "Zppt 0 already read". So in
+  grey53pptparts the first tile-part of a tile holds the headers of both.
 - opj_compress shifts every coefficient of a component given to -ROI, so it writes no
   background beside a region; grey53roiwholecomponent is such a picture, and a decoder that
   ignores RGN gives its samples too. For the other three a picture without RGN is given one and
@@ -61,7 +64,7 @@ TILES = ["-t", "40,40", "-d", "5,3"]  # four tiles, each of another size
 MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
 
 # the markers of T.800 Table A.2 that are looked for or written here
-SOC, SOT, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF92, 0xFF93, 0xFFD9
+SOC, SOT, SOP, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF91, 0xFF92, 0xFF93, 0xFFD9
 SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
 PPM, PPT = 0xFF60, 0xFF61
 RGN = 0xFF5E
@@ -440,14 +443,8 @@ def styled(out, folder, name, style, *options, size=(31, 40)):
     compress(folder, "plain.j2k", source, size, 12, *options)
     assert packet_data(folder, name + ".j2k") != packet_data(folder, "plain.j2k"), name
     if "-r" in options:
-        # a twin whose packets can be told apart: LRCP, so packet 0 is the lowest resolution in
-        # the first layer and packet `RESOLUTIONS` the same in the second. It is one code-block
-        compress(folder, "twin.j2k", source, size, 12, *options, "-M", str(style), "-EPH", "-PLT")
-        _, (part,) = codestream(folder, "twin.j2k")
-        both = packets(part)[::int(RESOLUTIONS)]
-        assert len(both) == 2, name
-        for packet in both:
-            assert len(packet) > packet.index(marker(EPH)) + 2, f"{name}: a layer without passes"
+        layers = layers_of_blocks(folder, name + ".j2k")
+        assert layers and all(found == [0, 1] for found in layers), (name, layers)
     return line
 
 
@@ -498,13 +495,14 @@ def resync_markers(out, folder):
 
 def taken_apart(part, eph):
     """The packet headers and the packet bodies of a tile-part made with -EPH and -PLT. The headers
-    keep their EPH only when `eph` says so."""
+    keep their EPH only when `eph` says so. SOP stays with the body (T.800 A.8.1)."""
     headers, bodies = [], []
     for packet in packets(part):
         # EPH ends the header; no header holds such a pair of bytes (T.800 B.10.1)
+        start = 6 if packet.startswith(marker(SOP)) else 0
         end = packet.index(marker(EPH))
-        headers.append(packet[:end + 2 if eph else end])
-        bodies.append(packet[end + 2:])
+        headers.append(packet[start:end + 2 if eph else end])
+        bodies.append(packet[:start] + packet[end + 2:])
     return headers, bodies
 
 
@@ -530,14 +528,20 @@ def without_eph(header):
             for code, body in header]
 
 
-def packed_in_tile_parts(folder, file, split=False, eph=False):
-    """Moves the packet headers into PPT segments of their tile-part (T.800 A.7.5): one, or two.
-    The PLT segments, which measured the whole packets, go."""
+def packed_in_tile_parts(folder, file, split=False, eph=False, early=False):
+    """Moves the packet headers into PPT segments (T.800 A.7.5): one a tile-part, or two. With
+    `early` the first tile-part of a tile holds the headers of all its parts, as A.7.5 allows. The
+    PLT segments, which measured the whole packets, go."""
     header, parts = codestream(folder, file)
+    taken = [taken_apart(part, eph) for part in parts]
     changed = []
-    for part in parts:
-        headers, bodies = taken_apart(part, eph)
+    for part, (headers, bodies) in zip(parts, taken):
+        # T.800 A.4.2: Isot is in bytes 4 and 5 of a tile-part, TPsot in byte 10
+        if early:
+            headers = [h for other, (of_other, _) in zip(parts, taken)
+                       if part[10] == 0 and other[4:6] == part[4:6] for h in of_other]
         pieces = cut_in_two(headers, headers) if split else [b"".join(headers)]
+        pieces = [piece for piece in pieces if piece]
         own = [s for s in segments(part, 0, SOD)[0] if s[0] != PLT]
         changed.append(tile_part(part, own + numbered(PPT, pieces), b"".join(bodies)))
     write_codestream(folder, file, header if eph else without_eph(header), changed)
@@ -565,7 +569,12 @@ def packed_headers(out, folder):
     return [
         arranged(out, folder, "grey53ppt", 1, *options, *TILES, change=packed_in_tile_parts),
         arranged(out, folder, "grey53pptsplit", 1, *options, size=(WIDTH, HEIGHT),
-                 change=lambda *file: packed_in_tile_parts(*file, split=True, eph=True)),
+                 change=lambda folder, file: packed_in_tile_parts(folder, file, split=True,
+                                                                  eph=True)),
+        arranged(out, folder, "grey53pptparts", 1, *options, *TILES, "-TP", "L",
+                 change=lambda folder, file: packed_in_tile_parts(folder, file, early=True)),
+        arranged(out, folder, "grey53pptsop", 1, *options, *TILES, "-SOP",
+                 change=packed_in_tile_parts),
         arranged(out, folder, "grey53ppm", 1, *options, *TILES, "-TP", "L",
                  change=packed_in_main_header),
     ]
@@ -691,10 +700,8 @@ class TagTree:
         return bits
 
 
-def passes_and_lengths(bits, lblock):
-    """What a header holds of a block after its zero bit-planes, for one codeword segment: the
-    number of passes, the increase of Lblock and the length (T.800 B.10.6, B.10.7), as the bits
-    read, and the new Lblock."""
+def read_passes(bits):
+    """The number of new coding passes of a block (T.800 B.10.6, Table B.4), and its bits."""
     taken = bits.bits(1)
     passes = 1
     if taken[-1]:
@@ -709,11 +716,36 @@ def passes_and_lengths(bits, lblock):
                 if passes == 37:
                     taken += bits.bits(7)
                     passes = 37 + int("".join(map(str, taken[-7:])), 2)
-    taken += bits.bits(1)
+    return taken, passes
+
+
+def segment_passes(style, before, new):
+    """The passes of each codeword segment among `new` passes that follow `before` others, in a
+    block of the style `style`: with termination of every pass each is one, with the bypass they
+    end after the tenth pass, and from there after each pair of raw passes and each cleanup
+    (T.800 D.4, D.6, B.10.7.2)."""
+    result, count = [], 0
+    for index in range(before, before + new):
+        count += 1
+        if style & 4 or style & 1 and index >= 9 and (index - 9) % 3 != 1:
+            result.append(count)
+            count = 0
+    return result + [count] if count else result
+
+
+def read_lengths(bits, lblock, segment_counts):
+    """The increase of Lblock and the length of each codeword segment (T.800 B.10.7): the bits
+    read, the new Lblock and the sum of the lengths."""
+    taken = bits.bits(1)
     while taken[-1]:
         lblock += 1
         taken += bits.bits(1)
-    return taken + bits.bits(lblock + passes.bit_length() - 1), lblock
+    total = 0
+    for count in segment_counts:
+        length = bits.bits(lblock + count.bit_length() - 1)
+        total += int("".join(map(str, length)), 2)
+        taken += length
+    return taken, lblock, total
 
 
 def read_header(data, grids):
@@ -732,8 +764,59 @@ def read_header(data, grids):
                 planes = 1
                 while not zero.read(bits, x, y, planes):
                     planes += 1
-                blocks.append((planes - 1, passes_and_lengths(bits, 3)[0]))
+                taken, passes = read_passes(bits)
+                blocks.append((planes - 1, taken + read_lengths(bits, 3, [passes])[0]))
     return blocks, bits.length()
+
+
+class Block:
+    """What the headers of earlier layers have told of a code-block."""
+
+    def __init__(self):
+        self.layers, self.passes, self.lblock = [], 0, 3
+
+
+def read_layer(data, layer, bands, style):
+    """A packet header of a layer, read into the blocks of its `bands`, each its two tag trees and
+    its blocks by (x, y). Returns the bytes of the header and of the body."""
+    bits = BitReader(data)
+    body = 0
+    if bits.bit():
+        for included, zero, blocks in bands:
+            for (x, y), block in blocks.items():
+                first = not block.layers
+                if not (included.read(bits, x, y, layer + 1) if first else bits.bit()):
+                    continue
+                planes = 1
+                while first and not zero.read(bits, x, y, planes):
+                    planes += 1
+                passes = read_passes(bits)[1]
+                _, block.lblock, length = read_lengths(
+                    bits, block.lblock, segment_passes(style, block.passes, passes))
+                block.layers.append(layer)
+                block.passes += passes
+                body += length
+    return bits.length(), body
+
+
+def layers_of_blocks(folder, file):
+    """For each code-block that has passes the layers that hold them, read from a picture of one
+    component in one tile-part, in the order LRCP, without SOP, EPH and precincts."""
+    header, (part,) = codestream(folder, file)
+    siz, cod = dict(header)[SIZ], dict(header)[COD]
+    resolutions = [
+        [(TagTree(across, down), TagTree(across, down),
+          {(x, y): Block() for y in range(down) for x in range(across)})
+         for across, down in grids]
+        for grids in band_grids(siz, cod, 0, 0)]
+    at = segments(part, 0, SOD)[1] + 2
+    for layer in range(struct.unpack_from(">H", cod, 2)[0]):
+        for bands in resolutions:
+            length, body = read_layer(part[at:], layer, bands, cod[8])
+            at += length + body
+    assert at == len(part), "the packets are not read to their end"
+    return [block.layers for bands in resolutions for _, _, blocks in bands
+            for block in blocks.values() if block.layers]
 
 
 def write_header(blocks, grids):
