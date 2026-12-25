@@ -1,14 +1,15 @@
 ## Without synthesis.nim the import fails. Mirroring at the window's edge (a reach of 0) fails
 ## everyWindow. Bypassing any one check on the budget, the sizes, the length of the samples, the
 ## band asked for or the 5/3 bound fails the block of that name. Leaving out a mirrored end, the
-## path for a side of one sample, or a row that a step still owes fails roundTrips. Delivering
-## the margin of a window fails everyWindow. Leaving a band out of the bound, or counting LL
-## as a detail band, fails overflow. Not clearing the coefficients, or any one part of them, fails
-## bandsLeftOut or wildStorage. Laying out over a charge that is still held, keeping the places on
-## a failure, or losing a charge that another budget could not take back fails otherBudget or
-## failuresLeaveNoPlaces. A count that differs from the one charged fails counts. Clearing only storage used again fails wildStorage. Not clearing
-## the window of a refused level fails overflow. Using held storage of another size again fails
-## heldStorage.
+## path for a side of one sample, or a row that a step still owes fails roundTrips. Delivering the
+## margin of a window fails everyWindow. Leaving a band out of the bound, or counting LL as a detail
+## band, fails overflow. Not clearing the coefficients, or any one part of them, fails bandsLeftOut
+## or wildStorage. Laying out over a charge that is still held, keeping the places on a failure, or
+## losing a charge that another budget could not take back fails otherBudget or
+## failuresLeaveNoPlaces. A count that differs from the one charged fails counts. Clearing only
+## storage used again fails wildStorage. Not clearing the window of a refused level fails overflow.
+## Using held storage of another size again fails heldStorage. A scratch that can be copied fails
+## oneOwner.
 
 import std/[assertions, math]
 import nimJPEG2000io/[budget, grid, lift53, lift97, synthesis, types]
@@ -559,6 +560,29 @@ block heldStorage:
   doAssert scratch.layOut(small, 3, 3, rect(4, 4, 4, 9), budget) == j2Ok
   doAssert budget.charge(costMemory, Limit) == j2Ok, "an empty window charged"
   doAssert scratch.samples.len == 0, "storage kept for an empty window"
+
+block oneOwner:
+  var scratch, other: WaveScratch[int64]
+  # The hook is asked for by name: whether an assignment copies is settled after `compiles`.
+  doAssert not compiles(`=copy`(other, scratch)), "a copy of a scratch"
+  # A move takes the storage and the charge with it.
+  var budget = plenty()
+  doAssert scratch.layOut(rect(0, 0, 9, 9), 1, 1, Everything, budget) == j2Ok
+  let storage = addr scratch.samples[0]
+  other = move(scratch)
+  doAssert storage == addr(other.samples[0]), "a move allocated"
+  doAssert other.samples.len == 162
+  doAssert scratch.samples.len == 0
+  doAssert other.layOut(rect(0, 0, 9, 9), 1, 1, Everything, budget) == j2InvalidRequest,
+    "the charge stayed behind"
+  # The samples alone can still be copied.
+  var samples = other.samples
+  samples[0] = 7
+  doAssert samples.len == 162 and other.samples.len == 162
+  doAssert other.release(budget) == j2Ok
+  var taken = move(other)
+  doAssert taken.layOut(rect(0, 0, 9, 9), 1, 1, Everything, budget) == j2Ok
+  doAssert taken.reconstruct() == j2Ok
 
 func isForgotten[T](scratch: WaveScratch[T]): bool =
   scratch.place(0, 0) == Place() and scratch.place(1, 0) == Place() and

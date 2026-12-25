@@ -22,7 +22,7 @@ type
     width, height, lowWidth, lowHeight: int ## All zero when one side is empty.
 
   WaveScratch*[T: Sample] = object
-    ## The planes of one tile-component, kept for the next one. Keep one owner.
+    ## The planes of one tile-component, kept for the next one. It can be moved, not copied.
     samples*: seq[T] ## Written and read through the places. Must not be shortened.
     places: array[0 .. MaxDecompositionLevels, array[3, Place]]
     levels: array[1 .. MaxDecompositionLevels, Level]
@@ -30,6 +30,9 @@ type
     resolution: int
     used: int ## Where the last plane ends.
     charged: int64 ## Bytes that the budget of the last `layOut` counts until `release`.
+
+proc `=copy`*[T: Sample](dest: var WaveScratch[T], source: WaveScratch[T]) {.error.}
+  ## A copy would carry the charge, and releasing both would give it back twice.
 
 func reach[T: Sample](sample: typedesc[T]): int64 =
   when T is SomeSignedInt: Lift53Reach else: Lift97Reach
@@ -57,6 +60,8 @@ func place*[T: Sample](
 
 func rebuilt*[T: Sample](scratch: WaveScratch[T]): Place {.raises: [].} =
   ## Returns where the requested window lies after `reconstruct`, clipped to the tile-component.
+  ## Its samples are arbitrary, perhaps those of another picture, until `reconstruct` has
+  ## returned `j2Ok` or `j2DamagedData`.
   scratch.rebuilt
 
 proc forgetPlaces[T: Sample](scratch: var WaveScratch[T]) =
@@ -244,10 +249,11 @@ proc layOut*[T: Sample](
 ): J2kStatus {.raises: [].} =
   ## Prepares to rebuild `window`, given in the coordinates of `resolution` and clipped to it.
   ## `tc` holds the tile-component's bounds and `levels` its number of decomposition levels.
-  ## Every coefficient starts at zero. Before allocating, charges one work unit and 8 bytes a
-  ## sample of `sampleCount`, whatever the scratch held before: nothing for an empty window.
-  ## Storage kept from before is used again if it holds exactly that many samples, and else is
-  ## dropped before the new one is made.
+  ## Every coefficient starts at zero, but the window at `rebuilt` is arbitrary, perhaps another
+  ## picture's, until `reconstruct` has returned `j2Ok` or `j2DamagedData`.
+  ## Before allocating, charges one work unit and 8 bytes a sample of `sampleCount`, whatever the
+  ## scratch held before: nothing for an empty window. Storage kept from before is used again if it
+  ## holds exactly that many samples, and else is dropped before the new one is made.
   ## A scratch that still holds a charge returns `j2InvalidRequest`: call `release` first, with
   ## the budget that was charged. So do reversed windows and invalid resolutions.
   ## A failure leaves no places.
