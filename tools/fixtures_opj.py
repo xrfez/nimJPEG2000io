@@ -1,7 +1,8 @@
 """Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
 of tile-parts, precincts, changes of progression order, code-block styles, resync markers, packed
-packet headers and regions of interest, with OpenJPEG's own programs (opj_compress,
-opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what is committed:
+packet headers, regions of interest, palettes, channel definitions and JPX files
+(tools/fixtures_jp2.py), with OpenJPEG's own programs (opj_compress, opj_decompress, opj_dump;
+library 2.5.0). Run by hand; the tests only read what is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
 
@@ -50,15 +51,21 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
 """
 
 import os
-import re
 import struct
 import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True  # no __pycache__ beside the tools
+
+import fixtures_jp2  # noqa: E402
+from opj_programs import (RESOLUTIONS, check_header, compress, decode, pgx,  # noqa: E402
+                          picture, run, save, stored, take, values)
+from packet_headers import (band_grids, layers_of_blocks, new_bands, read_header,  # noqa: E402
+                            write_header)
+
 VERSION = "2.5.0"
 WIDTH, HEIGHT = 31, 23  # odd, so that every level of the wavelet has an uneven split
-RESOLUTIONS = "3"
 DEPTHS = (1, 2, 4, 7, 10, 12, 16)
 TILES = ["-t", "40,40", "-d", "5,3"]  # four tiles, each of another size
 MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
@@ -68,66 +75,6 @@ SOC, SOT, SOP, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF91, 0xFF92, 0xFF93, 0xFFD9
 SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
 PPM, PPT = 0xFF60, 0xFF61
 RGN = 0xFF5E
-
-
-def run(folder, *command):
-    """The output of an OpenJPEG program run in `folder`; stops when it fails."""
-    done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
-    said = done.stdout + done.stderr
-    if done.returncode != 0:
-        sys.exit(f"{' '.join(command)}\n{said}")
-    return said
-
-
-def picture(width, height, depth, signed, channel=0):
-    """Ramps, a hard edge, noise, and the smallest and largest value of the depth; the same on
-    every run."""
-    span = (1 << depth) - 1
-    lowest = -(1 << (depth - 1)) if signed else 0
-    seed, samples = 1 + channel, []
-    for y in range(height):
-        for x in range(width):
-            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-            ramp = (x * (3 + channel) + y * (5 - channel)) * (span + 1) // 128
-            value = (ramp + (seed >> 16) % (span // 16 + 2)) % (span + 1)
-            if width // 4 <= x < width // 2 and height // 4 <= y < height // 2:
-                value = span * 2 // 3
-            samples.append(lowest + value)
-    samples[0], samples[-1] = lowest, lowest + span
-    return samples
-
-
-def stored(samples, depth):
-    """Little-endian, two's complement, 1 byte a sample up to 8 bits and 2 above."""
-    size = 1 if depth <= 8 else 2
-    return b"".join((s & ((1 << 8 * size) - 1)).to_bytes(size, "little") for s in samples)
-
-
-def values(data, depth, signed):
-    """The samples in a raw file of opj_decompress: the bits above the depth do not count."""
-    size = 1 if depth <= 8 else 2
-    result = []
-    for i in range(0, len(data), size):
-        value = int.from_bytes(data[i:i + size], "little") & ((1 << depth) - 1)
-        if signed and value >> (depth - 1):
-            value -= 1 << depth
-        result.append(value)
-    return result
-
-
-def pgx(folder, file):
-    """Depth, sign, size and samples of a PGX file of opj_decompress."""
-    with open(os.path.join(folder, file), "rb") as f:
-        head, data = f.read().split(b"\n", 1)
-    order, sign, depth, width, height = re.fullmatch(
-        rb"PG (ML|LM) ?([+-]) ?(\d+) (\d+) (\d+)", head).groups()
-    size = 1 if int(depth) <= 8 else 2
-    assert len(data) == int(width) * int(height) * size, (file, head)
-    samples = [
-        int.from_bytes(data[i:i + size], "big" if order == b"ML" else "little", signed=sign == b"-")
-        for i in range(0, len(data), size)
-    ]
-    return int(depth), sign == b"-", int(width), int(height), samples
 
 
 def marker(code):
@@ -183,41 +130,6 @@ def packets(part):
         at += length
     assert at == len(part), "the packets do not fill the tile-part"
     return result
-
-
-def check_header(folder, file, layout):
-    """Stops unless opj_dump finds the spacing, depth and sign asked for in every component."""
-    said = run(folder, "opj_dump", "-i", file)
-    component = r"dx=(\d+), dy=(\d+)\s+prec=(\d+)\s+sgnd=(\d)"
-    found = [tuple(map(int, c)) for c in re.findall(component, said)]
-    wanted = [(dx, dy, depth, int(signed)) for depth, signed, dx, dy in layout]
-    assert found == wanted, (file, found, wanted)
-
-
-def decode(folder, file, depth, signed, component=None):
-    """The samples of the whole picture, or of one component of it."""
-    only = [] if component is None else ["-c", str(component)]
-    run(folder, "opj_decompress", "-i", file, *only, "-o", "decoded.rawl")
-    with open(os.path.join(folder, "decoded.rawl"), "rb") as f:
-        return values(f.read(), depth, signed)
-
-
-def save(out, name, data):
-    with open(os.path.join(out, name), "wb") as f:
-        f.write(data)
-
-
-def take(out, folder, name, samples, width, height, layout, kind):
-    """Copies a picture and its reference samples to `out` and returns its manifest line. A
-    channel of `layout` is its depth, its sign and its spacing across and down."""
-    deepest = max(depth for depth, _, _, _ in layout)
-    with open(os.path.join(folder, name + ".j2k"), "rb") as f:
-        save(out, name + ".j2k", f.read())
-    save(out, name + ".r0.raw", stored(samples, deepest))
-    bits = 8 if deepest <= 8 else 16
-    channels = ":".join(
-        f"{'s' if signed else 'u'}{depth}@{dx}x{dy}" for depth, signed, dx, dy in layout)
-    return f"{name}.j2k {name}.r0.raw {width} {height} {len(layout)} {bits} 0 {kind} {channels}"
 
 
 def one_component(out, folder, depth, signed, wavelet):
@@ -377,14 +289,6 @@ def take_turns(folder, file):
     save(folder, file, header + b"".join(turns) + marker(EOC))
 
 
-def compress(folder, file, source, size, depth, *options):
-    """Compresses unsigned components of one size without loss. An option given here goes before
-    the same one in `options`, which counts."""
-    save(folder, "source.rawl", b"".join(stored(plane, depth) for plane in source))
-    run(folder, "opj_compress", "-i", "source.rawl", "-o", file, "-n", RESOLUTIONS,
-        "-F", f"{size[0]},{size[1]},{len(source)},{depth},u@1x1", "-mct", "0", *options)
-
-
 def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None):
     """A picture of unsigned components, coded and its packets arranged as the options say, and
     then the file changed by `change`."""
@@ -443,7 +347,8 @@ def styled(out, folder, name, style, *options, size=(31, 40)):
     compress(folder, "plain.j2k", source, size, 12, *options)
     assert packet_data(folder, name + ".j2k") != packet_data(folder, "plain.j2k"), name
     if "-r" in options:
-        layers = layers_of_blocks(folder, name + ".j2k")
+        header = dict(codestream(folder, name + ".j2k")[0])
+        layers = layers_of_blocks(header[SIZ], header[COD], packet_data(folder, name + ".j2k"))
         assert layers and all(found == [0, 1] for found in layers), (name, layers)
     return line
 
@@ -580,262 +485,6 @@ def packed_headers(out, folder):
     ]
 
 
-def band_grids(siz, cod, tile, component):
-    """For each resolution of a component in a tile, the number of code-blocks across and down in
-    each of its bands (T.800 B.3, B.5, B.7)."""
-    width, height, left, top, across, down, tile_left, tile_top = struct.unpack_from(
-        ">8I", siz, 2)
-    dx, dy = siz[37 + 3 * component], siz[38 + 3 * component]
-    levels, block_wide, block_high = cod[5], 4 << cod[6], 4 << cod[7]
-    column, row = tile % -(-(width - tile_left) // across), tile // -(-(width - tile_left) // across)
-    ends = [  # of the tile in this component: left, top, right, bottom
-        -(-max(left, tile_left + column * across) // dx),
-        -(-max(top, tile_top + row * down) // dy),
-        -(-min(width, tile_left + (column + 1) * across) // dx),
-        -(-min(height, tile_top + (row + 1) * down) // dy),
-    ]
-
-    def grid(level, high_across, high_down):
-        half = 1 << level >> 1
-        x0, y0, x1, y1 = (
-            -(-(end - half * high) // (1 << level))
-            for end, high in zip(ends, (high_across, high_down) * 2))
-        if x1 <= x0 or y1 <= y0:
-            return 0, 0
-        return -(-x1 // block_wide) - x0 // block_wide, -(-y1 // block_high) - y0 // block_high
-
-    result = [[grid(levels, 0, 0)]]
-    for level in range(levels, 0, -1):
-        result.append([grid(level, 1, 0), grid(level, 0, 1), grid(level, 1, 1)])
-    return result
-
-
-class BitReader:
-    """The bits of a packet header: after a byte 0xFF the next one gives 7 (T.800 B.10.1)."""
-
-    def __init__(self, data):
-        self.data, self.at, self.byte, self.left = data, 0, 0, 0
-
-    def bit(self):
-        if self.left == 0:
-            self.left = 7 if self.byte == 0xFF else 8
-            self.byte = self.data[self.at]
-            self.at += 1
-        self.left -= 1
-        return self.byte >> self.left & 1
-
-    def bits(self, count):
-        return [self.bit() for _ in range(count)]
-
-    def length(self):
-        """The bytes of the header, with the one stuffed after a last 0xFF."""
-        return self.at + (self.byte == 0xFF)
-
-
-def header_bytes(bits):
-    """The bits of a packet header as bytes, stuffed (T.800 B.10.1)."""
-    result, at = [], 0
-    while at < len(bits):
-        width = 7 if result[-1:] == [0xFF] else 8
-        group = bits[at:at + width]
-        result.append(int("".join(map(str, group)), 2) << width - len(group))
-        at += width
-    if result[-1:] == [0xFF]:
-        result.append(0)
-    return bytes(result)
-
-
-class TagTree:
-    """A tag tree (T.800 B.10.2) of the blocks of a band, `across` by `down`, as far as the
-    headers have told it."""
-
-    def __init__(self, across, down):
-        self.widths, size = [], (across, down)
-        while True:
-            self.widths.append(size[0])
-            if size[0] <= 1 and size[1] <= 1:
-                break
-            size = ((size[0] + 1) // 2, (size[1] + 1) // 2)
-        self.low, self.value = {}, {}
-
-    def path(self, x, y):
-        """The nodes from the root to the leaf of a block."""
-        return [(level, (y >> level) * width + (x >> level))
-                for level, width in reversed(list(enumerate(self.widths)))]
-
-    def read(self, bits, x, y, threshold):
-        """Whether the value of a block is below `threshold`."""
-        low = 0
-        for node in self.path(x, y):
-            low = max(low, self.low.get(node, 0))
-            while low < threshold and node not in self.value:
-                if bits.bit():
-                    self.value[node] = low
-                else:
-                    low += 1
-            self.low[node] = low
-        return self.value.get(node, threshold) < threshold
-
-    def set(self, values):
-        """Takes the values of the blocks, by (x, y); a node has the least of those below it."""
-        for (x, y), value in values.items():
-            for node in self.path(x, y):
-                self.value[node] = min(value, self.value.get(node, value))
-        self.told = set()
-
-    def write(self, x, y, threshold):
-        """The bits that tell a reader what `read` asks for, after `set`."""
-        bits, low = [], 0
-        for node in self.path(x, y):
-            low = max(low, self.low.get(node, 0))
-            while low < threshold:
-                if low >= self.value[node]:
-                    if node not in self.told:
-                        bits.append(1)
-                        self.told.add(node)
-                    break
-                bits.append(0)
-                low += 1
-            self.low[node] = low
-        return bits
-
-
-def read_passes(bits):
-    """The number of new coding passes of a block (T.800 B.10.6, Table B.4), and its bits."""
-    taken = bits.bits(1)
-    passes = 1
-    if taken[-1]:
-        taken += bits.bits(1)
-        passes = 2
-        if taken[-1]:
-            taken += bits.bits(2)
-            passes = 3 + 2 * taken[-2] + taken[-1]
-            if passes == 6:
-                taken += bits.bits(5)
-                passes = 6 + int("".join(map(str, taken[-5:])), 2)
-                if passes == 37:
-                    taken += bits.bits(7)
-                    passes = 37 + int("".join(map(str, taken[-7:])), 2)
-    return taken, passes
-
-
-def segment_passes(style, before, new):
-    """The passes of each codeword segment among `new` passes that follow `before` others, in a
-    block of the style `style`: with termination of every pass each is one, with the bypass they
-    end after the tenth pass, and from there after each pair of raw passes and each cleanup
-    (T.800 D.4, D.6, B.10.7.2)."""
-    result, count = [], 0
-    for index in range(before, before + new):
-        count += 1
-        if style & 4 or style & 1 and index >= 9 and (index - 9) % 3 != 1:
-            result.append(count)
-            count = 0
-    return result + [count] if count else result
-
-
-def read_lengths(bits, lblock, segment_counts):
-    """The increase of Lblock and the length of each codeword segment (T.800 B.10.7): the bits
-    read, the new Lblock and the sum of the lengths."""
-    taken = bits.bits(1)
-    while taken[-1]:
-        lblock += 1
-        taken += bits.bits(1)
-    total = 0
-    for count in segment_counts:
-        length = bits.bits(lblock + count.bit_length() - 1)
-        total += int("".join(map(str, length)), 2)
-        taken += length
-    return taken, lblock, total
-
-
-def read_header(data, grids):
-    """A packet header of the only layer: the blocks of its bands in order, each None when the
-    packet does not hold it, else its zero bit-planes and the rest of its bits."""
-    bits = BitReader(data)
-    nonempty = bits.bit()
-    blocks = []
-    for across, down in grids:
-        included, zero = TagTree(across, down), TagTree(across, down)
-        for y in range(down):
-            for x in range(across):
-                if not (nonempty and included.read(bits, x, y, 1)):
-                    blocks.append(None)
-                    continue
-                planes = 1
-                while not zero.read(bits, x, y, planes):
-                    planes += 1
-                taken, passes = read_passes(bits)
-                blocks.append((planes - 1, taken + read_lengths(bits, 3, [passes])[0]))
-    return blocks, bits.length()
-
-
-class Block:
-    """What the headers of earlier layers have told of a code-block."""
-
-    def __init__(self):
-        self.layers, self.passes, self.lblock = [], 0, 3
-
-
-def read_layer(data, layer, bands, style):
-    """A packet header of a layer, read into the blocks of its `bands`, each its two tag trees and
-    its blocks by (x, y). Returns the bytes of the header and of the body."""
-    bits = BitReader(data)
-    body = 0
-    if bits.bit():
-        for included, zero, blocks in bands:
-            for (x, y), block in blocks.items():
-                first = not block.layers
-                if not (included.read(bits, x, y, layer + 1) if first else bits.bit()):
-                    continue
-                planes = 1
-                while first and not zero.read(bits, x, y, planes):
-                    planes += 1
-                passes = read_passes(bits)[1]
-                _, block.lblock, length = read_lengths(
-                    bits, block.lblock, segment_passes(style, block.passes, passes))
-                block.layers.append(layer)
-                block.passes += passes
-                body += length
-    return bits.length(), body
-
-
-def layers_of_blocks(folder, file):
-    """For each code-block that has passes the layers that hold them, read from a picture of one
-    component in one tile-part, in the order LRCP, without SOP, EPH and precincts."""
-    header, (part,) = codestream(folder, file)
-    siz, cod = dict(header)[SIZ], dict(header)[COD]
-    resolutions = [
-        [(TagTree(across, down), TagTree(across, down),
-          {(x, y): Block() for y in range(down) for x in range(across)})
-         for across, down in grids]
-        for grids in band_grids(siz, cod, 0, 0)]
-    at = segments(part, 0, SOD)[1] + 2
-    for layer in range(struct.unpack_from(">H", cod, 2)[0]):
-        for bands in resolutions:
-            length, body = read_layer(part[at:], layer, bands, cod[8])
-            at += length + body
-    assert at == len(part), "the packets are not read to their end"
-    return [block.layers for bands in resolutions for _, _, blocks in bands
-            for block in blocks.values() if block.layers]
-
-
-def write_header(blocks, grids):
-    """The header that `read_header` reads `blocks` from."""
-    bits = [1]
-    rest = iter(blocks)
-    for across, down in grids:
-        band = {(x, y): next(rest) for y in range(down) for x in range(across)}
-        included, zero = TagTree(across, down), TagTree(across, down)
-        included.set({at: 0 if block else 1 for at, block in band.items()})
-        # a block that is not included is never asked for, and must not lower a node
-        zero.set({at: block[0] if block else 99 for at, block in band.items()})
-        for (x, y), block in band.items():
-            bits += included.write(x, y, 1)
-            if block:
-                bits += zero.write(x, y, block[0] + 1) + block[1]
-    return header_bytes(bits)
-
-
 def most_planes(header):
     """The largest Mb of the bands: guard bits and exponent less 1 (T.800 E.1, equation E-2)."""
     qcd = dict(header)[QCD]
@@ -856,7 +505,7 @@ def with_background(part, siz, cod, shifts):
     data, met, background = [], dict.fromkeys(shifts, 0), 0
     for (resolution, c), packet in zip(order, found):
         end = packet.index(marker(EPH))
-        blocks, length = read_header(packet[:end], grids[c][resolution])
+        blocks, length = read_header(packet[:end], 0, new_bands(grids[c][resolution]), cod[8])
         assert length == end, "the header is not read to its end"
         if any(blocks):
             # the headers that are written anew are those read, when nothing is changed
@@ -866,7 +515,7 @@ def with_background(part, siz, cod, shifts):
                     if block:
                         met[c] += 1
                         if met[c] % 2 == 0:
-                            blocks[i] = (block[0] + shifts[c], block[1])
+                            blocks[i] = block._replace(zero_planes=block.zero_planes + shifts[c])
                             background += 1
             data.append(write_header(blocks, grids[c][resolution]))
         else:
@@ -901,17 +550,6 @@ def backgrounds(folder, file, component=0, tile=None):
     write_codestream(folder, file, without_eph(header) + [region(component, shift)], changed)
 
 
-def decoded_or_refused(folder, header, parts, depth):
-    """The samples opj_decompress gives for a codestream of these pieces, or None."""
-    write_codestream(folder, "other.j2k", header, parts)
-    done = subprocess.run(["opj_decompress", "-i", "other.j2k", "-o", "other.rawl"], cwd=folder,
-                          capture_output=True, text=True)
-    if done.returncode != 0:
-        return None
-    with open(os.path.join(folder, "other.rawl"), "rb") as f:
-        return values(f.read(), depth, False)
-
-
 def needs_shift(folder, name, depth=8):
     """Stops unless opj_decompress gives other samples for `name` with any of its RGN segments
     removed, and with its shift one less. With the file as it is they are the computed ones."""
@@ -935,8 +573,9 @@ def needs_shift(folder, name, depth=8):
                     new_header = changed
                 else:
                     new_parts[where - 1] = tile_part(parts[where - 1], changed, data)
-                got = decoded_or_refused(folder, new_header, new_parts, depth)
-                assert got is not None and got != right, (name, where, other, got is None)
+                write_codestream(folder, "other.j2k", new_header, new_parts)
+                got = decode(folder, "other.j2k", depth, False)
+                assert got != right, (name, where, other)
     assert tried, name
 
 
@@ -974,13 +613,21 @@ def write_manifest(out, lines):
         "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
         "# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
-        "# levels left out, exact or lossy, and for some a channel field: the channels, separated",
-        "# by ':'.",
+        "# levels left out, exact or lossy, for some a channel field: the channels, separated",
+        "# by ':', and for some of those a field of meanings, one a channel.",
         "# A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing",
         "# dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every",
         "# channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are",
         "# little-endian. Samples are interleaved rows; when a channel is not spaced 1x1, the",
         "# channels follow one another instead, each in its own rows.",
+        "# A meaning is c (colour), o (opacity), p (premultiplied opacity) or u (unspecified), then",
+        "# the association of T.800 I.5.3.6: the number of a colour, 0 for the whole picture or",
+        "# 65535 for none. The samples are those of the channels, after palette and component",
+        "# mapping, in channel order: a meaning moves and changes no sample.",
+        "# Not OpenJPEG's output: the samples of jpx53palette.jpf and the third channel of",
+        "# pal53direct.jp2 are computed by tools/fixtures_jp2.py from the palette and the mapping.",
+        "# OpenJPEG passes over the palette in jpch, and gives only as many channels of a mapping as",
+        "# the palette has columns; pal53direct's third channel is mapped directly, so it is left out.",
     ]
     with open(path, "w", newline="\n") as f:
         f.write("\n".join(head + others + lines) + "\n")
@@ -1009,6 +656,7 @@ def main(out):
         lines += resync_markers(out, folder)
         lines += packed_headers(out, folder)
         lines += regions(out, folder)
+        lines += fixtures_jp2.pictures(out, folder)
     write_manifest(out, lines)
     print(len(lines), "pictures")
 

@@ -35,9 +35,10 @@ import refpics
 
 const
   Ample = 1'i64 shl 40
-  PicturesRead = 71
+  PicturesRead = 87
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
-    ## nothing in a packet.
+    ## nothing in a packet, and those with a palette, channel definitions or opacity, which
+    ## only the wrapper's boxes tell.
   SeveralTiles = {
     "rgb53thin.jp2": 9,
     "rgb53tiles.jp2": 4,

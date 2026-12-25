@@ -17,8 +17,13 @@
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 ## And with one of the block styles that are read refused by the passes, or one of the others let
 ## through by the packets.
+## The pictures with palettes, channel definitions and opacity: seen to fail, with the name of the
+## file, with one left out of `Refused` or put under another feature; and, in a copy of the
+## manifest, with two meanings of rgb53bgr.jp2 swapped, with the opacity of rgb53alpha.jp2 called
+## premultiplied, and with the depth or the sign of a channel of pal53depths.jp2 changed. Also
+## with a component's depth in `J2kInfo` taken from the channel of its number.
 
-import std/[assertions, strutils, tables]
+import std/[assertions, sequtils, strutils, tables]
 import nimJPEG2000io
 import
   nimJPEG2000io/
@@ -221,6 +226,18 @@ const Refused = {
   "grey53roitile": j2fMultipleTiles,
   "grey53roiwholecomponent": j2fRgn,
   "rgb53roi": j2fRgn,
+  # A palette comes first, also with a mapping or definitions beside it.
+  "pal53rgb": j2fPalette,
+  "pal53grey": j2fPalette,
+  "pal53depths": j2fPalette,
+  "pal53index4": j2fPalette,
+  "pal53direct": j2fPalette,
+  "pal53bgr": j2fPalette,
+  "jpx53palette": j2fPalette,
+  "rgb53bgr": j2fChannelDefinition,
+  "rgb53alpha": j2fOpacity,
+  "jpx53opacity": j2fOpacity,
+  "rgb53premultiplied": j2fPremultipliedOpacity,
 }.toTable
 
 func has(name: string, parts: openArray[string]): bool =
@@ -230,12 +247,12 @@ func has(name: string, parts: openArray[string]): bool =
 
 func levelsOf(r: Reference): int64 =
   ## The levels that tools/fixtures.py and tools/fixtures_opj.py ask for. Pillow gives a tiny
-  ## picture fewer than the five it gives the others.
+  ## picture fewer than the five it gives the others. Those whose line has meanings have two.
   if r.file.has(["level0", "size1x1", "size1x9", "size17x1", "allstyles64"]):
     0
   elif r.file.has(["size2x2"]):
     1
-  elif r.file.endsWith(".j2k") and not r.file.has(["raw"]) or
+  elif r.meaning.len > 0 or r.file.endsWith(".j2k") and not r.file.has(["raw"]) or
       r.file.has(["thin", "tiles", "offset", "lrcp", "rlcp", "rpcl", "pcrl", "cprl"]):
     2
   else:
@@ -257,7 +274,7 @@ func layersOf(r: Reference): int64 =
 func colourOf(r: Reference): seq[J2kColourKind] =
   if r.file.endsWith(".j2k"):
     @[]
-  elif r.file.startsWith("grey"):
+  elif r.file.startsWith("grey") or r.file == "pal53grey.jp2":
     @[j2cGrey]
   else:
     @[j2cSrgb]
@@ -266,21 +283,69 @@ func refusalOf(name: string): J2kFeature =
   ## `j2fUnspecified` for a picture that can be decoded.
   Refused.getOrDefault(name, j2fUnspecified)
 
-proc checkComponents(info: J2kInfo, r: Reference) =
-  ## Depths, signs and spacings, and that the output has them too.
-  doAssert info.components.len == r.channels and info.channels.len == r.channels
-  doAssert info.outputChannels.len == r.channels
+func sizComponents(file: seq[byte]): seq[J2kComponent] =
+  ## The components as the SIZ of the codestream in `file` gives them (T.800 A.5.1), read here
+  ## without the library.
+  const
+    Csiz = 40 # Bytes behind the start of SOC.
+    First = Csiz + 2 # Ssiz, XRsiz and YRsiz of each component follow.
+  let start = file.mapIt(char(it)).join.find("\xFF\x4F\xFF\x51")
+  doAssert start >= 0, "no codestream"
+  let count = int(file[start + Csiz]) * 256 + int(file[start + Csiz + 1])
+  result = @[]
+  for c in 0 ..< count:
+    let at = start + First + 3 * c
+    result.add J2kComponent(
+      depth: int64(file[at] and 0x7F) + 1,
+      signed: file[at] > 0x7F,
+      xSpacing: int64(file[at + 1]),
+      ySpacing: int64(file[at + 2]),
+    )
+
+proc checkComponents(info: J2kInfo, r: Reference, hasPalette: bool) =
+  ## Depths, signs and spacings. The manifest gives those of the channels, which are the
+  ## components of every picture without a palette.
+  if hasPalette:
+    let own = r.fileBytes.sizComponents
+    doAssert info.components == own, r.file & ": " & $info.components & ", not " & $own
+  else:
+    doAssert info.components.len == r.channels, r.file
+    for c, layout in r.layout:
+      let expected = J2kComponent(
+        depth: layout.depth,
+        signed: layout.signed,
+        xSpacing: layout.dx,
+        ySpacing: layout.dy,
+      )
+      doAssert info.components[c] == expected, r.file & ", component " & $c
+
+proc checkChannels(info: J2kInfo, r: Reference) =
+  ## What the channels mean, where the manifest says it, and that the output has their depths
+  ## and signs, also of a picture that is refused.
+  const Kinds: array[MeaningKind, J2kChannelKind] = [
+    mColour: j2chColour,
+    mOpacity: j2chOpacity,
+    mPremultiplied: j2chPremultipliedOpacity,
+    mUnspecified: j2chUnspecified,
+  ]
+  doAssert info.channels.len == r.channels, r.file
+  for c, meaning in r.meaning:
+    let expected = J2kChannel(
+      index: c, kind: Kinds[meaning.kind], association: uint16(meaning.association)
+    )
+    let told = info.channels.filterIt(it.index == c)
+    doAssert told == @[expected], r.file & ", channel " & $c & ": " & $told
+  doAssert info.outputChannels.len == r.channels, r.file
   var offset = 0'i64
   for c, layout in r.layout:
-    let component = info.components[c]
-    doAssert component.depth == layout.depth and component.signed == layout.signed
-    doAssert component.xSpacing == layout.dx and component.ySpacing == layout.dy
-    let channel = info.outputChannels[c]
-    doAssert channel.depth == layout.depth and channel.signed == layout.signed
-    doAssert channel.bytes == (if layout.depth <= 8: 1 else: 2)
-    doAssert channel.offset == offset
-    offset += channel.bytes
-  doAssert info.pixelStride == offset
+    let bytes = if layout.depth <= 8: 1 else: 2
+    let expected = J2kOutputChannel(
+      offset: offset, depth: layout.depth, signed: layout.signed, bytes: bytes
+    )
+    let told = info.outputChannels[c]
+    doAssert told == expected, r.file & ", channel " & $c & ": " & $told
+    offset += bytes
+  doAssert info.pixelStride == offset, r.file
 
 proc referencePictures() =
   var unseen = Refused
@@ -302,7 +367,8 @@ proc referencePictures() =
     doAssert info.output.width == r.width and info.output.height == r.height, r.file
     if r.reduction == 0:
       doAssert info.image.width == r.width and info.image.height == r.height, r.file
-    info.checkComponents(r)
+    info.checkComponents(r, hasPalette = feature == j2fPalette)
+    info.checkChannels(r)
     doAssert info.mainLevels == r.levelsOf and info.mainLayers == r.layersOf, r.file
     var colours: seq[J2kColourKind]
     for space in info.colourSpaces:
@@ -310,7 +376,7 @@ proc referencePictures() =
     doAssert colours == r.colourOf, r.file
     let size = outputSize(info, options)
     doAssert size == r.width * r.height * info.pixelStride, r.file
-    if not name.has(["sub", "all2x2", "mixed"]):
+    if not name.has(["sub", "all2x2", "mixed", "depths"]):
       # Those have other bytes in the manifest: planes of their own size, or 16 bits for all.
       doAssert size == r.byteLen, r.file
   doAssert unseen.len == 0, "not in the manifest: " & $unseen

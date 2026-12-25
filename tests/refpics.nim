@@ -1,9 +1,11 @@
 ## The reference pictures in tests/fixtures, as manifest.txt lists them: small JPEG 2000 files and
-## the samples OpenJPEG decodes from them, with a comparison of decoded samples against those.
+## the samples OpenJPEG decodes from them or, where the manifest says so, that the tool computes,
+## with a comparison of decoded samples against those.
 ## A sample is stored in 1 or 2 bytes, as the manifest says for the picture, the low byte first;
 ## a signed one is two's complement in that width. Samples are interleaved rows. When a channel
 ## of a picture is not spaced 1x1, its channels follow one another instead, each in rows of its
-## own size.
+## own size. The samples of a picture with a palette or a component mapping are those of its
+## channels, in channel order; what a channel means does not move or change them.
 
 import std/[math, os, sequtils, strformat, strutils]
 
@@ -36,6 +38,17 @@ type
     signed*: bool
     dx*, dy*: int ## spacing on the picture's grid
 
+  MeaningKind* = enum
+    ## What a channel is for (T.800 Table I.16), as the manifest writes it.
+    mColour = "c"
+    mOpacity = "o"
+    mPremultiplied = "p"
+    mUnspecified = "u"
+
+  Meaning* = object ## What one channel means.
+    kind*: MeaningKind
+    association*: int ## as T.800 Table I.17: 0 the whole picture, 65535 none
+
   Reference* = object ## One line of the manifest.
     file*: string ## the JPEG 2000 file, in the fixtures folder
     samples*: string ## the file with its decoded samples
@@ -44,6 +57,7 @@ type
     layout*: seq[ChannelInfo] ## one a channel
     reduction*: int ## resolution levels left out
     kind*: Kind
+    meaning*: seq[Meaning] ## one a channel; empty when the line does not say
 
   Difference* = object ## How far one channel is from its reference.
     largest*: int ## the largest absolute difference of a sample
@@ -71,6 +85,12 @@ proc channel(text: string): ChannelInfo =
     dy: parseInt(spacing[1]),
   )
 
+proc meaning(text: string): Meaning =
+  ## One channel of the manifest's field of meanings, as `o0`.
+  Meaning(
+    kind: parseEnum[MeaningKind](text[0 .. 0]), association: parseInt(text[1 .. ^1])
+  )
+
 iterator references*(): Reference =
   ## Every line of the manifest, in its order.
   for line in lines(Folder / "manifest.txt"):
@@ -84,6 +104,11 @@ iterator references*(): Reference =
             f[8].split(':').mapIt(channel(it))
           else:
             newSeqWith(channels, ChannelInfo(depth: bits, dx: 1, dy: 1))
+        meanings =
+          if f.len > 9:
+            f[9].split(':').mapIt(meaning(it))
+          else:
+            @[]
       yield Reference(
         file: f[0],
         samples: f[1],
@@ -94,6 +119,7 @@ iterator references*(): Reference =
         layout: layout,
         reduction: parseInt(f[6]),
         kind: parseEnum[Kind](f[7]),
+        meaning: meanings,
       )
 
 proc reference*(file: string, reduction: int): Reference =

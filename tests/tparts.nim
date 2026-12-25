@@ -26,9 +26,10 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 111
+  PicturesRead = 127
     ## Among them are those of several layers, of SOP and EPH and of the styles of code-blocks:
-    ## no marker segment here refuses these, the packets and the coding passes do.
+    ## no marker segment here refuses these, the packets and the coding passes do. So are those
+    ## with a palette, channel definitions or opacity, which only the wrapper's boxes tell.
   RefusedPictures = {
     "grey53ppt.j2k": j2fPpt,
     "grey53pptsplit.j2k": j2fPpt,
