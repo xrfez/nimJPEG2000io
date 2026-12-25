@@ -3,7 +3,10 @@
 ## Each of these was taken out of packets.nim alone, and a test here failed: every charge of
 ## memory, its release and the work of a precinct; the release before storage is built, the
 ## clearing of either tree and of the states. Also: the walk left unbounded at a reduced size,
-## and `packetMemory` counting the precincts of the resolutions that are not read.
+## and `packetMemory` counting the precincts of the resolutions that are not read. Also: the
+## list left out of the count or counted for one precinct alone; either term of the check for
+## another budget, and that check in `release`; keeping a larger scratch, or a list of another
+## size, for the next tile; and keeping what a failed build had allocated.
 
 import std/[assertions, strutils]
 import
@@ -195,7 +198,8 @@ proc testRefusedMemory() =
   doAssert int64(refusals) * 16 > stream.countedMemory
 
 proc testManyBlocks() =
-  # 100 blocks of a byte each: the list grows past its first capacity and keeps its order.
+  # 100 blocks of a byte each: the spans grow past their first capacity, and the list keeps
+  # their order.
   var
     header = "1"
     blocks = 0
@@ -298,6 +302,122 @@ proc testReducedSize() =
       doAssert work < last.work, "Work at reduction " & $reduce & ": " & $work
     last = (memory, work)
 
+proc spanBytes(): int64 =
+  ## What the spans of a tile with a few blocks are charged.
+  var
+    budget = budgetOf()
+    list: BlockSpans
+    spec: BlockSpec
+    feature: J2kFeature
+  doAssert initBlock(4, 4, LL, 8, spec, feature) == j2Ok
+  doAssert list.add(spec, 1, span(0, 1), budget) == j2Ok
+  Ample - budget.freeMemory
+
+proc testListIsCounted() =
+  # Six blocks, of which the packet includes two. All are counted, the region's one alone too.
+  let
+    data = packed(TableB5) & body(8)
+    stream = tile(data, width = 192, height = 128)
+    one = J2kOptions(region: J2kRect(width: 1, height: 1))
+    part = tile(data, width = 192, height = 128, options = one)
+  doAssert stream.countedMemory - part.countedMemory == 5 * sizeof(TileBlock)
+  # Each component has a block in LL and one in each band of resolution 1, and a row of the
+  # packet order's table for each resolution.
+  let
+    single = tile(@[], levels = 1)
+    double = tile(@[], levels = 1, components = 2)
+  doAssert double.countedMemory - single.countedMemory ==
+    4 * sizeof(TileBlock) + 2 * sizeof(int64)
+  # The least limit that reads is the count and the spans.
+  let least = stream.countedMemory + spanBytes()
+  var budget = budgetOf(memory = least)
+  doAssert stream.read(budget).status == j2Ok, "The count and the spans are enough"
+  budget = budgetOf(memory = least - 1)
+  doAssert stream.read(budget).status == j2LimitReached
+
+type Reader = object ## Storage that is used again, and the budget it is charged to.
+  budget: Budget
+  scratch: PacketScratch
+  blocks: TileBlocks
+
+proc read(reader: var Reader, tile: Tile): J2kStatus =
+  var
+    past: int64
+    feature: J2kFeature
+  readPackets(
+    tile.data, tile.span, tile.components, reader.budget, reader.scratch, reader.blocks,
+    past, feature,
+  )
+
+proc held(reader: Reader): int64 =
+  Ample - reader.budget.freeMemory
+
+proc testStorageFollowsTheTile() =
+  # A tile after a larger one holds what it would alone, also when its packets are empty and
+  # build nothing.
+  let
+    data = packed(TableB5) & body(8)
+    large = tile(data, width = 192, height = 128)
+    small = tile(packed("1 1 1 0 0 001") & body(1))
+    empty = tile(@[0x00'u8])
+  for next in [small, empty]:
+    var
+      alone = Reader(budget: budgetOf())
+      after = Reader(budget: budgetOf())
+    doAssert alone.read(next) == j2Ok and after.read(large) == j2Ok
+    doAssert after.read(next) == j2Ok
+    doAssert after.held == alone.held, $after.held & " and " & $alone.held
+  # So the largest tile's least limit reads any sequence of tiles.
+  var reader = Reader(budget: budgetOf(memory = large.countedMemory + spanBytes()))
+  for next in [small, large, empty, large]:
+    doAssert reader.read(next) == j2Ok
+
+proc testFailedBuild() =
+  # A precinct whose storage does not fit leaves none of it behind.
+  let stream = tile(packed(NothingIncluded), 16, 16, blockSize = 2)
+  var refusals = 0
+  for memory in 0'i64 ..< stream.countedMemory:
+    var reader = Reader(budget: budgetOf(memory = memory))
+    doAssert reader.read(stream) == j2LimitReached
+    # The list is made before the first packet and stays.
+    let list = 16 * sizeof(TileBlock)
+    let kept = if memory >= list: list else: 0
+    doAssert reader.budget.freeMemory == memory - kept, "Left behind at " & $memory
+    inc refusals
+  doAssert refusals > 0
+
+proc testAnotherBudget() =
+  let stream = tile(packed(TableB5) & body(8), width = 192, height = 128)
+  # The scratch alone and the blocks alone still hold a charge.
+  for released in ["neither", "scratch", "blocks"]:
+    var reader = Reader(budget: budgetOf())
+    doAssert reader.read(stream) == j2Ok
+    if released == "scratch":
+      doAssert reader.scratch.release(reader.budget) == j2Ok
+    elif released == "blocks":
+      doAssert reader.blocks.release(reader.budget) == j2Ok
+    let own = reader.budget
+    reader.budget = budgetOf()
+    doAssert reader.read(stream) == j2InvalidRequest, "Released " & released
+    doAssert reader.held == 0
+    reader.budget = own
+    doAssert reader.scratch.release(reader.budget) == j2Ok
+    doAssert reader.blocks.release(reader.budget) == j2Ok
+    doAssert reader.held == 0, "Released " & released
+
+proc testShortBudgetReleasesNothing() =
+  # A budget that has some of the scratch's charge, not all, keeps what it has.
+  let stream = tile(packed(TableB5) & body(8), width = 192, height = 128)
+  var reader = Reader(budget: budgetOf())
+  doAssert reader.read(stream) == j2Ok
+  doAssert reader.blocks.release(reader.budget) == j2Ok
+  var other = budgetOf()
+  doAssert other.charge(costMemory, reader.held - 1) == j2Ok
+  let free = other.freeMemory
+  doAssert reader.scratch.release(other) == j2InvalidRequest
+  doAssert other.freeMemory == free
+  doAssert reader.scratch.release(reader.budget) == j2Ok and reader.held == 0
+
 proc testClaims() =
   # Two bytes that claim 2^26 blocks end at the caller's limits, not in an allocation.
   let stream = tile(@[0x80'u8, 0x00], 32768, 32768, blockSize = 2)
@@ -305,8 +425,14 @@ proc testClaims() =
   doAssert stream.read(budget).status == j2LimitReached
   budget = budgetOf(work = 1 shl 20)
   doAssert stream.read(budget).status == j2LimitReached
-  # An empty packet needs no trees, however large its precinct.
-  let nothing = tile(@[0x00'u8], 32768, 32768, blockSize = 2)
+  # An empty packet needs no trees, however large its precinct. The list is for the blocks
+  # that are wanted, so a request for all of them does not fit.
+  let all = tile(@[0x00'u8], 32768, 32768, blockSize = 2)
+  budget = budgetOf(memory = DefaultMaxBytes)
+  doAssert all.read(budget).status == j2LimitReached
+  let
+    one = J2kOptions(region: J2kRect(width: 1, height: 1))
+    nothing = tile(@[0x00'u8], 32768, 32768, blockSize = 2, options = one)
   budget = budgetOf(memory = 1024, work = 100)
   doAssert nothing.read(budget).status == j2Ok
 
@@ -316,3 +442,8 @@ testManyBlocks()
 testWork()
 testClaims()
 testReducedSize()
+testListIsCounted()
+testStorageFollowsTheTile()
+testFailedBuild()
+testAnotherBudget()
+testShortBudgetReleasesNothing()

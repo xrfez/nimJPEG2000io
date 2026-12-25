@@ -18,8 +18,6 @@ const
     # The largest Lblock taken, a bound of this module: T.800 sets none, but no file needs a
     # length of more bits. The lengths in one packet, at most 164 a block, each of up to 7 bits
     # more, then add up within int64.
-  MinCapacity = 64
-
 type
   TileBlock* = object ## A code-block that a packet includes and the request needs.
     spec*: BlockSpec ## Its spans are in the `spans` of the same `TileBlocks`.
@@ -32,7 +30,8 @@ type
     list*: seq[TileBlock]
       ## In the order of the packets, so the blocks of a band are together.
     spans*: BlockSpans
-    capacity: int ## The entries of `list` that are charged.
+    capacity: int
+      ## The entries of `list` that are charged: the blocks the request wants.
 
   BandShape = object ## The part of a precinct that lies in one band.
     band: SubBand
@@ -53,6 +52,12 @@ type
     lengthBits: uint8 ## Lblock (T.800 B.10.7.1).
     zeroPlanes: uint8
     passes: uint8 ## Passes in the packet at hand, zero when it leaves the block out.
+
+  PacketCounts = object
+    ## The memory of a tile's packets that its headers give, in bytes.
+    precinct: int64 ## Tag trees and block states of the largest precinct that is read.
+    list: int64 ## The list of the blocks that are wanted.
+    table: int64 ## The precinct counts that the packet order takes.
 
   PacketScratch* = object
     ## Tag trees and block states of the precinct at hand. Keep one owner for the budgeted
@@ -165,6 +170,12 @@ func precinctCount(
       else:
         count = precincts.size.count
 
+func wantedCount(shape: PrecinctShape): int64 =
+  result = 0
+  for i in 0 ..< shape.count:
+    let wanted = shape.bands[i].wanted
+    result += max(wanted.x1 - wanted.x0, 0) * max(wanted.y1 - wanted.y0, 0)
+
 func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
   var runs: Runs
   if style.packets.layers != 1:
@@ -184,19 +195,14 @@ func tableBytes(components: openArray[TileComponent]): int64 =
   ## The table of precinct counts that the walk over the packets takes.
   int64(levelsOf(components) + 1) * components.len * sizeof(int64)
 
-func packetMemory*(
-    components: openArray[TileComponent], bytes: var int64, feature: var J2kFeature
-): J2kStatus {.raises: [].} =
-  ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
-  ## and block states of the largest precinct that is read, one of a resolution up to the
-  ## highest that a component wants, and the table of the packet order.
-  ## `components` are all of the tile, in codestream order. The list of blocks and their spans
-  ## grow with the packets and are not in the count.
-  ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
-  ## `PacketsUnsupportedFeatures` and for what `split` refuses, and `j2InvalidRequest`
-  ## without components or for a style that is not from `resolve`. `bytes` is then unchanged.
-  ## A packet order that is not built is refused by `readPackets` alone.
-  var largest = 0'i64
+func countPackets(
+    components: openArray[TileComponent],
+    counts: var PacketCounts,
+    feature: var J2kFeature,
+): J2kStatus =
+  # No sum overflows: the one precinct of a resolution is at most 2^15 samples a side, so a
+  # band of it has at most 2^26 blocks.
+  var largest, wanted = 0'i64
   let highest = highestWanted(components)
   result = if components.len == 0: j2InvalidRequest else: j2Ok
   for tc in components:
@@ -212,15 +218,41 @@ func packetMemory*(
         result = tc.measure(r, 0, shape, feature)
         if r <= highest:
           largest = max(largest, shape.bytes)
+          wanted += shape.wantedCount
   if result == j2Ok:
-    bytes = largest + tableBytes(components)
+    counts = PacketCounts(
+      precinct: largest, list: wanted * sizeof(TileBlock), table: tableBytes(components)
+    )
+
+func packetMemory*(
+    components: openArray[TileComponent], bytes: var int64, feature: var J2kFeature
+): J2kStatus {.raises: [].} =
+  ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
+  ## and block states of the largest precinct that is read, one of a resolution up to the
+  ## highest that a component wants; the list, `sizeof(TileBlock)` for each block that the
+  ## request wants; and the table of the packet order.
+  ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
+  ## the packets and are not in the count.
+  ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
+  ## `PacketsUnsupportedFeatures` and for what `split` refuses, and `j2InvalidRequest`
+  ## without components or for a style that is not from `resolve`. `bytes` is then unchanged.
+  ## A packet order that is not built is refused by `readPackets` alone.
+  var counts: PacketCounts
+  result = countPackets(components, counts, feature)
+  if result == j2Ok:
+    bytes = counts.precinct + counts.list + counts.table
+
+func holds(budget: Budget, bytes: int64): J2kStatus =
+  ## Refuses a budget that has less than `bytes` charged, so cannot be the one they were
+  ## charged to.
+  var probe = budget
+  probe.releaseMemory(bytes)
 
 proc release*(
     scratch: var PacketScratch, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Drops the storage and returns its charge to the budget that `readPackets` was given.
-  scratch.shape = PrecinctShape()
-  result = j2Ok
+  result = budget.holds(scratch.shape.bytes)
   for trees in scratch.trees.mitems:
     if result == j2Ok:
       result = releaseTree(trees.inclusion, budget)
@@ -230,6 +262,7 @@ proc release*(
     result = budget.releaseMemory(int64(scratch.states.len) * sizeof(BlockState))
   if result == j2Ok:
     scratch.states = @[]
+    scratch.shape = PrecinctShape()
 
 proc build(
     scratch: var PacketScratch, shape: PrecinctShape, budget: var Budget
@@ -246,6 +279,9 @@ proc build(
     result = budget.charge(costMemory, shape.blocks * sizeof(BlockState))
   if result == j2Ok:
     scratch.states = newSeq[BlockState](int(shape.blocks))
+  else:
+    # `shape` still says there is no storage, so what was built of it has to go.
+    discard scratch.release(budget)
 
 proc prepare(
     scratch: var PacketScratch, shape: PrecinctShape, budget: var Budget
@@ -392,20 +428,6 @@ func wants(part: BandShape, leaf: int64): bool =
   x >= part.wanted.x0 and x < part.wanted.x1 and y >= part.wanted.y0 and
     y < part.wanted.y1
 
-proc reserve(blocks: var TileBlocks, budget: var Budget): J2kStatus =
-  ## Makes room for one more entry of the list.
-  result = j2Ok
-  if blocks.list.len == blocks.capacity:
-    let size = max(2 * blocks.capacity, MinCapacity)
-    # Old and new storage are both live while the entries move.
-    result = budget.charge(costMemory, int64(size) * sizeof(TileBlock))
-    if result == j2Ok:
-      var bigger = newSeqOfCap[TileBlock](size)
-      bigger.add blocks.list
-      blocks.list = bigger
-      result = budget.releaseMemory(int64(blocks.capacity) * sizeof(TileBlock))
-      blocks.capacity = size
-
 proc keep(
     blocks: var TileBlocks,
     key: PacketKey,
@@ -425,8 +447,6 @@ proc keep(
     result = initBlock(width, height, part.band, part.planes, kept.spec, feature)
   if result == j2Ok:
     result = kept.spec.setZeroPlanes(int(state.zeroPlanes))
-  if result == j2Ok:
-    result = blocks.reserve(budget)
   if result == j2Ok:
     result = blocks.spans.add(kept.spec, int(state.passes), bytes, budget)
   if result == j2Ok:
@@ -559,6 +579,36 @@ proc walkPackets(
         feature,
       )
 
+proc release*(blocks: var TileBlocks, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Drops the blocks and their spans and returns the charge to the budget that `readPackets`
+  ## was given.
+  result = blocks.spans.release(budget)
+  if result == j2Ok:
+    result = budget.releaseMemory(int64(blocks.capacity) * sizeof(TileBlock))
+  if result == j2Ok:
+    blocks = TileBlocks()
+
+proc fit(
+    scratch: var PacketScratch,
+    blocks: var TileBlocks,
+    counts: PacketCounts,
+    budget: var Budget,
+): J2kStatus =
+  ## Drops what the storage of the tile before has beyond this tile's counts, and makes its
+  ## list. Refuses, before anything is touched, a budget that the storage is not charged to.
+  let wanted = int(counts.list div sizeof(TileBlock))
+  result =
+    budget.holds(scratch.shape.bytes + int64(blocks.capacity) * sizeof(TileBlock))
+  if result == j2Ok and scratch.shape.bytes > counts.precinct:
+    result = scratch.release(budget)
+  if result == j2Ok and blocks.capacity != wanted:
+    result = blocks.release(budget)
+    if result == j2Ok:
+      result = budget.charge(costMemory, counts.list)
+    if result == j2Ok:
+      blocks.list = newSeqOfCap[TileBlock](wanted)
+      blocks.capacity = wanted
+
 proc readPackets*(
     data: openArray[byte],
     span: Span,
@@ -578,9 +628,12 @@ proc readPackets*(
   ## from `past` on are not looked at after a success, so data that ends there or later is
   ## `j2Ok`, whether or not the file was cut.
   ##
-  ## Charges the memory of `packetMemory`, and that of the blocks and spans as they come. The
-  ## storage of `scratch` and `blocks` stays charged until its `release`: give every call the
-  ## same budget. Charges work for each packet, header byte, step in a tag tree and block, and
+  ## Charges, before the first packet, the list of blocks and the table of the packet order;
+  ## trees and states as they are built; and the spans as they come. All but the spans are at
+  ## most what `packetMemory` counts. The storage of `scratch` and `blocks` stays charged until
+  ## its `release`: give every call the same budget. A call with storage of an earlier one
+  ## uses it again where it is as large as this tile needs, and drops it first where it is
+  ## larger. Charges work for each packet, header byte, step in a tag tree and block, and
   ## once a precinct for each tree node.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
@@ -592,30 +645,22 @@ proc readPackets*(
   ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` and
   ##   `initProgression` do, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;
-  ## - `j2InvalidRequest` as `packetMemory` does, and for a span with a negative offset or
-  ##   length.
+  ## - `j2InvalidRequest` as `packetMemory` does, for a span with a negative offset or
+  ##   length, and for a budget that has less charged than the storage holds.
   var
-    counted: int64
+    counts: PacketCounts
     cursor: Cursor
   blocks.list.setLen(0)
   blocks.spans.clear()
   result = initCursor(data, span.offset, span.len, cursor)
   if result == j2Ok:
     past = span.offset
-    result = packetMemory(components, counted, feature)
+    result = countPackets(components, counts, feature)
   if result == j2Ok:
-    let table = tableBytes(components)
-    result = budget.charge(costMemory, table)
+    result = scratch.fit(blocks, counts, budget)
+  if result == j2Ok:
+    result = budget.charge(costMemory, counts.table)
     if result == j2Ok:
       result =
         walkPackets(data, span, components, budget, scratch, blocks, past, feature)
-      discard budget.releaseMemory(table) # Charged just above.
-
-proc release*(blocks: var TileBlocks, budget: var Budget): J2kStatus {.raises: [].} =
-  ## Drops the blocks and their spans and returns the charge to the budget that `readPackets`
-  ## was given.
-  result = blocks.spans.release(budget)
-  if result == j2Ok:
-    result = budget.releaseMemory(int64(blocks.capacity) * sizeof(TileBlock))
-  if result == j2Ok:
-    blocks = TileBlocks()
+      discard budget.releaseMemory(counts.table) # Charged just above.
