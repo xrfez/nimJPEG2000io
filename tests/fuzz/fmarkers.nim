@@ -2,11 +2,13 @@
 ## memory and work, where the codestream's span starts and ends, and where a second reading of
 ## the same bytes is cut.
 ##
+## The seeds in `seeds/fmarkers` have a POC, which a minute from an empty corpus did not reach.
+##
 ## Build and run from the project root:
 ##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fmarkers.nim
-##   bin/fmarkers -max_len=512 -max_total_time=60 <corpus folder>
+##   bin/fmarkers -max_len=512 -max_total_time=60 <corpus folder> tests/fuzz/seeds/fmarkers
 
 import ../../src/nimJPEG2000io/[budget, changes, coding, grid, markers, order, types]
 
