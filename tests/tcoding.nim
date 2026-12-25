@@ -177,6 +177,37 @@ block codFields:
   data[10] = 0x80
   doAssert cod(data, header, {extHt}) == j2BadHeader, "HTMIXED without HT accepted"
 
+block markerFlags:
+  # T.800 Table A.13: 2 is SOP, 4 is EPH.
+  for (scod, sop, eph) in [(2'u8, true, false), (4'u8, false, true)]:
+    var data = BasicCod
+    data[2] = scod
+    var header: CodingHeader
+    doAssert cod(data, header) == j2Ok
+    doAssert header.cod.packets.sop == sop and header.cod.packets.eph == eph,
+      "SOP and EPH bits confused"
+
+block precinctCount:
+  var header: CodingHeader
+  doAssert cod([0'u8, 13, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0xff], header) == j2BadHeader,
+    "precinct byte without Scod bit 0 accepted"
+  doAssert cod([0'u8, 14, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0xff, 0xff], header) ==
+    j2BadHeader, "one precinct byte too many accepted"
+
+block refusedSegments:
+  # Refused after parsing has started, unlike a cut segment.
+  var header: CodingHeader
+  var budget = ampleBudget()
+  doAssert readCod(Example, CodSpan, {}, budget, header) == j2Ok
+  doAssert readQcd(Example, QcdSpan, {}, budget, header) == j2Ok
+  let original = header
+  doAssert qcd([0'u8, 6, 2, 0, 0, 0], header) == j2BadHeader
+  doAssert header == original, "refused QCD changed the header"
+  var data = BasicCod
+  data[7] = 33
+  doAssert cod(data, header) == j2BadHeader
+  doAssert header == original, "refused COD changed the header"
+
 block precinctBounds:
   var header: CodingHeader
   var data: array[45, byte]
@@ -191,6 +222,11 @@ block precinctBounds:
   doAssert header.cod.coding.levels == 32
   doAssert header.cod.coding.precincts[0] == Precinct(x: 0, y: 0)
   doAssert header.cod.coding.precincts[32] == Precinct(x: 15, y: 15)
+  # T.800 Table A.21: the low four bits are the width exponent.
+  data[13] = 0x21
+  doAssert cod(data, header) == j2Ok
+  doAssert header.cod.coding.precincts[1] == Precinct(x: 1, y: 2),
+    "precinct exponents swapped"
   for b in [0xf0'u8, 0x0f]:
     data[13] = b
     doAssert cod(data, header) == j2BadHeader,
