@@ -87,7 +87,7 @@ func pixelFormat*(
 
 func featuresUsed(channels: openArray[Component]): set[J2kFeature] =
   result = {}
-  if channels.len > 3:
+  if channels.len notin [1, 3]:
     result.incl j2fComponentCount
   for channel in channels:
     if channel.precision != 8:
@@ -102,7 +102,7 @@ func featuresUsed(channels: openArray[Component]): set[J2kFeature] =
 func refusal*(
     channels: openArray[Component], feature: var J2kFeature
 ): J2kStatus {.raises: [].} =
-  ## Returns `j2Ok` for one to three channels of unsigned 8-bit samples with the same spacing.
+  ## Returns `j2Ok` for one or three channels of unsigned 8-bit samples with the same spacing.
   ## For all others returns `j2UnsupportedFeature` and names one reason in `feature`, which is
   ## left unchanged on success.
   ## Validity is not checked here: `pixelFormat` does that.

@@ -150,7 +150,7 @@ proc doRefuse(channels: openArray[Component], expected: J2kFeature) =
 
 proc testRefusals() =
   let grey = channel(8)
-  for count in 1 .. 3:
+  for count in [1, 3]:
     var feature = j2fUnspecified
     var channels = newSeq[Component](count)
     for item in channels.mitems:
@@ -158,13 +158,17 @@ proc testRefusals() =
     doAssert refusal(channels, feature) == j2Ok, "One grid shared by all is built"
     doAssert feature == j2fUnspecified, "Nothing is named without a refusal"
 
-  doRefuse([grey, grey, grey, grey], j2fComponentCount)
+  for count in [2, 4, 16384]:
+    var channels = newSeq[Component](count)
+    for item in channels.mitems:
+      item = grey
+    doRefuse(channels, j2fComponentCount)
   for depth in [1'i64, 7, 9, 16, 38]:
     doRefuse([channel(depth)], j2fSampleDepth)
   doRefuse([channel(8, signed = true)], j2fSignedSamples)
   doRefuse([grey, grey, channel(8, signed = true)], j2fSignedSamples)
   doRefuse([grey, channel(12), grey], j2fMixedDepths)
-  doRefuse([channel(12), grey], j2fMixedDepths)
+  doRefuse([channel(12), grey, grey], j2fMixedDepths)
   doRefuse([grey, channel(8, dx = 2), grey], j2fSubsampling)
   doRefuse([grey, grey, channel(8, dy = 2)], j2fSubsampling)
   # With several reasons, the number of channels is named first.
@@ -176,7 +180,8 @@ proc testRefusals() =
 
   var feature = j2fUnspecified
   let none: seq[Component] = @[]
-  doAssert refusal(none, feature) == j2Ok, "Without channels there is nothing to name"
+  doAssert refusal(none, feature) == j2UnsupportedFeature, "Zero is not one or three"
+  doAssert feature == j2fComponentCount
 
 proc main*() =
   testMixedChannels()
