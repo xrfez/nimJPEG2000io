@@ -143,7 +143,7 @@ def subsampled(out, folder, name, spacings):
         # the largest value was in the last sample, which may be one that is not read
         samples[1] = 255
         source.append(samples)
-        raw += bytes(samples[:read]) + bytes(max(0, read - across * down))
+        raw += bytes(samples[:read])
     save(folder, "source.rawl", raw)
     layout = ":".join(f"{dx}x{dy}" for dx, dy in spacings)
     run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
@@ -178,8 +178,11 @@ def write_manifest(out, lines):
         with open(path) as f:
             others = [l for l in f.read().splitlines() if not l.startswith("#") and l.split()[0] not in ours]
     head = [
-        "# file, samples OpenJPEG gives, width, height, channels, bits stored a sample (8 or 16),",
-        "# resolution levels left out, exact or lossy, and for some the channels, separated by ':'.",
+        "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
+        "# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:",
+        "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
+        "# levels left out, exact or lossy, and for some a channel field: the channels, separated",
+        "# by ':'.",
         "# A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing",
         "# dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every",
         "# channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are",

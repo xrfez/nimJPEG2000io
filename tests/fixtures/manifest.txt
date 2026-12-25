@@ -1,5 +1,8 @@
-# file, samples OpenJPEG gives, width, height, channels, bits stored a sample (8 or 16),
-# resolution levels left out, exact or lossy, and for some the channels, separated by ':'.
+# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0
+# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:
+# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution
+# levels left out, exact or lossy, and for some a channel field: the channels, separated
+# by ':'.
 # A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing
 # dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every
 # channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are
