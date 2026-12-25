@@ -92,20 +92,6 @@ func waveletReach(
     feature = j2fPart2AnnexA
     result = j2UnsupportedFeature
 
-func ceilDiv(value, divisor: int64): int64 =
-  # Grid coordinates are nonnegative, and a spacing was found to be in 1..255.
-  discard checkedCeilDiv(value, divisor, result)
-
-func samplesIn(region: Rect, component: Component): Rect =
-  ## Returns the samples of a component that stand on the reference-grid points of a region.
-  ## T.800 B-12, with the region clipped to the tile in place of the tile.
-  Rect(
-    x0: ceilDiv(region.x0, component.dx),
-    y0: ceilDiv(region.y0, component.dy),
-    x1: ceilDiv(region.x1, component.dx),
-    y1: ceilDiv(region.y1, component.dy),
-  )
-
 proc tileComponent*(
     plan: Plan,
     canvas: Canvas,
@@ -126,7 +112,6 @@ proc tileComponent*(
   var part: TileComponent
   var wanted: Rect
   var reach = 0'i64
-  # This finds a bad spacing, which is divided by below.
   result = tileComponentRect(canvas, tile, component, part.bounds)
   if result == j2Ok:
     result = resolve(styles, uint16(tile), uint16(component), budget, part.style)
@@ -135,12 +120,18 @@ proc tileComponent*(
   if result == j2Ok:
     result = tileWindow(canvas, tile, plan.region, wanted)
   if result == j2Ok:
-    # Skipping more levels than there are gives a negative resolution, which grid refuses.
     let levels = int(part.style.coding.levels)
-    part.resolution = levels - plan.reduce
-    let samples = samplesIn(wanted, canvas.components[component])
-    # T.800 B-14. Rounding up twice gives the samples that are left on points of the region.
-    result = resolutionRect(samples, levels, part.resolution, part.window)
+    var samples: Rect
+    # Judged before the subtraction, which a hand-built plan could overflow.
+    if plan.reduce notin 0 .. levels:
+      result = j2InvalidRequest
+    else:
+      part.resolution = levels - plan.reduce
+      # T.800 B-12, with the region clipped to the tile in place of the tile.
+      result = sampleRect(canvas, component, wanted, samples)
+    if result == j2Ok:
+      # T.800 B-14. Rounding up twice gives the samples that are left on points of the region.
+      result = resolutionRect(samples, levels, part.resolution, part.window)
     if result == j2Ok:
       result = bandWindows(
         part.bounds, levels, part.resolution, part.window, reach, part.windows

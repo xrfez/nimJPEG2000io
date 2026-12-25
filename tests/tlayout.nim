@@ -11,6 +11,7 @@
 ## swapped or rounded down, with the region left unclipped to the tile, with several tiles
 ## let through, and with a bad spacing let through by `tileComponent`. The test of spacings across
 ## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
+## The test of a hand-built reduction was seen to fail with that check of `tileComponent` removed.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, layout, pixels, tables, types]
@@ -536,6 +537,18 @@ proc testReductions() =
     doAssert status(canvas, styles, J2kOptions(reduce: reduce)) == j2InvalidRequest,
       "reduction " & $reduce
 
+proc testHandBuiltReduction() =
+  let canvas = oneTile(Offset)
+  let styles = styled(coding(1, wave53))
+  for reduce in [low(int), -1, 2, high(int)]:
+    var made = planned(canvas, styles)
+    made.reduce = reduce
+    var budget = budgetOf(Unlimited)
+    var tc: TileComponent
+    var feature: J2kFeature
+    doAssert made.tileComponent(canvas, styles, 0, 0, budget, tc, feature) ==
+      j2InvalidRequest, "No resolution for a reduction of " & $reduce
+
 proc testSourceLimits() =
   let canvas = oneTile(rect(5, 3, 18, 14))
   let styles = styled(coding(1, wave53))
@@ -670,6 +683,7 @@ testCornerCost()
 testLargestPicture()
 testRegions()
 testReductions()
+testHandBuiltReduction()
 testSourceLimits()
 testBadHeaders()
 testRefusals()
