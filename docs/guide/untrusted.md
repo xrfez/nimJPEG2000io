@@ -1,0 +1,85 @@
+# A file you do not trust
+
+No call raises on any input. What is left to you: say how much a file may cost, and look at what came back.
+
+```nim
+import std/monotimes, std/times
+import nimJPEG2000io
+
+proc load(data: openArray[byte], seconds: int): (J2kResult, seq[byte]) =
+  ## Decodes with limits for a program that shows pictures of up to 4 million pixels.
+  let deadline = getMonoTime() + initDuration(seconds = seconds)
+  let options = J2kOptions(
+    maxWidth: 20_000,
+    maxHeight: 20_000,
+    maxSamples: 4_000_000 * 3,
+    maxBytes: 256 * 1024 * 1024,
+    stop: proc(): bool {.gcsafe, raises: [].} =
+      getMonoTime() > deadline,
+  )
+  let peek = peekJ2k(data, options)
+  # Not `peek.ok`: a cut file is not ok, and can still give a picture.
+  let size = outputSize(peek.info, options)
+  if size == 0:
+    result = (peek, @[])
+  else:
+    var pixels = newSeq[byte](size)
+    let picture = decodeJ2k(data, pixels, options)
+    if picture.written == 0:
+      pixels = @[]
+    result = (picture, pixels)
+
+let text = readFile("photo.jp2")
+var data = newSeq[byte](text.len)
+for i, c in text:
+  data[i] = byte(c)
+
+# The file as it is.
+let (whole, pixels) = load(data, seconds = 10)
+doAssert whole.ok, whole.describe
+doAssert whole.written == pixels.len
+
+# Half of the file: a picture still, with less detail.
+let (cut, cutPixels) = load(data[0 ..< data.len div 2], seconds = 10)
+doAssert cut.status == j2CutData
+doAssert cut.written == pixels.len
+doAssert cutPixels != pixels
+
+# Too little of it for a picture.
+let (stump, none) = load(data[0 ..< 100], seconds = 10)
+doAssert stump.status == j2CutData
+doAssert stump.written == 0 and none.len == 0
+
+# Not a picture at all.
+var junk = data
+junk[0] = 0xff
+doAssert load(junk, seconds = 10)[0].status == j2NotJpeg2000
+
+# A deadline that has passed.
+doAssert load(data, seconds = -1)[0].status == j2Stopped
+
+# A limit that this picture passes.
+var small = newSeq[byte](pixels.len)
+let refused = decodeJ2k(data, small, J2kOptions(maxBytes: 1000))
+doAssert refused.status == j2LimitReached and refused.written == 0
+```
+
+## What comes out
+
+For each file a status and, when `written` is not 0, a whole output buffer. What a cut or damaged file leaves
+of the picture:
+
+- `written` is the full size of the output. No byte of it is older than the call.
+- Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
+- A file cut right behind the header of its tile gives one flat tone.
+
+`reduce`, `region` and the limits are described in [Preview or part](preview.md) and in
+[limits](../limits.md#what-a-hostile-file-can-cost).
+
+## What can go wrong
+
+- A damaged file can decode with `j2Ok` and wrong pixels: JPEG 2000 has no checksum.
+- A limit that is too low refuses honest files with `j2LimitReached`. A decode can reach `maxBytes` or
+  `maxWork` after a peek said `j2Ok`.
+- `stop` is not asked while the headers and packets are read, so a deadline can be passed by that time.
+- A `J2kDecoder` that you keep holds memory that no limit counts.

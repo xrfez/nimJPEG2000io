@@ -42,7 +42,7 @@ doAssert picture.info.output.width == 61 and picture.info.output.height == 43
 doAssert picture.written == 61 * 43 * 3 # R, G, B for each pixel, row after row
 ```
 
-The pixels are rows from top to bottom, the channels of a pixel side by side. Colours are not converted.
+[Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
 
 ## What is decoded
 
@@ -65,7 +65,7 @@ A refusal names the feature, from a peek already. [What to do instead](docs/limi
 
 ## Documentation
 
-[Start here](docs/index.md): the whole API and how the library works inside.
+[Start here](docs/index.md): one page for each task, the statuses and limits, and the whole API.
 
 ## Working on the library
 
