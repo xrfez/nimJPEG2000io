@@ -40,7 +40,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
-- `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `channelrows.nim`, whose callers in `output.nim` check what the looking up does not.
+- `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `channelrows.nim`, and `output.nim` checks for both writers what the looking up does not.
 - `channelrows.nim` makes one row of one channel out of a tile's planes: transformed, level shifted, rounded and clipped to the depth and sign of its component, then as it stands or through the palette.
 - `spacedoutput.nim` writes an output in which a component has fewer samples than there are pixels: its rows go through `channelrows.nim` at their own width, and the stored bytes are repeated after that.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer. It says what it refuses and accepts, and writes the tiles whose components have a sample for every pixel.
@@ -80,7 +80,7 @@ for each tile that the request touches, in raster order:
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
    `quant.nim` writes the samples to the block's place in the plane of its component.
 4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component.
-5. `output.nim` with `colour.nim`: the pixels, into the caller's buffer.
+5. `output.nim` and `spacedoutput.nim`, with `channelrows.nim` and `colour.nim`: the pixels, into the caller's buffer.
 
 Only the last step writes to that buffer, and nothing can fail after it began. For the first tile it sets the whole
 output to zero before it writes. So a stop or a limit leaves the buffer untouched, or whole with zeros for the

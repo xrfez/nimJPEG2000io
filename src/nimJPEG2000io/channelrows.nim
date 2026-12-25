@@ -1,5 +1,6 @@
 ## Makes one row of one channel out of the planes of a tile: component transform, level shift,
-## rounding and clipping (T.800 Annex G), then the palette (I.5.3.4).
+## rounding and clipping (T.800 Annex G), then the palette (I.5.3.4). It also answers what both
+## writers ask of a plane before they use it.
 
 import std/endians
 import ./[channels, coding, colour, grid, palette, synthesis, types]
@@ -108,7 +109,8 @@ proc interleave*(
     width: int,
     pixels: var openArray[byte],
 ) {.inline.} =
-  ## Packs `count` rows of `width` values as large as `Stored` into pixels.
+  ## Packs `count` rows of `width` values as large as `Stored` into pixels. It checks nothing
+  ## itself: `rows` and `pixels` must have room for all of them.
   const size = sizeof(Stored)
   {.push boundChecks: off, overflowChecks: off.}
   for i in 0 ..< width:
@@ -161,7 +163,8 @@ proc clipComponent*[T: Sample](
     bytes: var openArray[byte],
     step: int,
 ) {.inline.} =
-  ## Runs `clipRow` on a row of a component, transformed if the transform is for it.
+  ## Runs `clipRow` on a row of a component, transformed if the transform is for it. It checks
+  ## nothing itself: the plane must hold the row, and the bytes written to must have room for it.
   if tile.transformed and component < 3:
     clipRow(transformedRow(rows, component, tile.width), clip, Stored, bytes, step)
   else:

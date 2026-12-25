@@ -4,7 +4,7 @@
 ## `emit` that follows `refusal`, `emitAccepted`, whose charges they count.
 ##
 ## Without `writeSpaced` nothing here passes. Seen to fail with each of these taken out alone.
-## In output.nim: every check of `holdsShown` and `checkSpacedPlanes` (testMismatches), the zeros
+## In spacedoutput.nim: every check of `holdsShown` and `checkSpacedPlanes` (testMismatches), the zeros
 ## of a component without samples (testNoSample) and the test for one in `nextRow`
 ## (testRowsOnce), a new row for the first pixel row (testSpacings), the empty list of indices of a
 ## channel that needs none (testSpacings), and the one spacing of a transform (testRefusal). With
