@@ -268,7 +268,7 @@ proc decodeJ2k*(
   ## `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage
   ## keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred
   ## places, or the middle of the range where nothing is known.
-  ## Of a file cut behind the header of its tile that is the whole picture: one flat tone, with
+  ## A file cut right behind the header of its tile, with none of its data, gives one flat tone and
   ## `j2CutData`.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode

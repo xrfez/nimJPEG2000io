@@ -18,7 +18,7 @@ type
     j2InvalidRequest ## The caller's options are not a request that can be attempted.
     j2LimitReached ## The image would pass a width, height, sample, byte or work limit.
     j2BufferTooSmall ## The caller's output buffer cannot hold the pixels.
-    j2IoFailed ## The image data could not be read.
+    j2IoFailed ## The image data could not be read. No call returns it yet.
     j2Stopped ## The caller asked the operation to stop.
 
   J2kFeature* = enum

@@ -11,7 +11,7 @@ For tasks and examples start at [index.md](index.md).
 J2kDecoder = object
 ```
 
-Keeps the memory of the samples from one decode to the next. That pays only for a program built with `-d:useMalloc` that decodes many pictures or regions of one size: up to 14 % of the time of a picture of 2048 by 2048. With Nim's own allocator no gain was measured, and the call without a decoder does as well.
+Keeps the memory of the samples from one decode to the next. That pays only for a program built with `-d:useMalloc` that decodes many pictures or regions of one size: it saves about a tenth of the time at best, often less. With Nim's own allocator it saves little or nothing, and the call without a decoder does as well.
 
 Between two calls it holds 8 to 19 bytes for each sample of the last picture, more for a small region, and no limit counts them. Assign `J2kDecoder()` to give them back. It can be moved, not copied, and serves one call at a time.
 
@@ -38,7 +38,7 @@ proc decodeJ2k(decoder: var J2kDecoder; data: openArray[byte];
 
 Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes, rows from top to bottom without padding, and in each pixel the channels as `J2kInfo.outputChannels` lists them. Samples keep the depth and sign of the file, and colours are not converted. A longer `dst` is left as it is behind the picture, and a shorter one returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
 
-`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. Of a file cut behind the header of its tile that is the whole picture: one flat tone, with `j2CutData`.
+`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A file cut right behind the header of its tile, with none of its data, gives one flat tone and `j2CutData`.
 
 `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
 
@@ -88,7 +88,7 @@ J2kStatus = enum
   j2InvalidRequest,         ## The caller's options are not a request that can be attempted.
   j2LimitReached,           ## The image would pass a width, height, sample, byte or work limit.
   j2BufferTooSmall,         ## The caller's output buffer cannot hold the pixels.
-  j2IoFailed,               ## The image data could not be read.
+  j2IoFailed,               ## The image data could not be read. No call returns it yet.
   j2Stopped                  ## The caller asked the operation to stop.
 ```
 
@@ -101,30 +101,15 @@ J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
   j2fMultipleTiles = "images with multiple tiles",
   j2fMultipleTileParts = "tiles split into multiple parts",
-  j2fComponentCount = "component counts other than one or three",
   j2fSampleDepth = "sample depths of more than 16 bits",
-  j2fSignedSamples = "signed samples",
-  j2fMixedDepths = "mixed component bit depths",
   j2fSubsampling = "subsampled components",
-  j2fTileCod = "tile-specific coding defaults (COD)",
   j2fMultipleLayers = "multiple quality layers", j2fRlcp = "RLCP packet order",
   j2fRpcl = "RPCL packet order", j2fPcrl = "PCRL packet order",
   j2fCprl = "CPRL packet order", j2fPoc = "packet order changes (POC)",
-  j2fPrecinctSizes = "explicit precinct sizes",
   j2fBypass = "selective arithmetic coding bypass (BYPASS)",
-  j2fReset = "resetting coding contexts after each pass (RESET)",
   j2fTermAll = "termination after every coding pass (TERMALL)",
-  j2fVerticallyCausal = "vertically causal coding contexts (VSC)",
-  j2fPredictableTermination = "predictable coding termination (PTERM)",
-  j2fSegmentationSymbols = "segmentation symbols (SEGSYM)",
   j2fCoc = "component-specific coding styles (COC)",
   j2fRgn = "regions of interest encoded with Maxshift (RGN)",
-  j2fTileQcd = "tile-specific quantisation defaults (QCD)",
-  j2fDerivedQuantization = "scalar derived quantisation",
-  j2fQcc = "component-specific quantisation (QCC)",
-  j2fTlm = "tile-part lengths in the main header (TLM)",
-  j2fPlm = "packet lengths in the main header (PLM)",
-  j2fPlt = "packet lengths in a tile-part header (PLT)",
   j2fPpm = "packed packet headers in the main header (PPM)",
   j2fPpt = "packed packet headers in a tile-part (PPT)",
   j2fSop = "start-of-packet markers (SOP)",
@@ -134,9 +119,6 @@ J2kFeature = enum
   j2fChannelDefinition = "explicit channel definitions (cdef)",
   j2fOpacity = "opacity channels",
   j2fPremultipliedOpacity = "premultiplied opacity channels",
-  j2fSycc = "the sYCC colour space",
-  j2fIccProfile = "embedded ICC colour profiles",
-  j2fOtherColourSpace = "the specified colour space",
   j2fBroadcast = "the JPEG 2000 broadcast media format",
   j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)",
   j2fJpx = "the JPX file format",
@@ -193,10 +175,10 @@ Limit used when maxSamples is zero: 2^26 output samples.
 ### `DefaultMaxBytes`
 
 ```nim fragment
-DefaultMaxBytes = 536870912'i64
+DefaultMaxBytes = 1073741824'i64
 ```
 
-Limit used when maxBytes is zero: 512 MiB of live workspace.
+Limit used when maxBytes is zero: 1 GiB of live workspace.
 
 ### `DefaultMaxWork`
 
@@ -239,7 +221,7 @@ J2kOptions = object
   maxBytes*: int64 ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
                    ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
                    ## output sample today (8 without a wavelet level), and up to 28 with the smallest
-                   ## code-blocks. At 19 the default ends at 28 million samples, before DefaultMaxSamples.
+                   ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
                    ## A decode can reach the limit after a peek did not: the lists that grow with the packets
                    ## are in no header. `written` is then 0.
   maxWork*: int64 ## Maximum decoding work units. Zero means DefaultMaxWork.
