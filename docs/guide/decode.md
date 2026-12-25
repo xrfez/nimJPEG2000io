@@ -126,5 +126,6 @@ and divide by `2^depth - 1`. A 12-bit sample of 4095 gives 255, and a signed 16-
   before you index it.
 - The file is cut or damaged: see [A file you do not trust](untrusted.md).
 - The picture passes `maxWidth`, `maxHeight` or `maxSamples`: `outputSize` is 0. For `maxBytes` or `maxWork`
-  the size is not 0, and `written` is 0 unless one of several tiles was decoded before. See [limits](../limits.md#what-a-hostile-file-can-cost).
+  the size is not 0, and `written` is 0 unless one of several tiles was decoded before. See
+  [limits](../limits.md#what-a-hostile-file-can-cost).
 - Every status: [the table](../limits.md#statuses).

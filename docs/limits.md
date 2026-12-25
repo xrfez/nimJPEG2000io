@@ -21,7 +21,8 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 ## Words of the file
 
 - **Tile**: a rectangle of the picture coded on its own, with its own data. Any number is read, as long as all
-  components have the same spacing. A tile that is missing from the file is black.
+  components have the same spacing. A tile that is missing from the file is 0
+  in every channel, which is black in a grey or RGB picture.
 - **Tile-part**: a piece of a tile's data with a header of its own. A tile can be split into up to 255, for
   example one for each quality layer. Any number is read.
 - **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
@@ -41,11 +42,11 @@ The status says what happened.
 | `j2BadBox` | The wrapper of a JP2 or JPX file holds a value that cannot be. | No. | Get the file again. |
 | `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: when only a later part of the file is damaged. | Look at `written`. Get the file again. |
 | `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
-| `j2CutData` | The file, or a piece of the picture in it, ends too early, or a tile is missing. | Often: blurred, in one flat tone, or black where a tile is missing. | Look at `written`. Get the whole file. |
+| `j2CutData` | The file, or a piece of the picture in it, ends too early, or a tile is missing. | Often: blurred, in one flat tone, or 0 where a tile is missing. | Look at `written`. Get the whole file. |
 | `j2DamagedData` | A part of the picture fails its own check. Only some files carry such checks. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2UnsupportedFeature` | The file uses something that is not decoded. `feature` names it. | No. | Use another decoder. |
 | `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |
-| `j2LimitReached` | The picture or the work passes a limit of your options. | Only when it has several tiles and some were decoded before: the others are black. | Look at `written`. Ask for less (`reduce`, `region`), or raise the limit if you trust the file. |
+| `j2LimitReached` | The picture or the work passes a limit of your options. | Only when it has several tiles and some were decoded before: the others are 0. | Look at `written`. Ask for less (`reduce`, `region`), or raise the limit if you trust the file. |
 | `j2BufferTooSmall` | `dst` is shorter than the output. | No. | Make it `outputSize` bytes. |
 | `j2IoFailed` | No call returns it today. | No. | Nothing. |
 | `j2Stopped` | Your `stop` callback returned true. | As for `j2LimitReached`. | Nothing, you asked for it. |

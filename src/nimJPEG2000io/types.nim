@@ -285,7 +285,8 @@ type
       ## The tiles are written one after the other, from the top left. Once the first one is, this
       ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
       ## missing, whose header could not be read, or that was not reached is zero in every
-      ## channel: black, or see-through where there is opacity.
+      ## channel: black in an unsigned grey or RGB picture, see-through where there is opacity,
+      ## and another colour in sYCC or signed samples.
       ##
       ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
       ## or none of the tiles could be read. Bytes of `dst` past the output never change.
