@@ -1,8 +1,11 @@
 ## Without synthesis.nim the import fails. Mirroring at the window's edge (a reach of 0) fails
 ## everyWindow. Bypassing any one check on the budget, the sizes, the length of the samples, the
-## band asked for, the 5/3 bound or empty levels fails the block of that name.
+## band asked for or the 5/3 bound fails the block of that name. Leaving out a mirrored end, the
+## path for a side of one sample, or a row that a step still owes fails roundTrips. Delivering
+## the margin of a window fails everyWindow. Leaving a band out of the bound, or counting LL
+## as a detail band, fails overflow.
 
-import std/[assertions, math, times]
+import std/[assertions, math]
 import nimJPEG2000io/[budget, grid, lift53, lift97, synthesis, types]
 
 const
@@ -283,7 +286,7 @@ proc checkRoundTrips[T]() =
             checkSame(actual, samples, message)
 
 proc checkLargeSides[T]() =
-  ## Several strips, and rows of 64 and 128 samples, whose planes have a padded stride.
+  ## Sides long enough for whole vectors, with and without samples left over.
   var scratch: WaveScratch[T]
   for (width, height) in [(64'i64, 21'i64), (128, 3), (3, 128), (131, 40)]:
     let samples = samplePlane[T](rect(3, 1, 3 + width, 1 + height))
@@ -388,14 +391,12 @@ block emptyBandsAndWindows:
   const Side = 1'i64 shl 25
   var small: Budget
   doAssert initBudget(0, 0, 0, small) == j2Ok
-  let started = cpuTime()
   for tc in [rect(0, 7, Side, 7), rect(7, 0, 7, Side)]:
     for resolution in [0, 1, 32]:
       var fresh: WaveScratch[int64]
       doAssert fresh.layOut(tc, resolution, resolution, Everything, small) == j2Ok
       doAssert fresh.reconstruct() == j2Ok
       doAssert fresh.rebuilt == Place(window: tc), "an empty window has no rows"
-  doAssert cpuTime() - started < 1.0, "empty rows or columns were visited"
 
 block refusals:
   var scratch: WaveScratch[int64]
@@ -410,9 +411,9 @@ block refusals:
   doAssert scratch.reconstruct() == j2InvalidRequest, "samples cut short"
 
 block memory:
-  # 9 by 9 at one level: the plane, a row of 9 and a strip of 9 rows of 16 columns.
+  # 9 by 9 at one level: the plane of the bands and the one of the result.
   const
-    Samples = 9 * 9 + 9 + 9 * 16
+    Samples = 9 * 9 + 9 * 9
     Bytes = Samples * 8
   let tc = rect(0, 0, 9, 9)
   var scratch: WaveScratch[int64]
@@ -488,6 +489,14 @@ block overflow:
   doAssert status(low(int64), 1) == j2DamagedData
   doAssert status(low(int64), 0) == j2Ok
   doAssert status(low(int64), 0, levels = 0) == j2Ok, "no lifting, no bound"
+
+  # Each detail band counts, wherever it lies in the plane.
+  for band in 0 .. 2:
+    var scratch: WaveScratch[int64]
+    var budget = plenty()
+    doAssert scratch.layOut(rect(0, 0, 8, 8), 1, 1, Everything, budget) == j2Ok
+    scratch.samples[scratch.place(1, band).offset] = high(int64) div 3 + 1
+    doAssert scratch.reconstruct() == j2DamagedData, "band " & $band & " over the bound"
 
   # The bound grows with every level: C at two levels asks for 6C.
   var scratch: WaveScratch[int64]

@@ -1,9 +1,10 @@
 ## Skipping both lifting steps leaves the J.10.5 coefficients in place.
 ## Forcing the length, singleton parity, or reflection branches, or processing the
 ## last sample in the interior loop, fails the empty, singleton, or worked-example cases.
-## Lifting a strip's lanes with one another, or its unfinished last row, fails columns.
+## Swapping two steps, or a wrong weight or rounding in one, fails steps. Leaving any array out of
+## the length of a step fails shortestArray.
 
-import std/[assertions, math]
+import std/[assertions, math, sequtils]
 import nimJPEG2000io/[lift53, types]
 
 func mirror(i, last: int): int =
@@ -98,23 +99,49 @@ block reach:
     doAssert inside[center] != 0,
       "5/3 coefficient at maximum reach must change the sample"
 
-block columns:
-  # Every lane is lifted as a line of its own, and an unfinished row is not touched.
-  const lanes = 3
-  for origin in 0'i64 .. 1:
-    for rows in 0 .. 9:
-      var strip = newSeq[int64](rows * lanes + 2)
-      for i, sample in strip.mpairs:
-        sample = int64((i * i * 29 + 7 * i) mod 83 - 41)
-      let before = strip
-      columns53(strip, lanes, origin)
-      for lane in 0 ..< lanes:
+block steps:
+  # Whole rows lifted against each other: every column comes out as a line of its own.
+  const columns = 11
+  for origin in 0 .. 1:
+    for rows in 2 .. 9:
+      var samples = newSeq[array[columns, int64]](rows)
+      for i, row in samples.mpairs:
+        for column, sample in row.mpairs:
+          let seed = i * columns + column
+          sample = int64((seed * seed * 29 + 7 * seed) mod 83 - 41)
+      let before = samples
+      for step in 0 ..< Lift53Steps:
+        for i in 0 ..< rows:
+          if (origin + i + step) mod 2 == 0:
+            let above = samples[mirror(i - 1, rows - 1)]
+            let below = samples[mirror(i + 1, rows - 1)]
+            step53(samples[i], above, below, step)
+      for column in 0 ..< columns:
         var line = newSeq[int64](rows)
         for i in 0 ..< rows:
-          line[i] = before[i * lanes + lane]
+          line[i] = before[i][column]
         doAssert line53(line, origin) == j2Ok
         for i, expected in line:
-          doAssert strip[i * lanes + lane] == expected,
-            "5/3 lane " & $lane & " of " & $rows & " rows, origin " & $origin
-      doAssert strip[rows * lanes .. ^1] == before[rows * lanes .. ^1],
-        "5/3 samples after the last row"
+          doAssert samples[i][column] == expected,
+            "5/3 column " & $column & " of " & $rows & " rows, origin " & $origin
+
+block shortestArray:
+  # A step stops at the end of the shortest of its arrays.
+  for (count, above, below) in [(7, 9, 9), (9, 7, 9), (9, 9, 7)]:
+    var target = newSeq[int64](9)
+    let neighbours = newSeqWith(9, int64(8))
+    for step in 0 ..< Lift53Steps:
+      target = newSeq[int64](9)
+      step53(
+        target.toOpenArray(0, count - 1),
+        neighbours.toOpenArray(0, above - 1),
+        neighbours.toOpenArray(0, below - 1),
+        step,
+      )
+      for i, sample in target:
+        doAssert (sample != 0) == (i < 7), "5/3 step " & $step & " at " & $i
+
+block singletons:
+  var samples = [-7'i64, 6, 0]
+  halve53(samples)
+  doAssert samples == [-4'i64, 3, 0]
