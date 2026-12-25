@@ -1,10 +1,11 @@
 ## Decodes two code-blocks one after the other with the same scratch: ten bytes of options for
 ## each, then the bytes both share. The second must come out as it does with fresh scratch.
-## When the options terminate every pass, the shared bytes begin with a length for each pass.
+## When the style makes several segments, the shared bytes begin with a length for each piece
+## that `split` cuts the passes into, a few passes at a time as packets bring them.
 ## The reused scratch and coefficients live on from input to input and are released every few
 ## hundred: a failure that depends on an earlier block may not show with its input alone.
-## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11, and one of 5x11
-## with every pass terminated.
+## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11, one of 5x11 with
+## every pass terminated, and one of 5x11 with raw passes.
 ## Build from the root of the repository, run the seeds once, then fuzz from an empty corpus:
 ## the seeds are large blocks, and mutating them leaves time for far fewer inputs.
 ##   nim c -d:release --cc:clang --noMain:on --panics:on --debugger:native \
@@ -48,27 +49,39 @@ proc initialize(
   doAssert initBudget(high(int64), high(int64), 0, reused.budget) == j2Ok
   result = 0
 
-proc joinEachPass(options, bytes: openArray[byte], request: var Request) =
-  ## Cuts the bytes after the lengths into a segment a pass. Those past the end are empty.
+proc joinPieces(options, bytes: openArray[byte], request: var Request) =
+  ## Cuts the bytes after the lengths into pieces. Those past the end are empty.
   var
     budget: Budget
     list: BlockSpans
     fed = request.spec
+    runs: Runs
+    feature: J2kFeature
     at = int64(request.spec.passes)
+    piece = 0
+  let
+    passes = min(int(request.spec.passes), maxPasses(fed.planes - fed.zeroPlanes))
+    most = 1 + int(options[9] and 0x1F) # The passes of a packet.
   doAssert initBudget(high(int64), 0, 0, budget) == j2Ok
   fed.passes = 0
-  for pass in 0 ..< min(
-    int(request.spec.passes), maxPasses(fed.planes - fed.zeroPlanes)
-  ):
-    let
-      wanted =
-        if pass < bytes.len:
-          int64(bytes[pass])
-        else:
-          0
-      len = clamp(bytes.len - at, 0, wanted)
-    doAssert list.add(fed, 1, Span(offset: at, len: len), budget) == j2Ok
-    at += len
+  while fed.passes < passes:
+    let count = min(most, passes - fed.passes)
+    # A style that is not built still has its segments, so only the block coder is refused.
+    let status = split(request.style, fed.passes, count, runs, feature)
+    if status != j2Ok:
+      doAssert status == j2UnsupportedFeature and feature in SegmentsUnsupportedFeatures
+      return
+    for run in runs.list[0 ..< runs.count]:
+      let
+        wanted =
+          if piece < bytes.len:
+            int64(bytes[piece])
+          else:
+            0
+        len = clamp(bytes.len - at, 0, wanted)
+      doAssert list.add(fed, run.passes, Span(offset: at, len: len), budget) == j2Ok
+      at += len
+      inc piece
   doAssert list.join(fed, request.style, bytes, request.joined, budget) == j2Ok
   request.damaged = (options[4] and 0x20) != 0
   if request.damaged:
@@ -108,10 +121,12 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
         request.style.coding.blockFlags.incl flag
     if (options[4] and 0x40) != 0:
       request.style.coding.blockFlags.incl flagTerminateAll
+    if (options[6] and 0x80) != 0:
+      request.style.coding.blockFlags.incl flagBypass
     if options[7] == 0xEF:
       request.style.coding.blockCoder = BlockCoder(options[8] mod 3)
-    if flagTerminateAll in request.style.coding.blockFlags:
-      joinEachPass(options, bytes, request)
+    if severalSegments(request.style.coding.blockFlags):
+      joinPieces(options, bytes, request)
     else:
       request.joined.copied = (options[4] and 0x80) != 0
       if request.joined.copied:
@@ -135,7 +150,7 @@ proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kSta
   )
   if result == j2UnsupportedFeature:
     doAssert feature in PassesUnsupportedFeatures
-  elif flagTerminateAll in request.style.coding.blockFlags and not request.damaged:
+  elif severalSegments(request.style.coding.blockFlags) and not request.damaged:
     doAssert result in {j2Ok, j2LimitReached}
   elif request.foreign:
     # A span outside the bytes or too little work is refused before the segments are looked at.
