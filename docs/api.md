@@ -369,6 +369,7 @@ J2kInfo = object
                              ## (T.800 I.5.3.6), as many as the colour space has where that is known, and
                              ## j2chUnspecified with association 65535 past them.
                              ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
+                             ## The entries are in no fixed order: `index` tells which channel each one is about.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
                    ## by 2^reduce, each bound rounded up. All zero for a request that is not valid. When the

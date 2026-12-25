@@ -149,8 +149,8 @@ let options = J2kOptions(reduce: 2)
 let options = J2kOptions()
 ```
 
-`info` does not name a palette. More entries in `info.outputChannels` than in `info.components` are a sign of
-one, but a grey palette has one of each.
+`info` does not say whether a picture has a palette. If you cannot rule it out, ask for full size whenever the
+colours have to be right.
 
 **Measuring or shipping a debug build.** Plain `nim c` makes one, and it takes about seven times as long. Build
 with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other flags.
