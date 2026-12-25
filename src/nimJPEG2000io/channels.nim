@@ -1,7 +1,7 @@
 ## Lists the channels of a picture: the component or palette column each one comes from, and
 ## the colour or opacity it holds (T.800 I.5.3.4 to I.5.3.6).
 
-import std/tables
+import std/algorithm
 import ./[budget, grid, jp2, source, types]
 
 const
@@ -23,7 +23,13 @@ const
   DefinitionLen = 6 # Cn, Typ and Asoc.
   WholePicture = 0'u16 # T.800 Table I.17.
   NoAssociation = high(uint16)
+  ClaimBytes = 12
+    # A claim, and its share of the buffer half as long that `sort` allocates.
+  HolderBits = 18 # Of a claim: a channel's number and its kind.
   SpaceAt = 16'i64 # Where an ICC profile's header names its colour space.
+
+static:
+  doAssert ord(high(J2kChannelKind)) < 4 # A claim gives the kind two bits.
 
 type
   ChannelSource* = object ## Where the samples of one channel come from.
@@ -217,20 +223,32 @@ func definition(index, kind, association: uint16): J2kChannel =
     else: j2chUnspecified
   J2kChannel(index: int64(index), kind: meaning, association: association)
 
-type Claims = Table[(bool, uint16), (int64, J2kChannelKind)]
-  ## The channel that holds a colour, or an opacity for it, keyed by whether it is one.
-
-func claim(taken: var Claims, row: J2kChannel): bool =
-  ## Whether no other channel has the colour of this row, or an opacity for it. T.800
-  ## I.5.3.6 allows one of each, except where the type or the association is not specified.
-  ## A row said twice still names one channel.
+func claim(row: J2kChannel): uint64 =
+  ## What a row of cdef lays claim to, a colour or the opacity for one, above the bits that
+  ## name the holder: the channel, and the sort of opacity. 0 for a row that claims nothing.
   if row.kind == j2chUnspecified or row.association == NoAssociation:
-    result = true
+    result = 0
   else:
     let
-      holder = (row.index, row.kind)
-      key = (row.kind != j2chColour, row.association)
-    result = taken.mgetOrPut(key, holder) == holder
+      claimed = uint64(row.association) * 2 + uint64(row.kind != j2chColour) + 1
+      holder = uint64(row.index) * 4 + uint64(ord(row.kind))
+    result = claimed shl HolderBits or holder
+
+proc checkClaims(rows: seq[J2kChannel], budget: var Budget): J2kStatus {.raises: [].} =
+  ## T.800 I.5.3.6 allows one channel for each colour and one for its opacity, except where
+  ## the type or the association is not specified. A row said twice still names one channel.
+  result = budget.chargeList(rows.len, ClaimBytes)
+  if result == j2Ok:
+    var claims = newSeqOfCap[uint64](rows.len)
+    for row in rows:
+      claims.add row.claim
+    claims.sort
+    for i in 1 ..< claims.len:
+      # Claims to the same thing are neighbours now, and equal if one channel holds it.
+      let (previous, current) = (claims[i - 1], claims[i])
+      if current != previous and current shr HolderBits == previous shr HolderBits:
+        result = j2BadBox
+    discard budget.releaseMemory(int64(rows.len) * ClaimBytes) # Charged above.
 
 proc readDefinitions(
     data: openArray[byte],
@@ -255,27 +273,27 @@ proc readDefinitions(
     var
       list = newSeqOfCap[J2kChannel](int(rows) + channels)
       described: set[uint16]
-      taken: Claims
     for _ in 0 ..< int(rows):
       var index, kind, association = 0'u16
       # None of these can fail: the box holds all rows.
       discard reader.readU16(data, index)
       discard reader.readU16(data, kind)
       discard reader.readU16(data, association)
-      let row = definition(index, kind, association)
-      if int(index) >= channels or not taken.claim(row):
+      if int(index) >= channels:
         return j2BadBox
       described.incl index
-      list.add row
-    for i in 0 ..< channels:
-      if i > int(high(uint16)) or uint16(i) notin described:
-        list.add unspecified(i)
-    definitions = list
+      list.add definition(index, kind, association)
+    result = checkClaims(list, budget)
+    if result == j2Ok:
+      for i in 0 ..< channels:
+        if i > int(high(uint16)) or uint16(i) notin described:
+          list.add unspecified(i)
+      definitions = list
   result = result.tooShort
 
 proc profileColours(data: openArray[byte], profile: Span): int {.raises: [].} =
-  ## The number of colours of an ICC profile's colour space, or 0 if its header does not
-  ## tell one that we know.
+  ## The number of colours of an ICC profile's colour space (T.800 Table I.18), or 0 if its
+  ## header does not tell one that we know.
   result = 0
   var
     reader: Cursor
@@ -286,7 +304,15 @@ proc profileColours(data: openArray[byte], profile: Span): int {.raises: [].} =
     case space
     of 0x4752_4159'u32: # 'GRAY'
       result = 1
-    of 0x5247_4220'u32: # 'RGB '
+    of 0x5247_4220'u32, # 'RGB '
+        0x5859_5A20'u32, # 'XYZ '
+        0x4C61_6220'u32, # 'Lab '
+        0x4C75_7620'u32, # 'Luv '
+        0x5943_6272'u32, # 'YCbr'
+        0x5978_7920'u32, # 'Yxy '
+        0x4853_5620'u32, # 'HSV '
+        0x484C_5320'u32, # 'HLS '
+        0x434D_5920'u32: # 'CMY '
       result = 3
     of 0x434D_594B'u32: # 'CMYK'
       result = 4
@@ -387,9 +413,9 @@ proc readChannels*(
   ##
   ## Without a cdef box channel i holds colour i + 1, up to the number of colours of
   ## `wrapper.colour`: 1 for grey, 3 for sRGB and sYCC, and for an ICC profile what its
-  ## header's colour space says (grey 1, RGB 3, CMYK 4). The channels past that number are
-  ## unspecified, without an association. With another colour space, or none, the number
-  ## has no bound.
+  ## header's colour space says: 1 for grey, 4 for CMYK, and 3 for RGB, XYZ, Lab, Luv, YCbCr,
+  ## Yxy, HSV, HLS and CMY. The channels past that number are unspecified, without an
+  ## association. With another colour space, or none, the number has no bound.
   ##
   ## Component depths and signs are the codestream's, so the bpcc box is never looked at. A
   ## channel that the cdef box leaves out stays unspecified, whatever colours are left over,
@@ -399,7 +425,8 @@ proc readChannels*(
   ##
   ## Costs one unit of work a palette column, a channel and a definition, and the memory of
   ## the two lists. Both are charged once a box is known to hold what it claims; a cdef box
-  ## is charged its rows and one more for each channel.
+  ## is charged its rows and one more for each channel. To compare its rows takes another
+  ## unit and 12 bytes a row, and that memory is given back.
   ##
   ## - `j2UnsupportedFeature`: `channels` is complete, but decoding it takes `feature`, one of
   ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several
@@ -407,7 +434,8 @@ proc readChannels*(
   ##   opacity, premultiplied opacity.
   ## - `j2BadBox`: a pclr, cmap or cdef box is too short for what it claims, holds a value that
   ##   is not legal, names a component, column or channel that is not there, or gives one
-  ##   colour or its opacity twice. Also a palette without a cmap box to say who uses it.
+  ##   colour, or its opacity, to two channels, or both sorts of opacity to one colour. Also a
+  ##   palette without a cmap box to say who uses it.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
   ## On the last two `channels` keeps what was read before. `feature` changes only when a
