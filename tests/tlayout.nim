@@ -6,8 +6,10 @@
 ## the precinct exponents of another resolution or axis, with the block's sides swapped, with a
 ## region's height clipped by the image's spare width, with the side limits checked before the
 ## region or after the features, with the side limits held against the region instead of the
-## image, with the plan left unfilled on a side limit, and without the refusal of a spacing in
-## `tileComponent`.
+## image, with the plan left unfilled on a side limit, with components of any spacing refused,
+## with a region taken in reference-grid points for a component's samples, with its spacings
+## swapped or rounded down, with the region left unclipped to the tile, with several tiles
+## let through, and with a bad spacing let through by `tileComponent`.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, layout, tables, types]
@@ -35,6 +37,13 @@ func oneTile(image: Rect, components = 1): Canvas =
   )
   for i in 0 ..< components:
     result.components.add Component(dx: 1, dy: 1, precision: 8)
+
+func spaced(image: Rect, spacings: openArray[(int64, int64)]): Canvas =
+  ## One tile whose components have these sample spacings, across and down.
+  result = oneTile(image, components = spacings.len)
+  for i, (dx, dy) in spacings:
+    result.components[i].dx = dx
+    result.components[i].dy = dy
 
 func coding(
     levels: int, wavelet: Wavelet, blockSize = 6'u8, precinct = 15'u8
@@ -72,11 +81,12 @@ proc planned(canvas: Canvas, styles: CodingSet, options = J2kOptions()): Plan =
   doAssert plan(canvas, styles, options, budget, result, feature) == j2Ok
 
 proc component(
-    made: Plan, canvas: Canvas, styles: CodingSet, index = 0'i64
+    made: Plan, canvas: Canvas, styles: CodingSet, index = 0'i64, tile = 0'i64
 ): TileComponent =
   var budget = budgetOf(0)
   var feature: J2kFeature
-  doAssert made.tileComponent(canvas, styles, 0, index, budget, result, feature) == j2Ok
+  doAssert made.tileComponent(canvas, styles, tile, index, budget, result, feature) ==
+    j2Ok
 
 proc testWorkedExample() =
   # T.800 J.10.1: 1 by 9 samples, one level of the 5/3 wavelet, blocks of 64 by 64.
@@ -246,6 +256,169 @@ proc testCorners() =
         checkWindows(tc, image, made.region, reduce, reach)
         discard countBlocks(tc)
 
+const
+  Offset = Rect(x0: 5, y0: 3, x1: 18, y1: 14) ## A picture of 13 by 11 points.
+  Spacings = [(1'i64, 1'i64), (2, 2), (2, 1), (1, 2), (3, 5)]
+
+func samplesUnder(region: Rect, dx, dy: int64): tuple[count: int64, bounds: Rect] =
+  ## Walks the points of the reference grid in `region`. A sample stands on each point that is a
+  ## multiple of the spacing on both axes (T.800 B.2). Its coordinates are the multiples.
+  for y in region.y0 ..< region.y1:
+    for x in region.x0 ..< region.x1:
+      if x mod dx == 0 and y mod dy == 0:
+        let column = x div dx
+        let row = y div dy
+        if result.count == 0:
+          result.bounds = rect(column, row, column + 1, row + 1)
+        else:
+          result.bounds.x1 = max(result.bounds.x1, column + 1)
+          result.bounds.y1 = max(result.bounds.y1, row + 1)
+        inc result.count
+
+func holds(window: Rect, samples: tuple[count: int64, bounds: Rect]): bool =
+  ## A window without samples may stand anywhere.
+  window.area == samples.count and (samples.count == 0 or window == samples.bounds)
+
+func request(image, region: Rect, reduce = 0): J2kOptions =
+  ## Asks for a region given in reference-grid points.
+  J2kOptions(
+    reduce: reduce,
+    region: J2kRect(
+      x: region.x0 - image.x0,
+      y: region.y0 - image.y0,
+      width: region.x1 - region.x0,
+      height: region.y1 - region.y0,
+    ),
+  )
+
+iterator regions(image: Rect): Rect =
+  for y0 in image.y0 ..< image.y1:
+    for y1 in y0 + 1 .. image.y1:
+      for x0 in image.x0 ..< image.x1:
+        for x1 in x0 + 1 .. image.x1:
+          yield rect(x0, y0, x1, y1)
+
+proc testSpacings() =
+  let canvas = spaced(Offset, Spacings)
+  let styles = styled(coding(2, wave53))
+  for region in regions(Offset):
+    for reduce in 0 .. 2:
+      let made = planned(canvas, styles, request(Offset, region, reduce))
+      for i, (dx, dy) in Spacings:
+        let tc = made.component(canvas, styles, i)
+        # Each level that is skipped doubles the spacing of the samples that are left.
+        let samples = samplesUnder(region, dx shl reduce, dy shl reduce)
+        doAssert tc.bounds.holds(samplesUnder(Offset, dx, dy)), "The whole component"
+        doAssert tc.window.holds(samples),
+          "Component " & $i & " at reduction " & $reduce & " of " & $region
+
+func scaled(r: Rect, dx, dy: int64): Rect =
+  rect(scaled(r.x0, dx), scaled(r.y0, dy), scaled(r.x1, dx), scaled(r.y1, dy))
+
+proc testSpacedBands() =
+  # What the wavelet reaches from the samples of a component is counted on its own samples.
+  let canvas = spaced(Offset, Spacings)
+  for (wavelet, reach) in {wave53: 2'i64, wave97: 4'i64}:
+    let styles = styled(coding(2, wavelet, blockSize = 2, precinct = 2))
+    for reduce in 0 .. 2:
+      for region in [Offset, rect(5, 3, 6, 4), rect(12, 10, 13, 11), rect(8, 4, 13, 11)]:
+        let made = planned(canvas, styles, request(Offset, region, reduce))
+        for i, (dx, dy) in Spacings:
+          let tc = made.component(canvas, styles, i)
+          checkWindows(
+            tc, scaled(Offset, dx, dy), scaled(region, dx, dy), reduce, reach
+          )
+          discard countBlocks(tc)
+
+proc testNoSample() =
+  # The point (7, 4) holds a sample of the dense component only.
+  let styles = styled(coding(1, wave97))
+  let point = request(Offset, rect(7, 4, 8, 5))
+  for (dense, sparse) in [(0, 1), (1, 0)]:
+    var spacings = [(1'i64, 1'i64), (1'i64, 1'i64)]
+    spacings[sparse] = (3'i64, 5'i64)
+    let canvas = spaced(Offset, spacings)
+    let made = planned(canvas, styles, point)
+    doAssert made.component(canvas, styles, dense).window == rect(7, 4, 8, 5)
+    let none = made.component(canvas, styles, sparse)
+    doAssert none.window.area == 0 and none.countBlocks == 0,
+      "A component without a sample in the region needs nothing"
+
+proc testAllSpaced() =
+  # On samples of its own, a picture spaced 2 by 2 throughout is a dense one of half the size.
+  let canvas = spaced(Offset, [(2'i64, 2'i64), (2'i64, 2'i64)])
+  let half = scaled(Offset, 2, 2)
+  let dense = oneTile(half)
+  let styles = styled(coding(2, wave97))
+  for reduce in 0 .. 2:
+    for region in [Offset, rect(6, 4, 7, 5), rect(7, 5, 12, 9)]:
+      let made = planned(canvas, styles, request(Offset, region, reduce))
+      doAssert made.output == scaled(region, 1'i64 shl reduce, 1'i64 shl reduce),
+        "The output stays on the reference grid"
+      let expected = planned(dense, styles, request(half, scaled(region, 2, 2), reduce))
+        .component(dense, styles)
+      for i in 0 .. 1:
+        let tc = made.component(canvas, styles, i)
+        doAssert tc.bounds == expected.bounds and tc.window == expected.window
+        doAssert tc.windows == expected.windows
+
+proc testWidestSpacing() =
+  let styles = styled(coding(1, wave53))
+  const image = Rect(x0: 250, y0: 250, x1: 520, y1: 520)
+  let canvas = spaced(image, [(255'i64, 255'i64), (255'i64, 1'i64), (1'i64, 255'i64)])
+  proc window(region: Rect, index: int64, reduce = 0): Rect =
+    planned(canvas, styles, request(image, region, reduce))
+      .component(canvas, styles, index).window
+
+  doAssert window(image, 0) == rect(1, 1, 3, 3)
+  doAssert window(image, 1) == rect(1, 250, 3, 520)
+  doAssert window(image, 2) == rect(250, 1, 520, 3)
+  doAssert window(image, 0, reduce = 1) == rect(1, 1, 2, 2)
+  doAssert window(rect(255, 255, 256, 256), 0) == rect(1, 1, 2, 2)
+  doAssert window(rect(256, 256, 510, 510), 0).area == 0, "Between two samples"
+
+  let bare = spaced(rect(1, 1, 255, 255), [(255'i64, 255'i64)])
+  doAssert planned(bare, styles).component(bare, styles).bounds.area == 0,
+    "A picture can end before the first sample of a component"
+  let largest = spaced(rect(0, 0, MaxSide, MaxSide), [(255'i64, 255'i64)])
+  doAssert planned(largest, styles).component(largest, styles).window ==
+    rect(0, 0, 16_843_009, 16_843_009)
+
+proc testTiledExample() =
+  # T.800 B.4: 1280 by 720 and 640 by 360 samples in 4 by 4 tiles. The plan is refused for its
+  # tiles, but is filled and can be asked for each of them.
+  const image = Rect(x0: 152, y0: 234, x1: 1432, y1: 954)
+  const edges = [
+    (x: [152'i64, 396, 792, 1188, 1432], y: [234'i64, 297, 594, 891, 954]),
+    (x: [76'i64, 198, 396, 594, 716], y: [117'i64, 149, 297, 446, 477]),
+  ]
+  var canvas = spaced(image, [(1'i64, 1'i64), (2'i64, 2'i64)])
+  canvas.tileX = 0
+  canvas.tileY = 0
+  canvas.tileWidth = 396
+  canvas.tileHeight = 297
+  let styles = styled(coding(1, wave53))
+  # This one ends inside the outer tiles, on an odd row and an odd column.
+  const crop = Rect(x0: 395, y0: 296, x1: 793, y1: 595)
+  for region in [image, crop]:
+    var budget = budgetOf(Unlimited)
+    var made: Plan
+    var feature: J2kFeature
+    doAssert plan(canvas, styles, request(image, region), budget, made, feature) ==
+      j2UnsupportedFeature and feature == j2fMultipleTiles
+    for i, (xs, ys) in edges:
+      let spacing = int64(i + 1)
+      var covered = 0'i64
+      for tile in 0 .. 15:
+        let tc = made.component(canvas, styles, i, tile)
+        let (q, p) = (tile div 4, tile mod 4)
+        doAssert tc.bounds == rect(xs[p], ys[q], xs[p + 1], ys[q + 1]),
+          "Tile " & $tile & " of component " & $i
+        doAssert overlap(tc.window, tc.bounds) == tc.window.area
+        covered += tc.window.area
+      doAssert covered == samplesUnder(region, spacing, spacing).count,
+        "The tiles share out the samples under the region"
+
 func windowSizes(tc: TileComponent): seq[tuple[width, height: int64]] =
   for r in 0 .. tc.resolution:
     for band in [LL, HL, LH, HH]:
@@ -373,14 +546,7 @@ proc testRefusals() =
   var tiles = oneTile(image)
   tiles.tileWidth = 8
   checkRefused(tiles, styles, j2fMultipleTiles)
-  for (dx, dy) in [(2'i64, 1'i64), (1'i64, 2'i64)]:
-    var canvas = oneTile(image, components = 3)
-    canvas.components[2].dx = dx
-    canvas.components[2].dy = dy
-    checkRefused(canvas, styles, j2fSubsampling)
-  var sparse = oneTile(image)
-  sparse.components[0] = Component(dx: 2, dy: 2, precision: 8)
-  checkRefused(sparse, styles, j2fSubsampling)
+  doAssert j2fSubsampling notin LayoutUnsupportedFeatures
   checkRefused(oneTile(image), styled(coding(1, wavePart2)), j2fPart2AnnexA)
 
 proc testOrderOfOutcomes() =
@@ -451,22 +617,24 @@ proc testQueries() =
   doAssert tc.codeBlocksTouched(precincts, 1, HL, 1, blocks, touched) == j2InvalidRequest,
     "No such precinct"
 
-  # A plan that was refused is filled, and may still be asked.
-  var sparse = oneTile(rect(0, 0, 16, 16), components = 3)
-  sparse.components[2] = Component(dx: 2, dy: 1, precision: 8)
-  for spacing in [(2'i64, 1'i64), (1'i64, 2'i64)]:
-    (sparse.components[2].dx, sparse.components[2].dy) = spacing
-    feature = j2fUnspecified
+  # The spacing is divided by, so a query looks at it again.
+  for spacing in [(0'i64, 1'i64), (1'i64, 0'i64), (256'i64, 1'i64), (1'i64, 256'i64)]:
+    let bad = spaced(rect(0, 0, 16, 16), [(1'i64, 1'i64), spacing])
     tc = TileComponent(resolution: 7)
-    doAssert made.tileComponent(sparse, styles, 0, 2, budget, tc, feature) ==
-      j2UnsupportedFeature
-    doAssert feature == j2fSubsampling and tc.resolution == 7
+    doAssert made.tileComponent(bad, styles, 0, 1, budget, tc, feature) == j2BadHeader and
+      tc.resolution == 7, "No such spacing"
 
 testWorkedExample()
 testNoMemoryCharged()
 testFewestLevels()
 testPartitionSizes()
 testCorners()
+testSpacings()
+testSpacedBands()
+testNoSample()
+testAllSpaced()
+testWidestSpacing()
+testTiledExample()
 testReducedCost()
 testCornerCost()
 testLargestPicture()

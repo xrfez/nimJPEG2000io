@@ -6,7 +6,7 @@
 
 import ./[budget, coding, grid, lift53, lift97, tables, types]
 
-const LayoutUnsupportedFeatures* = {j2fMultipleTiles, j2fSubsampling, j2fPart2AnnexA}
+const LayoutUnsupportedFeatures* = {j2fMultipleTiles, j2fPart2AnnexA}
   ## Pictures that `plan` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
   ## define its filter.
 
@@ -17,13 +17,16 @@ type
     reduce*: int ## Resolution levels to skip.
     output*: Rect
       ## The region on the reduced reference grid. Empty when the region lies between its points.
+      ## The samples of a component are its `TileComponent.window`.
     tiles*: TileRange ## The tiles the region touches.
 
   TileComponent* = object ## What a request needs of one tile-component.
     style*: Style ## The resolved coding and quantisation of the tile-component.
     bounds*: Rect ## The whole tile-component, in its samples.
     resolution*: int ## The highest resolution to decode.
-    window*: Rect ## The wanted samples of that resolution, in its coordinates.
+    window*: Rect
+      ## The wanted samples of that resolution, in its coordinates: those that stand on points of
+      ## the region. Empty when the component has none there.
     windows*: BandWindows
       ## The coefficients to decode in each band: what the wavelet reaches from `window`.
 
@@ -88,13 +91,19 @@ func waveletReach(
     feature = j2fPart2AnnexA
     result = j2UnsupportedFeature
 
-func checkSpacing(component: Component, feature: var J2kFeature): J2kStatus =
-  ## Refuses a component whose samples are not the points of the reference grid.
-  if component.dx != 1 or component.dy != 1:
-    feature = j2fSubsampling
-    result = j2UnsupportedFeature
-  else:
-    result = j2Ok
+func ceilDiv(value, divisor: int64): int64 =
+  # Grid coordinates are nonnegative, and a spacing was found to be in 1..255.
+  discard checkedCeilDiv(value, divisor, result)
+
+func samplesIn(region: Rect, component: Component): Rect =
+  ## Returns the samples of a component that stand on the reference-grid points of a region.
+  ## T.800 B-12, with the region clipped to the tile in place of the tile.
+  Rect(
+    x0: ceilDiv(region.x0, component.dx),
+    y0: ceilDiv(region.y0, component.dy),
+    x1: ceilDiv(region.x1, component.dx),
+    y1: ceilDiv(region.y1, component.dy),
+  )
 
 proc tileComponent*(
     plan: Plan,
@@ -109,16 +118,15 @@ proc tileComponent*(
   ## plan was made from. The style is resolved here, which charges its work to `budget`.
   ##
   ## An absent tile or component, or fewer levels than the plan skips, return
-  ## `j2InvalidRequest`. A spacing other than 1 by 1 and a Part 2 wavelet return
-  ## `j2UnsupportedFeature` with the name in `feature`. A bad tile lattice, a bad spacing or
-  ## depth of this component and a style that does not resolve return `j2BadHeader`, a budget
-  ## without the work to resolve it `j2LimitReached`. On failure `tc` is unchanged.
+  ## `j2InvalidRequest`. A Part 2 wavelet returns `j2UnsupportedFeature` with the name in
+  ## `feature`. A bad tile lattice, a bad spacing or depth of this component and a style that does
+  ## not resolve return `j2BadHeader`, a budget without the work to resolve it `j2LimitReached`.
+  ## On failure `tc` is unchanged.
   var part: TileComponent
   var wanted: Rect
   var reach = 0'i64
+  # This finds a bad spacing, which is divided by below.
   result = tileComponentRect(canvas, tile, component, part.bounds)
-  if result == j2Ok:
-    result = checkSpacing(canvas.components[component], feature)
   if result == j2Ok:
     result = resolve(styles, uint16(tile), uint16(component), budget, part.style)
   if result == j2Ok:
@@ -126,11 +134,12 @@ proc tileComponent*(
   if result == j2Ok:
     result = tileWindow(canvas, tile, plan.region, wanted)
   if result == j2Ok:
-    # With a spacing of 1 by 1, points of the reference grid are samples of the component.
     # Skipping more levels than there are gives a negative resolution, which grid refuses.
     let levels = int(part.style.coding.levels)
     part.resolution = levels - plan.reduce
-    result = resolutionRect(wanted, levels, part.resolution, part.window)
+    let samples = samplesIn(wanted, canvas.components[component])
+    # T.800 B-14. Rounding up twice gives the samples that are left on points of the region.
+    result = resolutionRect(samples, levels, part.resolution, part.window)
     if result == j2Ok:
       result = bandWindows(
         part.bounds, levels, part.resolution, part.window, reach, part.windows
@@ -197,18 +206,12 @@ func checkSides(image: Rect, options: J2kOptions): J2kStatus =
     result = checkSide(image.y1 - image.y0, options.maxHeight, DefaultMaxHeight)
 
 func refusal(canvas: Canvas, feature: var J2kFeature): J2kStatus =
-  var used: set[J2kFeature] = {}
   var tiles = 0'i64
   result = tileCount(canvas, tiles)
   if result == j2Ok:
     if tiles > 1:
-      used.incl j2fMultipleTiles
-    for component in canvas.components:
-      if component.dx != 1 or component.dy != 1:
-        used.incl j2fSubsampling
-    for reason in used * LayoutUnsupportedFeatures:
-      feature = reason
-      return j2UnsupportedFeature
+      feature = j2fMultipleTiles
+      result = j2UnsupportedFeature
 
 proc plan*(
     canvas: Canvas,
@@ -234,7 +237,8 @@ proc plan*(
   ##   and the first failure ends the plan.
   ##
   ## With a reduction, a region narrower or lower than 2^reduce can hold no sample: the status is
-  ## j2Ok and the output empty.
+  ## j2Ok and the output empty. A component with a wider spacing can have no sample in a region
+  ## where another has some: the status is j2Ok and its window empty.
   ##
   ## `plan` is filled as well on `j2LimitReached` and `j2UnsupportedFeature`, so that the output of
   ## a refused picture can be told. Other failures leave it unchanged.
