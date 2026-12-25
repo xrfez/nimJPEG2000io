@@ -12,7 +12,8 @@ const # T.800 G-12 to G-14.
   BlueFromY1 = 1.772
 
 proc undoRct*[T: SomeSignedInt](
-    y0, y1, y2: openArray[T], i0, i1, i2 {.noalias.}: var openArray[T]
+    y0, y1, y2: openArray[T],
+    i0 {.noalias.}, i1 {.noalias.}, i2 {.noalias.}: var openArray[T],
 ) {.raises: [].} =
   ## Undoes the reversible transform (G-6 to G-8). Exact while no magnitude passes a quarter of
   ## the type's range (2^61 for int64). Larger ones wrap around.
@@ -30,7 +31,8 @@ proc undoRct*[T: SomeSignedInt](
   {.pop.}
 
 proc undoIct*[T: SomeFloat](
-    y0, y1, y2: openArray[T], i0, i1, i2 {.noalias.}: var openArray[T]
+    y0, y1, y2: openArray[T],
+    i0 {.noalias.}, i1 {.noalias.}, i2 {.noalias.}: var openArray[T],
 ) {.raises: [].} =
   ## Undoes the irreversible transform (G-12 to G-14). Infinite samples can give NaN.
   let count = min(min(y0.len, min(y1.len, y2.len)), min(i0.len, min(i1.len, i2.len)))

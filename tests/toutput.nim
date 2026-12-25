@@ -4,8 +4,9 @@
 ## comparison the other way round, or another rounding fails testRange. A row or column counted
 ## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
 ## one's place fails testOwnPlaces. A transform written into the planes fails testRepeat, and
-## rows kept larger than their count, or left out of it, fail testDropped or testBudget. Every check in `refusal` and
-## `emit` has a case in testRefusals, testMismatches or testBudget that fails without it.
+## rows kept larger than their count, or left out of it, fail testDropped or testBudget. Every
+## check in `refusal` and `emit` has a case in testRefusals, testMismatches or testBudget that
+## fails without it.
 
 import std/[assertions, math]
 import nimJPEG2000io/[budget, coding, grid, output, pixels, synthesis, types]
