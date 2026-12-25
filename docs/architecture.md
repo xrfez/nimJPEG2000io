@@ -22,7 +22,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD and QCD and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
-- `segments.nim` holds what a code-block consists of: its byte spans, its codeword segments and its decoded coefficients.
+- `segments.nim` holds what a code-block consists of: its byte spans, where each codeword segment lies in them, and its decoded coefficients.
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
 - `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
