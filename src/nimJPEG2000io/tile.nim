@@ -185,8 +185,9 @@ proc checkTiles*(
   ## together until its pixels are written, and added up:
   ## - the records of `recordBytes`. The list of what the request needs is made here too;
   ## - what `packetMemory` counts: the list of blocks, and the tag trees and block states of the
-  ##   largest precinct. The table of the packet order is in that count, though it is given back
-  ##   before the planes are made: 8 bytes for each component and resolution;
+  ##   largest precinct, or of all precincts when there are several layers. The table of the packet
+  ##   order is in that count, though it is given back before the planes are made: 8 bytes for each
+  ##   component and resolution, 16 with several layers;
   ## - the coefficients and the flags of one block, as the blocks of all components are decoded
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are

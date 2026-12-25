@@ -181,6 +181,13 @@ proc clear*(tree: var Tree) {.raises: [].} =
     node.lower = 0
     node.known = false
 
+proc raiseRoot*(tree: var Tree, least: int) {.raises: [].} =
+  ## Tells a tree that no value in it is below `least`, for a caller who has read the zero bits
+  ## that say so before there was a tree (T.800 B.10.2). A lower bound than the known one changes
+  ## nothing, and an empty tree stays empty.
+  if tree.nodes.len > 0:
+    tree.nodes[^1].lower = max(tree.nodes[^1].lower, least)
+
 proc releaseTree*(tree: var Tree, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the tree and returns its storage charge to the budget used by `initTree`.
   result = budget.releaseMemory(int64(tree.nodes.len) * NodeBytes)

@@ -1,16 +1,20 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
-## the tile, its components, levels, block and precinct sizes, the bit-planes, the packet style,
-## the request, the limits and where the packets end. The rest are the packets.
+## the tile, its components, levels, block and precinct sizes, the bit-planes, the number of
+## layers, the packet style, the request, the limits and where the packets end. The rest are the
+## packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
-## each block style that is read. From an empty corpus hardly an input reaches a block.
+## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold
+## the first 1008 bytes of the packets of these pictures in tests/fixtures; `three-layers` and
+## `twenty-layers` are small tiles whose packets bring no bytes, so all of them are headers.
+## From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
 ##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fpackets.nim
 ##   mkdir -p bin/corpus-fpackets
-##   bin/fpackets -max_len=512 -max_total_time=60 bin/corpus-fpackets tests/fuzz/seeds/fpackets
+##   bin/fpackets -max_len=1024 -max_total_time=90 bin/corpus-fpackets tests/fuzz/seeds/fpackets
 
 import std/assertions
 import ../../src/nimJPEG2000io/[budget, coding, grid, layout, packets, segments, types]
@@ -68,12 +72,28 @@ func quantOf(code: uint8, levels: int, reversible: bool): Quantisation {.raises:
   for i in 0 ..< int(result.count):
     result.steps[i].exponent = int16((int(code shr 3) + i) and 31)
 
+func layersOf(code: uint8): uint16 {.raises: [].} =
+  ## One layer for a quarter of the codes, up to 8 and up to 64 for the next two, and then more,
+  ## up to the most that a COD can tell. The last three codes choose another packet style.
+  case code
+  of 0x00 .. 0x3F, 0xFD .. 0xFF:
+    1
+  of 0x40 .. 0x7F:
+    1 + uint16(code and 7)
+  of 0x80 .. 0xBF:
+    1 + uint16(code and 0x3F)
+  of 0xC0 .. 0xF7:
+    uint16(code)
+  else:
+    high(uint16)
+
 func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].} =
   let flags = options[8]
   var coding = CodingParams(
     levels: levels,
-    blockWidth: 2 + (options[5] and 3),
-    blockHeight: 2 + ((options[5] shr 2) and 3),
+    # Up to 32 samples a side, or up to 64 with the next bit.
+    blockWidth: 2 + (options[5] and 3) + ((options[5] shr 4) and 1),
+    blockHeight: 2 + ((options[5] shr 2) and 3) + ((options[5] shr 4) and 1),
     wavelet: if (flags and 1) != 0: wave53 else: wave97,
   )
   let quant = quantOf(options[7], levels, (flags and 1) != 0)
@@ -88,10 +108,10 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     hasCod: true,
     cod: Cod(
       packets: PacketStyle(
-        layers: if options[9] == 0xFF: 2 else: 1,
-        progression: if options[9] == 0xFE: progRlcp else: progLrcp,
-        sop: options[9] == 0xFD,
-        eph: options[9] == 0xFC,
+        layers: layersOf(options[9]),
+        progression: if options[9] == 0xFF: progRlcp else: progLrcp,
+        sop: options[9] == 0xFE,
+        eph: options[9] == 0xFD,
       ),
       coding: coding,
     ),
@@ -146,9 +166,9 @@ proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
 proc check(
     span: Span, components: openArray[TileComponent], blocks: TileBlocks
 ) {.raises: [].} =
-  ## What must hold for the blocks of any reading: their bytes are in the span, one after
-  ## another, and each block is one that the request needs.
-  var past = span.offset
+  ## What must hold for the blocks of any reading: the bytes of each are in the span, one layer
+  ## after another, no byte belongs to two blocks, and each block is one that the request needs.
+  var total = 0'i64
   for kept in blocks.list:
     let
       tc = components[kept.component]
@@ -158,10 +178,13 @@ proc check(
     doAssert max(b.y0, window.y0) < min(b.y1, window.y1)
     doAssert kept.spec.passes in
       1'i16 .. int16(maxPasses(kept.spec.planes - kept.spec.zeroPlanes))
+    var past = span.offset
     for part in blocks.spans.spans(kept.spec):
       doAssert part.len > 0 and part.offset >= past
       past = part.offset + part.len
+      total += part.len
       doAssert past <= span.offset + span.len
+  doAssert total <= max(span.len, 0) # The input can choose a negative length.
 
 proc fuzz(data: openArray[byte]) {.raises: [].} =
   if data.len >= Prefix:
@@ -190,6 +213,8 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
       scratch: PacketScratch
       blocks: TileBlocks
       feature: J2kFeature
+      first = -1'i64 # Where the first reading ended.
+      count = 0
     doAssert initBudget(memory, work, 0, budget) == j2Ok
     # The second reading uses the storage of the first, whatever that one ended with.
     for _ in 0 .. int(data[15] and 1):
@@ -204,6 +229,10 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
         doAssert status != j2Ok and blocks.list.len == 0
       check(span, components, blocks)
       if status == j2Ok:
+        if first >= 0:
+          doAssert past == first and blocks.list.len == count, "Read again as before"
+        first = past
+        count = blocks.list.len
         # What is held is within the count and the spans, whatever was read before.
         doAssert packetMemory(components, counted, feature) == j2Ok
         let rest = memory - counted - blocks.spans.charged

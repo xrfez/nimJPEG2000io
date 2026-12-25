@@ -1,16 +1,17 @@
 ## Checks what reading the packets of a tile costs: the memory counted and charged, and the
-## work. `packetMemory` and `readPackets` of packets.nim. Without packets.nim the import fails.
-## Each of these was taken out of packets.nim alone, and a test here failed: every charge of
-## memory, its release and the work of a precinct; the release before storage is built, the
-## clearing of either tree and of the states. Also: the walk left unbounded at a reduced size,
-## and `packetMemory` counting the precincts of the resolutions that are not read. Also: the
-## list left out of the count or counted for one precinct alone; either term of the check for
-## another budget, and that check in either `release`; the bytes of the spans left out of the
-## check before a tile; keeping a larger scratch, or a list of another size, for the next tile;
-## using the trees of a precinct again for one of as many blocks in other rows and columns; and
-## keeping what a failed build had allocated. Also: trees made although the root includes
-## nothing, or the header byte of such a root not charged; and each of the three checks on the
-## number of blocks that are wanted.
+## work. `packetMemory` of packetcounts.nim and `readPackets` of packets.nim. Without
+## packets.nim the import fails. Each of these was taken out alone, of packets.nim or of
+## packetcounts.nim for the counts, and a test here failed: every charge of memory, its release
+## and the work of a precinct; the release before storage is built, the clearing of either tree
+## and of the states. Also: the walk left unbounded at a reduced size, and `packetMemory`
+## counting the precincts of the resolutions that are not read. Also: the list left out of the
+## count or counted for one precinct alone; either term of the check for another budget, and
+## that check in either `release`; the bytes of the spans left out of the check before a tile;
+## keeping a larger scratch, or a list of another size, for the next tile; using the trees of a
+## precinct again for one of as many blocks in other rows and columns; and keeping what a failed
+## build had allocated. Also: trees made although the root includes nothing, or the header byte
+## of such a root not charged; and each of the three checks on the number of blocks that are
+## wanted.
 
 import std/[assertions, strutils]
 import

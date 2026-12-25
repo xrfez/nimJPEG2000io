@@ -5,19 +5,19 @@
 ## file, and with the style of the first component resolved for each in layout.nim.
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
-## that is read today refused in checkStyle; several layers, SOP or EPH let through there; BYPASS
-## or TERMALL let through in `severalLengths`, or RESET refused in segments.nim; POC, RGN, PPM or PPT
-## let through before the packets, where all but RGN are then refused for their layers; a
-## picture refused by another feature, or by a name outside the sets or by none
-## (j2fUnspecified); the last tile of a picture left out. A picture taken from the manifest was
-## missed by the count, or by its name when a table has it.
+## that is read today refused in checkStyle, as those of several layers were; SOP or EPH let
+## through there; BYPASS or TERMALL let through in `severalLengths`, or RESET refused in
+## segments.nim; POC, RGN, PPM or PPT let through before the packets; a picture refused by
+## another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile of
+## a picture left out. A picture taken from the manifest was missed by the count, or by its name
+## when a table has it.
 
 import std/assertions
 import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, types]
 import packetstreams, refpics
 
 const
-  PicturesRead = 87
+  PicturesRead = 94
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
@@ -28,17 +28,15 @@ const
     "rgb97thin.jp2": 9,
     "rgb97tiles.jp2": 4,
     "grey97offset.jp2": 4,
+    "rgb53lrcp.jp2": 4,
+    "rgb97lrcp.jp2": 4,
+    "rgb53tpl.j2k": 4,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
-    j2fMultipleLayers: @[
-      "rgb53layers.jp2", "rgb53lrcp.jp2", "rgb53rlcp.jp2", "rgb53rpcl.jp2",
-      "rgb53pcrl.jp2", "rgb53cprl.jp2", "rgb97layers.jp2", "rgb97lrcp.jp2",
-      "rgb97rlcp.jp2", "rgb97rpcl.jp2", "rgb97pcrl.jp2", "rgb97cprl.jp2",
-      "rgb53tpl.j2k", "grey53sopeph.j2k", "grey53sopephtiles.j2k", "mixed53.j2k",
-      "mixed53sub.j2k",
-    ],
-    j2fRlcp: @["rgb53tpr.j2k", "rgb53tpturns.j2k"],
-    j2fCprl: @["rgb53tpc.j2k"],
+    j2fRlcp: @["rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k"],
+    j2fRpcl: @["rgb53rpcl.jp2", "rgb97rpcl.jp2"],
+    j2fPcrl: @["rgb53pcrl.jp2", "rgb97pcrl.jp2"],
+    j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2", "rgb53tpc.j2k"],
     j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
     j2fBypass: @[
       "grey53bypass.j2k", "grey53bypass64.j2k", "grey53bypasstermall.j2k",
@@ -48,7 +46,7 @@ const
       "grey53termall.j2k", "grey53resettermall.j2k", "grey53termallcausal.j2k",
       "grey53termallpterm.j2k", "grey53termalllayers.j2k",
     ],
-    j2fSop: @["grey53sop.j2k"],
+    j2fSop: @["grey53sop.j2k", "grey53sopeph.j2k", "grey53sopephtiles.j2k"],
     j2fEph: @["grey53eph.j2k"],
     j2fPpt:
       @["grey53ppt.j2k", "grey53pptsplit.j2k", "grey53pptparts.j2k", "grey53pptsop.j2k"],
@@ -113,14 +111,10 @@ proc testPictures() =
 
 proc testComponentSettings() =
   # The components of mixed53.j2k have 8, 12 and 5 bits and steps of their own: the last two by
-  # a QCC each. Of its two layers the first is read, so that it need not wait for layers.
+  # a QCC each.
   const Gains: array[SubBand, int] = [LL: 0, HL: 1, LH: 1, HH: 2] # T.800 Table E.1.
-  var stream = opened(reference("mixed53.j2k", 0).fileBytes)
-  for tc in stream.components.mitems:
-    doAssert tc.style.packets.layers == 2
-    tc.style.packets.layers = 1
-  let got = stream.read()
-  doAssert got.status == j2Ok and got.past < stream.span.offset + stream.span.len
+  let got = opened(reference("mixed53.j2k", 0).fileBytes).read()
+  doAssert got.status == j2Ok
   var blocks: array[3, int]
   for p in got.blocks.pieces:
     # T.800 E-2 with two guard bits, and E-4.

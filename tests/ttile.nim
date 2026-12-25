@@ -7,7 +7,7 @@
 ## release, the refusal of several tile-parts, found or only announced, those of the packet order,
 ## the passes and the output, and the checks for a tile without a part and a canvas without
 ## components. Also with the tiles added up, and with the last one counted instead of the largest.
-## In packets.nim, with the first precinct counted instead of the largest: that of each
+## In packetcounts.nim, with the first precinct counted instead of the largest: that of each
 ## resolution, or that of the tile.
 ## And with the rows sized for the components in place of the channels' sources, their width taken
 ## from the first component in place of the first channel's, or channels without sources let in.
@@ -140,7 +140,7 @@ proc components(picture: Picture, tile = 0'i64): seq[TileComponent] =
 
 proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
   ## What the stages have charged when the pixels of the picture's one tile are written, with
-  ## nothing given back before. Without the spans, which come with the packets.
+  ## nothing given back before. Without what grows with the packets.
   let components = picture.components
   var
     budget = budgetOf()
@@ -186,7 +186,9 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     dst,
     feature,
   ) == j2Ok
+  # What grows with the packets: the spans, and the bytes of a block that several bring.
   doAssert blocks.spans.release(budget) == j2Ok
+  doAssert joined.release(budget) == j2Ok
   result = Ample - budget.freeMemory
   if blocks.list.len == 0:
     result += CoeffBytes + FlagBytes # Counted for every request.
@@ -196,7 +198,8 @@ proc orderTable(picture: Picture): int64 =
   var levels = 0'i64
   for tc in picture.components:
     levels = max(levels, tc.style.coding.levels)
-  8 * picture.canvas.components.len * (levels + 1)
+  let tables = if picture.components[0].style.packets.layers > 1: 2 else: 1
+  8 * tables * picture.canvas.components.len * (levels + 1)
 
 func records(picture: Picture): int64 =
   ## What is kept for each component beside its planes.
@@ -511,24 +514,45 @@ proc sumOfSeveralPrecincts() =
       opened(file, options).sumHasTheLargestPrecinct(int64, file)
     severalPrecincts(options).sumHasTheLargestPrecinct(int64, "by hand")
 
+proc sumOfSeveralLayers() =
+  # The states of all precincts are alive to the last packet, also those of the resolutions
+  # that a smaller size leaves out.
+  let
+    small = J2kOptions(reduce: 1)
+    part = J2kOptions(region: J2kRect(x: 20, y: 11, width: 9, height: 7))
+  for options in [J2kOptions(), small, part]:
+    for file in ["rgb53layers.jp2", "rgb97layers.jp2"]:
+      let
+        picture = opened(file, options)
+        own = picture.records
+        held =
+          if file == "rgb53layers.jp2":
+            picture.held(int64)
+          else:
+            picture.held(float64)
+      doAssert picture.packets.layers == 3
+      doAssert picture.counted == held + own + picture.orderTable, file
+
 proc refusals() =
   for (order, name) in {
     progRlcp: j2fRlcp, progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl
   }:
     expectRefusal(name):
       picture.packets.progression = order
-  expectRefusal(j2fMultipleLayers):
-    picture.packets.layers = 2
   expectRefusal(j2fSop):
     picture.packets.sop = true
   # The output is asked before the packets.
   expectRefusal(j2fPart2AnnexJ):
-    picture.packets.layers = 2
+    picture.packets.sop = true
     picture.packets.transform = ctPart2
   # Several precincts in a resolution are read.
   var precincts = handMade(100, 100)
   precincts.coding.precincts[1] = Precinct(x: 5, y: 5)
   doAssert precincts.check == (j2Ok, j2fUnspecified)
+  # And several layers.
+  var layers = handMade(100, 100)
+  layers.packets.layers = 2
+  doAssert layers.check == (j2Ok, j2fUnspecified)
 
 proc tileParts() =
   var picture = opened("grey53.jp2")
@@ -811,6 +835,7 @@ proc main*() =
   sumIsWhatIsHeld()
   sumOfOtherDepths()
   sumOfSeveralPrecincts()
+  sumOfSeveralLayers()
   sumOfOtherChannels()
   rowsOfTheFirstChannel()
   hostileSources()

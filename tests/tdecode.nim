@@ -29,14 +29,14 @@ proc referencePictures() =
       got = decoder.decode(data, options)
     if peek.ok:
       doAssert got.r.ok, r.file & ": " & got.r.describe
-      let verdict = sameSamples(got.pixels, r)
+      let verdict = sameSamples(got.inBits(r.bits), r)
       doAssert verdict.same, verdict.why
       inc decoded
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 77, $decoded
-  doAssert refused == 74, $refused
+  doAssert decoded == 82, $decoded
+  doAssert refused == 69, $refused
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -100,7 +100,7 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 2400, $compared
+  doAssert compared == 2520, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =

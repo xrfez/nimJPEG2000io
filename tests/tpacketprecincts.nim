@@ -1,27 +1,26 @@
 ## Checks the packets of resolutions with several precincts: T.800 B.6, B.7, B.9 and B.10.
-## The places of precincts and blocks are worked out here a second time, from the equations, and
-## the headers are written by a small coder, so a file read by packets.nim can be written again
+## The packets are written by packetwriter.nim, so a file read by packets.nim can be written again
 ## and compared byte for byte.
 ## Against a packets.nim that refuses a second precinct every test here fails. Each of these was
-## changed in packets.nim alone, and a test here failed: the largest precinct looked for in the
-## first row or the first column alone, or also in the resolutions that are not read; the blocks
-## of an empty window counted; the block size not halved with the precinct above the lowest
-## resolution; the storage of the precinct before kept for one of another shape; the bit of a
-## root that includes nothing not taken from the header; a band still taken as included from
-## the packet before; and a band without blocks asked for its bit or counted as a tree.
+## changed alone, in packets.nim or packetcounts.nim, and a test here failed: the largest
+## precinct looked for in the first row or the first column alone, or also in the resolutions
+## that are not read; the blocks of an empty window counted; the block size not halved with the
+## precinct above the lowest resolution; the storage of the precinct before kept for one of
+## another shape; the bit of a root that includes nothing not taken from the header; a band
+## still taken as included from the packet before; and a band without blocks asked for its bit
+## or counted as a tree.
 ## The pictures: each of these was done by hand and failed with the name of the file: a second
-## precinct refused; several layers let through; and a picture left out of either table.
+## precinct refused; another packet order let through; and a picture left out of either table.
 
 import std/[assertions, sequtils, strutils]
 import
   nimJPEG2000io/[
     budget, coding, grid, jp2, layout, markers, packets, segments, source, tables, types
   ]
-import refpics
+import packetwriter, refpics
 
 const
   Ample = 1'i64 shl 40
-  Planes = 37 ## Mb of every band of a made tile.
   PicturesRead = [
     (
       file: "grey53prec.j2k",
@@ -38,12 +37,14 @@ const
   ]
     ## The pictures of several precincts in a resolution that are read, all of one tile, with
     ## PPx and PPy, the lowest resolution first.
+  LayeredPictures = ["rgb53lrcp.jp2", "rgb97lrcp.jp2"]
+    ## Those that have several layers too. tpacketpictures.nim reads each to the end of its
+    ## tiles, and tpacketlayers.nim compares their samples.
   RefusedPictures = {
-    j2fMultipleLayers: @[
-      "rgb53lrcp.jp2", "rgb53rlcp.jp2", "rgb53rpcl.jp2", "rgb53pcrl.jp2",
-      "rgb53cprl.jp2", "rgb97lrcp.jp2", "rgb97rlcp.jp2", "rgb97rpcl.jp2",
-      "rgb97pcrl.jp2", "rgb97cprl.jp2",
-    ]
+    j2fRlcp: @["rgb53rlcp.jp2", "rgb97rlcp.jp2"],
+    j2fRpcl: @["rgb53rpcl.jp2", "rgb97rpcl.jp2"],
+    j2fPcrl: @["rgb53pcrl.jp2", "rgb97pcrl.jp2"],
+    j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2"],
   } ## Those that are not read yet, by the feature that refuses them.
 
 type
@@ -51,27 +52,6 @@ type
     components: seq[TileComponent]
     data: seq[byte]
     span: Span
-
-  Item = object ## What a packet brings of a block. Without passes it is left out.
-    passes, zeroPlanes: int
-    length: int64
-
-  Part = object ## A precinct in one band: its blocks, row by row.
-    band: SubBand
-    columns: int
-    blocks: seq[Rect]
-    items: seq[Item]
-
-  Packet = object
-    resolution: int
-    parts: seq[Part]
-    empty: bool ## The first bit says that nothing follows (T.800 B.10.3).
-
-  Layout = object ## A tile of one component.
-    image: Rect
-    levels: int
-    precincts: seq[(int, int)] ## PPx and PPy, the lowest resolution first.
-    blockSize: int ## The exponent of the width and height.
 
   Piece = object ## A block and its bytes, for comparing two readings.
     resolution, planes, zeroPlanes, passes: int
@@ -87,162 +67,8 @@ type
 proc budgetOf(memory = Ample, work = Ample): Budget =
   doAssert initBudget(memory, work, 0, result) == j2Ok
 
-func rect(x0, y0, x1, y1: int64): Rect =
-  Rect(x0: x0, y0: y0, x1: x1, y1: y1)
-
 func overlaps(a, b: Rect): bool =
   max(a.x0, b.x0) < min(a.x1, b.x1) and max(a.y0, b.y0) < min(a.y1, b.y1)
-
-# The geometry of T.800 B.5 to B.7, written plainly.
-
-func ceilDiv(a, b: int64): int64 =
-  # For values of either sign: B-15 takes half a cell from a coordinate that may be zero.
-  if a >= 0:
-    (a + b - 1) div b
-  else:
-    -(-a div b) # `div` cuts towards zero.
-
-func bandRect(image: Rect, depth: int, band: SubBand): Rect =
-  ## T.800 B-15.
-  let
-    size = 1'i64 shl depth
-    dx =
-      if band in {HL, HH}:
-        size div 2
-      else:
-        0
-    dy =
-      if band in {LH, HH}:
-        size div 2
-      else:
-        0
-  rect(
-    ceilDiv(image.x0 - dx, size),
-    ceilDiv(image.y0 - dy, size),
-    ceilDiv(image.x1 - dx, size),
-    ceilDiv(image.y1 - dy, size),
-  )
-
-func cut(cell, bounds: Rect): Rect =
-  rect(
-    max(cell.x0, bounds.x0),
-    max(cell.y0, bounds.y0),
-    min(cell.x1, bounds.x1),
-    min(cell.y1, bounds.y1),
-  )
-
-func partOf(precinct: Rect, band: SubBand, width, height: int64): Part =
-  ## The blocks of a precinct, whose bounds are those of the band already.
-  result = Part(band: band)
-  if precinct.x0 < precinct.x1 and precinct.y0 < precinct.y1:
-    for y in precinct.y0 div height .. (precinct.y1 - 1) div height:
-      result.columns = 0
-      for x in precinct.x0 div width .. (precinct.x1 - 1) div width:
-        let cell = rect(x * width, y * height, (x + 1) * width, (y + 1) * height)
-        result.blocks.add cell.cut(precinct)
-        inc result.columns
-  result.items.setLen(result.blocks.len)
-
-func packetsOf(layout: Layout): seq[Packet] =
-  ## Every packet of the tile in LRCP order (T.800 B.12.1.1), its blocks left out.
-  for r in 0 .. layout.levels:
-    let
-      whole = bandRect(layout.image, layout.levels - r, LL) # T.800 B-14.
-      (ppx, ppy) = layout.precincts[r]
-      (width, height) = (1'i64 shl ppx, 1'i64 shl ppy)
-      half = if r == 0: 1 else: 2
-      depth =
-        if r == 0:
-          layout.levels
-        else:
-          layout.levels - r + 1
-      # T.800 B-17 and B-18.
-      blockWidth = min(1'i64 shl layout.blockSize, width div half)
-      blockHeight = min(1'i64 shl layout.blockSize, height div half)
-    if whole.x0 < whole.x1 and whole.y0 < whole.y1:
-      for y in whole.y0 div height ..< ceilDiv(whole.y1, height): # T.800 B-16.
-        for x in whole.x0 div width ..< ceilDiv(whole.x1, width):
-          var packet = Packet(resolution: r)
-          for band in (if r == 0: @[LL] else: @[HL, LH, HH]):
-            let
-              cell = rect(x * width, y * height, (x + 1) * width, (y + 1) * height)
-              inBand = rect(
-                cell.x0 div half, cell.y0 div half, cell.x1 div half, cell.y1 div half
-              )
-              bounds = bandRect(layout.image, depth, band)
-            packet.parts.add partOf(inBand.cut(bounds), band, blockWidth, blockHeight)
-          result.add packet
-
-# The coder of a header.
-
-type TagTree = object ## T.800 B.10.2, each level a row-major array, the leaves first.
-  widths: seq[int]
-  values, lower: seq[seq[int]]
-  known: seq[seq[bool]]
-
-func tagTree(columns: int, leaves: seq[int]): TagTree =
-  var
-    width = columns
-    values = leaves
-  while true:
-    let height = values.len div width
-    result.widths.add width
-    result.values.add values
-    result.lower.add newSeq[int](values.len)
-    result.known.add newSeq[bool](values.len)
-    if values.len == 1:
-      break
-    let half = (width + 1) div 2
-    var parents = newSeq[int](half * ((height + 1) div 2))
-    for parent in parents.mitems:
-      parent = high(int)
-    for i, value in values:
-      let at = i div width div 2 * half + i mod width div 2
-      parents[at] = min(parents[at], value)
-    width = half
-    values = parents
-
-proc code(tree: var TagTree, leaf, threshold: int): string =
-  ## The bits that say whether the leaf is below the threshold.
-  var low = 0
-  let (x, y) = (leaf mod tree.widths[0], leaf div tree.widths[0])
-  for level in countdown(tree.widths.high, 0):
-    let at = (y shr level) * tree.widths[level] + (x shr level)
-    low = max(low, tree.lower[level][at])
-    while low < threshold and not tree.known[level][at]:
-      if tree.values[level][at] > low:
-        result.add '0'
-        inc low
-      else:
-        result.add '1'
-        tree.known[level][at] = true
-    tree.lower[level][at] = low
-
-func passCode(passes: int): string =
-  ## T.800 Table B.4.
-  case passes
-  of 1:
-    "0"
-  of 2:
-    "10"
-  of 3 .. 5:
-    "11" & toBin(passes - 3, 2)
-  of 6 .. 36:
-    "1111" & toBin(passes - 6, 5)
-  else:
-    "111111111" & toBin(passes - 37, 7)
-
-func lengthCode(item: Item): string =
-  ## The fewest bits that hold the length, but no fewer than Lblock starts with (T.800 B-19).
-  var
-    passBits, lengthBits = 0
-    raised = 3
-  while item.passes shr (passBits + 1) > 0:
-    inc passBits
-  while item.length shr lengthBits > 0:
-    inc lengthBits
-  raised = max(raised, lengthBits - passBits)
-  repeat('1', raised - 3) & "0" & toBin(item.length, raised + passBits)
 
 proc headerBits(packet: Packet): string =
   ## T.800 B.10.8 for the first layer.
@@ -263,24 +89,9 @@ proc headerBits(packet: Packet): string =
           result.add inclusion.code(i, 1)
           if item.passes > 0:
             result.add planes.code(i, item.zeroPlanes + 1)
-            result.add passCode(item.passes) & lengthCode(item)
-
-proc packed(bits: string): seq[byte] =
-  ## Header bits as bytes, with a zero bit stuffed after each FF (T.800 B.10.1). Blanks mean
-  ## nothing.
-  var
-    current = 0'u8
-    free = 8
-  for c in bits:
-    if c != ' ':
-      dec free
-      current = current or (uint8(c == '1') shl free)
-      if free == 0:
-        result.add current
-        free = if current == 0xFF: 7 else: 8
-        current = 0
-  if free != 8:
-    result.add current
+            var lengthBits = FirstLengthBits
+            result.add passCode(item.passes) &
+              lengthCode(item.passes, item.length, lengthBits)
 
 type Written = object ## Packets as bytes, and what reading them has to give.
   data: seq[byte]
@@ -448,11 +259,6 @@ proc full(layout: Layout): seq[Packet] =
       for item in part.items.mitems:
         item = Item(passes: 1)
 
-func layoutOf(image: Rect, precincts: openArray[(int, int)], blockSize = 2): Layout =
-  Layout(
-    image: image, levels: precincts.len - 1, precincts: @precincts, blockSize: blockSize
-  )
-
 let Layouts = [
   # The two fixtures, smaller.
   layoutOf(rect(5, 3, 36, 27), [(2, 3), (3, 4), (6, 5)], 4),
@@ -528,7 +334,7 @@ proc severalPrecincts(tc: TileComponent): bool =
 
 proc firstTile(r: Reference): seq[TileComponent] =
   ## The first tile as the main header gives it, or none when that or the plan refuses the
-  ## picture: tpackets.nim says which do.
+  ## picture: tpacketpictures.nim says which do.
   let data = r.fileBytes
   var
     budget = budgetOf()
@@ -557,7 +363,7 @@ proc firstTile(r: Reference): seq[TileComponent] =
 
 proc testPictures() =
   # Every picture of several precincts is in one of the tables: those of the first are read by
-  # `testFixtures`, those of the second are refused by name.
+  # `testFixtures`, those of the last are refused by name.
   var seen, found: seq[string]
   for r in references():
     if r.file notin seen:
@@ -566,24 +372,37 @@ proc testPictures() =
       if components.anyIt(it.severalPrecincts):
         found.add r.file
         var
-          bytes: int64
+          reader = Reader(budget: budgetOf())
+          past: int64
           feature: J2kFeature
           refused, known: set[J2kFeature]
-        let status = packetMemory(components, bytes, feature)
+        # Without a byte of a packet: what is not refused ends at the first.
+        let status = readPackets(
+          [],
+          Span(),
+          components,
+          reader.budget,
+          reader.scratch,
+          reader.blocks,
+          past,
+          feature,
+        )
         if status == j2UnsupportedFeature:
           refused.incl feature
         else:
-          doAssert status == j2Ok, r.file & ": " & $status
+          doAssert status == j2CutData, r.file & ": " & $status
         for (reason, files) in RefusedPictures:
           if r.file in files:
             known.incl reason
         doAssert refused == known,
           r.file & ": refused for " & $refused & ", in the table for " & $known
-        doAssert (refused == {}) == PicturesRead.anyIt(it.file == r.file),
-          r.file & " is in the wrong table or in none"
+        let read = r.file in LayeredPictures or PicturesRead.anyIt(it.file == r.file)
+        doAssert (refused == {}) == read, r.file & " is in the wrong table or in none"
   for picture in PicturesRead:
     doAssert picture.file in found,
       picture.file & " is not found to have several precincts"
+  for file in LayeredPictures:
+    doAssert file in found, file & " is not found to have several precincts"
   for (_, files) in RefusedPictures:
     for file in files:
       doAssert file in found, file & " is not found to have several precincts"

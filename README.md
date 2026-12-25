@@ -59,17 +59,17 @@ An embedded ICC profile (`space.kind` is `j2cIcc`) is not copied: `space.iccProf
 
 ## What is decoded
 
-- Pictures in one tile, one tile-part and one quality layer, with packets in the order LRCP, as `opj_compress`
-  writes them without options. Precincts of any size.
+- Pictures in one tile and one tile-part, with packets in the order LRCP, as `opj_compress` writes them without
+  options. Any number of quality layers, precincts of any size.
 - The code-block styles RESET, vertically causal contexts, predictable termination and segmentation symbols.
 - JPX files whose first picture has headers of its own.
 - Any number of channels of 1 to 16 bits, signed or not, also of different depths.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
 
-Everything else is refused by its name, by a peek as well: several tiles, tile-parts or layers, other packet
-orders, subsampled components, palettes, opacity channels, regions of interest, packed packet headers, SOP and
-EPH markers, the code-block styles BYPASS and TERMALL, High-throughput (Part 15) and the extensions of Part 2.
+Everything else is refused by its name, by a peek as well: several tiles or tile-parts, other packet orders,
+subsampled components, palettes, opacity channels, regions of interest, packed packet headers, SOP and EPH
+markers, the code-block styles BYPASS and TERMALL, High-throughput (Part 15) and the extensions of Part 2.
 
 See the [architecture](docs/architecture.md) for how it works inside.
 

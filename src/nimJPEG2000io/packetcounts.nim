@@ -5,10 +5,8 @@
 
 import ./[budget, coding, grid, layout, packetbits, segments, tables, types]
 
-const PacketsUnsupportedFeatures* = {
-  j2fMultipleLayers, j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll, j2fBypass,
-  j2fHighThroughput,
-}
+const PacketsUnsupportedFeatures* =
+  {j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll, j2fBypass, j2fHighThroughput}
   ## The features this module refuses. `j2fPart2AnnexA` for a quantiser whose bit-planes
   ## T.800 does not give. `j2fTermAll`, `j2fBypass` and `j2fHighThroughput` because a packet
   ## can then give a block several lengths, and only one is stored.
@@ -28,23 +26,57 @@ type
     wanted*: Rect ## Columns and rows of the blocks to keep.
 
   PrecinctShape* = object
-    count*: int
+    ## What a precinct holds in each band of its resolution, as `measure` works it out.
+    count*: int ## The bands: LL alone at resolution 0, else HL, LH and HH.
     bands*: array[3, BandShape] ## The first `count` entries, in codestream order.
 
-  BlockState* = object ## What the headers of a precinct say of one block.
+  BlockState* = object
+    ## What the packet headers of a precinct say of one block, kept from layer to layer.
+    ## packets.nim fills it.
     length*: int64 ## Bytes in the packet at hand.
+    entry*: uint32
+      ## Its place in the list of blocks plus one, zero while it is not there.
     lengthBits*: uint8 ## Lblock (T.800 B.10.7.1).
     zeroPlanes*: uint8
     passes*: uint8 ## Passes in the packet at hand, zero when it leaves the block out.
+    before*: uint8
+      ## Passes of the packets before. While zero, none has included the block.
+
+  BandState* = object
+    ## What the headers of a precinct say of the blocks in one band, kept from layer to layer.
+    ## There is no storage until a packet includes one of them. packets.nim fills it.
+    size*: GridSize ## What the storage is for. Zeroed while there is none.
+    charged*: int64 ## The bytes of the storage.
+    inclusion*, zeroPlanes*: Tree
+    blocks*: seq[BlockState]
+    absent*: int32
+      ## The layers of which the root of the inclusion tree has said that they include none of
+      ## the blocks (T.800 B.10.4). A tree that is made later starts from there.
+    known*: bool
+      ## A packet of this precinct has included a block, so trees and states count.
+    included*: bool ## The packet at hand may bring some of the blocks.
+
+  PrecinctState* = object
+    ## Lives from the first packet of a precinct to its last (T.800 B.10.2 to B.10.7).
+    bands*: array[3, BandState]
 
   PacketCounts* = object
-    ## The memory of a tile's packets that its headers give, in bytes.
-    precinct*: int64 ## Tag trees and block states of the largest precinct that is read.
+    ## The memory of a tile's packets that its headers give, in bytes, but for `precincts`.
+    states*: int64
+      ## Tag trees and block states: of the largest precinct with one layer, with several of all
+      ## precincts, and a `PrecinctState` for each.
+    precincts*: int64
+      ## The precincts that have a state side by side. Zero with one layer: one state is used
+      ## for all.
     list*: int64 ## The list of the blocks that are wanted.
     table*: int64 ## The precinct counts that the packet order takes.
 
-const MaxListed = high(int) div (2 * sizeof(TileBlock))
-  # A longer list cannot be allocated, and up to it the counts of a tile add up within int64.
+const
+  MaxListed = min(int64(high(int)) div (2 * sizeof(TileBlock)), int64(high(uint32)))
+    # A longer list cannot be allocated, or not be told by `BlockState.entry`.
+  MaxStates = int64(high(int)) div 4
+    # With this many bytes of states and the longest list, the counts of a tile add up within
+    # int64.
 
 func bandsOf(r: int): set[SubBand] =
   if r == 0:
@@ -122,8 +154,8 @@ func levelsOf*(components: openArray[TileComponent]): int {.raises: [].} =
     result = max(result, int(tc.style.coding.levels))
 
 func highestWanted*(components: openArray[TileComponent]): int {.raises: [].} =
-  ## The highest resolution that any component wants. In LRCP with one layer, no packet that
-  ## a request needs comes after those of this resolution.
+  ## The highest resolution that any component wants. In LRCP, no packet that a request needs
+  ## comes after those of this resolution in the last layer.
   result = 0
   for tc in components:
     result = max(result, tc.resolution)
@@ -160,6 +192,38 @@ func largestPrecinct(
           return
         largest = max(largest, shape.bytes)
 
+func alike(count: int64): array[3, tuple[first, count: int64]] =
+  ## The columns, or the rows, of a resolution's precincts in groups of as many blocks and nodes:
+  ## the edges of the resolution can cut the first and the last, those between are whole.
+  [(0'i64, min(count, 1)), (1'i64, max(count - 2, 0)), (count - 1, int64(count > 1))]
+
+func addStates(
+    tc: TileComponent, r: int, counts: var PacketCounts, feature: var J2kFeature
+): J2kStatus =
+  ## Adds the states of all precincts of a resolution, with a look at nine of them at most.
+  var precincts: PrecinctGrid
+  result = tc.precinctGrid(r, precincts)
+  if result == j2Ok:
+    let size = precincts.size
+    for (y, rows) in alike(size.rows):
+      for (x, columns) in alike(size.columns):
+        if result == j2Ok and rows > 0 and columns > 0:
+          var
+            shape: PrecinctShape
+            bytes = 0'i64
+          result = tc.measure(r, y * size.columns + x, shape, feature)
+          if result == j2Ok:
+            # No more than all precincts, whose number is an int64.
+            result =
+              checkedMul(rows * columns, shape.bytes + sizeof(PrecinctState), bytes)
+          if result == j2Ok:
+            result = checkedAdd(counts.states, bytes, counts.states)
+    if result == j2Ok:
+      # Fewer than the bytes just added.
+      counts.precincts += size.count
+      if counts.states > MaxStates:
+        result = j2LimitReached
+
 func cellsTouched(first, past: int64, shift: int): int64 =
   ## Counts the cells of 2^shift that a half-open range touches.
   if first < past:
@@ -193,10 +257,10 @@ func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
   ## Whether a packet can give a block more than one length (T.800 B.10.7.2), and the feature
   ## that is the reason. The block coder is asked first, as segments.nim and passes.nim do, so
   ## that a style with two such features has one name.
-  # `readLength` of packets.nim adds the lengths up and `keep` stores one span, so the ends of the segments
-  # would be lost and the picture wrong without an error. That `split` can cut a style is not
-  # enough to read it. A name goes from here when its lengths are read and stored one by one:
-  # `split`, then `add` for each run in order, also for a length of zero.
+  # `readLength` of packets.nim adds the lengths up and `keep` stores one span, so the ends of
+  # the segments would be lost and the picture wrong without an error. That `split` can cut a
+  # style is not enough to read it. A name goes from here when its lengths are read and stored
+  # one by one: `split`, then `add` for each run in order, also for a length of zero.
   result = true
   if coding.blockCoder != blockMq:
     feature = j2fHighThroughput
@@ -207,13 +271,13 @@ func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
   else:
     result = false
 
-func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
+func checkStyle(style: Style, layers: uint16, feature: var J2kFeature): J2kStatus =
+  ## `layers` are those of the tile: no component has a number of its own (T.800 A.6.1).
   var runs: Runs
   if severalLengths(style.coding, feature):
     result = j2UnsupportedFeature
-  elif style.packets.layers != 1:
-    feature = j2fMultipleLayers
-    result = j2UnsupportedFeature
+  elif layers == 0 or style.packets.layers != layers:
+    result = j2InvalidRequest
   elif style.packets.sop:
     feature = j2fSop
     result = j2UnsupportedFeature
@@ -225,8 +289,10 @@ func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
     result = split(style, 0, 1, runs, feature)
 
 func tableBytes(components: openArray[TileComponent]): int64 =
-  ## The table of precinct counts that the walk over the packets takes.
-  int64(levelsOf(components) + 1) * components.len * sizeof(int64)
+  ## The table of precinct counts that the walk over the packets takes, and with several layers
+  ## one as large that tells where the states of each resolution start.
+  let tables = if components[0].style.packets.layers > 1: 2 else: 1
+  int64(tables) * (levelsOf(components) + 1) * components.len * sizeof(int64)
 
 func countPackets*(
     components: openArray[TileComponent],
@@ -235,45 +301,58 @@ func countPackets*(
 ): J2kStatus {.raises: [].} =
   ## Checks the styles of a tile and counts what its packets take, as `packetMemory` tells it.
   ## `counts` is unchanged on failure. The work is the same for any number of precincts.
-  var largest, wanted = 0'i64
-  let highest = highestWanted(components)
+  var
+    fresh: PacketCounts
+    wanted = 0'i64
+  let
+    highest = highestWanted(components)
+    layers =
+      if components.len > 0:
+        components[0].style.packets.layers
+      else:
+        0
   result = if components.len == 0: j2InvalidRequest else: j2Ok
   for tc in components:
     if result == j2Ok:
-      result = checkStyle(tc.style, feature)
+      result = checkStyle(tc.style, layers, feature)
     for r in 0 .. int(tc.style.coding.levels):
       var bytes = 0'i64
       if result == j2Ok:
-        result = tc.largestPrecinct(r, bytes, feature)
+        if layers > 1:
+          result = tc.addStates(r, fresh, feature)
+        else:
+          result = tc.largestPrecinct(r, bytes, feature)
       if result == j2Ok:
         result = tc.addWanted(r, wanted)
       if r <= highest:
-        largest = max(largest, bytes)
+        fresh.states = max(fresh.states, bytes)
   if result == j2Ok and wanted > MaxListed:
     result = j2LimitReached
   if result == j2Ok:
-    counts = PacketCounts(
-      precinct: largest, list: wanted * sizeof(TileBlock), table: tableBytes(components)
-    )
+    fresh.list = wanted * sizeof(TileBlock)
+    fresh.table = tableBytes(components)
+    counts = fresh
 
 func packetMemory*(
     components: openArray[TileComponent], bytes: var int64, feature: var J2kFeature
 ): J2kStatus {.raises: [].} =
   ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
-  ## and block states of the largest precinct that is read, one of a resolution up to the
-  ## highest that a component wants; the list, `sizeof(TileBlock)` for each block that the
+  ## and block states of its precincts; the list, `sizeof(TileBlock)` for each block that the
   ## request wants; and the table of the packet order.
-  ## One precinct counts, not all, because only one layer is read. The state of a precinct has
-  ## to be kept from its first layer to its last, so with several layers the largest precinct
-  ## becomes the sum over the precincts of the resolutions that are read.
+  ## With one layer the largest precinct counts, of the resolutions up to the highest that a
+  ## component wants: the first packet of a precinct is its last. With several layers every
+  ## precinct of the tile counts, also those of the resolutions that a reduced size leaves out:
+  ## what is known of a precinct is kept from its first layer to its last, and in LRCP order all
+  ## others come in between. Each has a `PrecinctState` then, and the table is twice as large.
   ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
   ## the packets and are not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
   ## `PacketsUnsupportedFeatures` and for what `split` refuses, `j2InvalidRequest` without
-  ## components or for a style that is not from `resolve`, and `j2LimitReached` for precincts
-  ## or blocks beyond what can be counted or listed. `bytes` is then unchanged.
+  ## components, for a style that is not from `resolve` and for components that differ in their
+  ## number of layers, and `j2LimitReached` for precincts or blocks beyond what can be counted or
+  ## listed. `bytes` is then unchanged.
   ## A packet order that is not built is refused by `readPackets` alone.
   var counts: PacketCounts
   result = countPackets(components, counts, feature)
   if result == j2Ok:
-    bytes = counts.precinct + counts.list + counts.table
+    bytes = counts.states + counts.list + counts.table
