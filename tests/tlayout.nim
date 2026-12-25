@@ -12,7 +12,8 @@
 ## let through, and with a bad spacing let through by `tileComponent`. The test of spacings across
 ## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
 ## The test of regions of interest was seen to fail without the refusal of a shift, without that of
-## a style of Part 2, and with a region without a shift refused.
+## a style of Part 2, and with a region without a shift refused. That of the other refusals was
+## seen to fail without the one of a change of the packet order.
 ## The test of a hand-built reduction was seen to fail with that check of `tileComponent` removed.
 ## `testTransformWavelets` was seen to fail with the comparison of the three components'
 ## transforms taken out of `checkComponents`, and with the fourth component compared too.
@@ -599,6 +600,24 @@ proc testRefusals() =
   checkRefused(tiles, styles, j2fMultipleTiles)
   doAssert j2fSubsampling notin LayoutUnsupportedFeatures
   checkRefused(oneTile(image), styled(coding(1, wavePart2)), j2fPart2AnnexA)
+  # A change of the packet order refuses the tiles it is for, and comes before the others.
+  var changed = styled(coding(1, wavePart2))
+  changed.main.changes = @[OrderChange()]
+  checkRefused(oneTile(image), changed, j2fPoc)
+  var ofOneTile = styles
+  ofOneTile.tiles =
+    @[TileCoding(id: 1, header: CodingHeader(changes: @[OrderChange()]))]
+  for tile in 0 .. 1:
+    var
+      budget = budgetOf(Unlimited)
+      tc: TileComponent
+      feature: J2kFeature
+    let got =
+      Plan(region: image).tileComponent(tiles, ofOneTile, tile, 0, budget, tc, feature)
+    if tile == 0:
+      doAssert got == j2Ok, "another tile's change"
+    else:
+      doAssert got == j2UnsupportedFeature and feature == j2fPoc
 
 func sizSegment(components: int): seq[byte] =
   # T.800 A.5.1: 16 by 16 samples in one tile, every component of 8 bits.

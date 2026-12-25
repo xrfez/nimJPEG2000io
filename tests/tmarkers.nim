@@ -5,7 +5,9 @@
 ## depend on Rsiz, and with a limit reached after a refusal allowed to take its place. Then with a
 ## marker of Part 2 that replaces the refusal by Rsiz only when its annex is not A, that replaces
 ## any refusal, and with every marker replacing the refusal by Rsiz.
-## `regions` was seen to fail with RGN refused, and with a CAP behind an RGN called bad.
+## `regions` was seen to fail with RGN refused, and with a CAP behind an RGN called bad,
+## `orderChanges` with POC refused, with a second one read, and with its volumes kept when the
+## other lists are dropped.
 ## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
@@ -27,6 +29,7 @@ const
   Example = Soc & Siz & Qcd & Cod & Sot
   SotAt = 0o104
   Com = @[0xFF'u8, 0x64, 0, 5, 0, 1, 0x41]
+  Ppm = @[0xFF'u8, 0x60, 0, 5, 0, 0, 0] ## A feature that is refused by name.
   AmpleWork = 1_000_000'i64
   AmpleMemory = 1_000_000'i64
   Ample = 100_000_000'i64
@@ -372,22 +375,20 @@ block onlyComments:
   doAssert read(Soc & Siz, work = 42).status == j2LimitReached, "SIZ was not charged"
 
 block notBuiltYet:
-  for (code, feature) in {0xFF5F: j2fPoc, 0xFF60: j2fPpm}:
-    let extra = segment(code, @[0'u8, 0, 0])
-    let r = refused(Soc & Siz & extra & Cod & Qcd & Sot, feature, code, "refusal")
-    # The walk goes on, so that a peek can still tell the coding styles.
-    doAssert r.styles == read(Example).styles, "styles after a refusal were not read"
-    doAssert r.header.sot == SotAt + extra.len
-    discard refused(Soc & Siz & extra, feature, code, "refusal, then cut")
-    discard refused(Soc & Siz & extra & Sot, feature, code, "refusal, then no COD")
-  var long = Soc & Siz & segment(0xFF5F, @[0'u8, 0, 0])
+  let r = refused(Soc & Siz & Ppm & Cod & Qcd & Sot, j2fPpm, 0xFF60, "refusal")
+  # The walk goes on, so that a peek can still tell the coding styles.
+  doAssert r.styles == read(Example).styles, "styles after a refusal were not read"
+  doAssert r.header.sot == SotAt + Ppm.len
+  discard refused(Soc & Siz & Ppm, j2fPpm, 0xFF60, "refusal, then cut")
+  discard refused(Soc & Siz & Ppm & Sot, j2fPpm, 0xFF60, "refusal, then no COD")
+  var long = Soc & Siz & Ppm
   for i in 1 .. 1000:
     long.add Com
   let limited = read(long, work = 60)
-  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fPoc,
+  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fPpm,
     "a limit took the place of a refusal: " & $limited.status
-  let first = Soc & Siz & segment(0xFF5F, @[0'u8, 0, 0]) & segment(0xFF60, @[0'u8])
-  discard refused(first & Cod & Qcd & Sot, j2fPoc, 0xFF5F, "the first refusal counts")
+  let first = Soc & Siz & Ppm & segment(0xFF76, @[0'u8])
+  discard refused(first & Cod & Qcd & Sot, j2fPpm, 0xFF60, "the first refusal counts")
 
 block highThroughput:
   const Part15 = 0x0002_0000'u32
@@ -446,17 +447,16 @@ block partTwo:
     0xFF78: j2fPart2AnnexJ,
     0xFF79: j2fPart2AnnexH,
   }:
-    let poc = segment(0xFF5F, @[0'u8])
     let extra = segment(code, @[0'u8, 0])
     for value in [0, 0x8000]:
       let start = Soc & rsiz(value)
       let message = "Part 2 marker, Rsiz " & $value
       discard refused(start & Cod & extra & Qcd & Sot, feature, code, message)
-      let more = extra & segment(0xFF70, @[0'u8]) & poc
+      let more = extra & segment(0xFF70, @[0'u8]) & Ppm
       discard
         refused(start & more & Cod & Qcd & Sot, feature, code, message & ", first")
     discard refused(
-      Soc & Siz & poc & extra & Cod & Qcd & Sot, j2fPoc, 0xFF5F, "POC before Part 2"
+      Soc & Siz & Ppm & extra & Cod & Qcd & Sot, j2fPpm, 0xFF60, "PPM before Part 2"
     )
     var named = j2fUnspecified
     doAssert part2Feature(uint16(code), named) and named == feature, "lookup"
@@ -544,10 +544,9 @@ block componentSettings:
   expect(cut[0 ..< cut.len - 1], j2CutData, 0xFF53, "cut COC")
 
   # Behind a refusal they are read on, and a header that stops early leaves them in order.
-  let poc = segment(0xFF5F, @[0'u8, 0, 0])
   for tail in [Sot, @[], @[0'u8, 0]]:
-    let r = read(Soc & siz & coc(2, 3) & poc & coc(0, 3) & Cod & Qcd & tail)
-    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fPoc
+    let r = read(Soc & siz & coc(2, 3) & Ppm & coc(0, 3) & Cod & Qcd & tail)
+    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fPpm
     doAssert r.styles.main.codings.mapIt(int(it.id)) == @[0, 2]
   # What CAP and Rsiz signal changes how a COC is read.
   let ht = read(
@@ -583,6 +582,37 @@ block regions:
   doAssert other.styles.main.regions[0].region.kind == regionPart2
   # It takes the place of no COD or QCD.
   expect(Soc & Siz & rgn(0, 5) & Sot, j2BadHeader, 0xFF90, "RGN alone")
+
+block orderChanges:
+  # A POC may stand anywhere behind SIZ, once, and takes the place of no COD or QCD.
+  let poc = segment(0xFF5F, @[0'u8, 0, 0, 1, 2, 1, 4, 1, 0, 0, 2, 2, 0, 1])
+  for data in [poc & Cod & Qcd, Cod & poc & Qcd, Cod & Qcd & poc]:
+    let r = read(Soc & Siz & data & Sot)
+    doAssert r.status == j2Ok and r.header.marker == 0xFF90, $r.status
+    doAssert r.styles.main.changes ==
+      @[
+        OrderChange(
+          progression: progCprl, pastResolution: 2, pastComponent: 1, pastLayer: 1
+        ),
+        OrderChange(
+          progression: progRlcp,
+          firstResolution: 1,
+          pastResolution: 2,
+          pastComponent: 256,
+          pastLayer: 2,
+        ),
+      ]
+  doAssert read(Soc & Siz & poc & capabilities(1, 1) & Cod & Qcd & Sot).status == j2Ok,
+    "CAP after POC"
+  expect(Soc & Siz & poc & Sot, j2BadHeader, 0xFF90, "POC alone")
+  expect(Soc & Siz & poc & Cod & Qcd & poc & Sot, j2BadHeader, 0xFF5F, "POC twice")
+  let short = segment(0xFF5F, @[0'u8, 0, 0])
+  expect(Soc & Siz & short & Cod & Qcd & Sot, j2BadHeader, 0xFF5F, "short POC")
+  expect((Soc & Siz & poc)[0 .. ^2], j2CutData, 0xFF5F, "cut POC")
+  # A header whose settings cannot be put in order keeps none of its lists.
+  let twice = read(Soc & Siz & poc & coc(0) & coc(0) & Cod & Qcd & Sot)
+  doAssert twice.status == j2BadHeader and twice.styles.main.overrideBytes == 0
+  doAssert twice.styles.main.changes.len == 0, "volumes that no budget sees"
 
 block manySettings:
   # The number of a component takes a second byte from 257 components on.

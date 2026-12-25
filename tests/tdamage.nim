@@ -18,8 +18,8 @@ block damagedTiles:
     (@[0xFF'u8, 0xD9], j2BadHeader, 0xFFD9),
     (@[0xFF'u8, 0x64, 0, 99], j2BadHeader, 0xFF64), # Longer than the part.
     (@[1'u8, 2], j2BadHeader, 0),
-    (Poc, j2UnsupportedFeature, 0xFF5F),
-    (Poc & BadCod, j2UnsupportedFeature, 0xFF5F),
+    (Ppt, j2UnsupportedFeature, 0xFF61),
+    (Ppt & BadCod, j2UnsupportedFeature, 0xFF61),
     (rgn(0, 7) & rgn(0, 7), j2BadHeader, 0xFF93), # Told at the header's end.
     (rgn(1, 7), j2BadHeader, 0xFF5E), # No such component.
   ]
@@ -38,7 +38,7 @@ block damagedTiles:
       doAssert r.index.find(uint16(bad)) == bad, message & ": called missing"
       doAssert r.index.tiles.allIt(it.count == 1 and it.announced == 1), message
       if fault.status == j2UnsupportedFeature:
-        doAssert r.index.feature == j2fPoc, message
+        doAssert r.index.feature == j2fPpt, message
       else:
         doAssert r.index.feature == default(J2kFeature), message
         # Nothing is kept of a header that was not read to its end.
@@ -60,7 +60,7 @@ block damagedTiles:
   for (header, status, marker) in [
     (BadCod, j2BadHeader, 0xFF52),
     (Cod, j2BadHeader, 0xFF52), # Sound, but not in a second part.
-    (segment(0xFF5F, @[0'u8]), j2UnsupportedFeature, 0xFF5F),
+    (segment(0xFF61, @[0'u8]), j2UnsupportedFeature, 0xFF61),
   ]:
     let r = read(
       part(0, 0, 3) & part(1, 0, 2) & part(0, 1, 3, header = header) & part(1, 1, 2) &
@@ -135,11 +135,11 @@ block wrongLengths:
 
 block twoFaults:
   # The first one names the stream, whatever comes behind it.
-  let refused = part(0, 0, 1, header = Poc)
+  let refused = part(0, 0, 1, header = Ppt)
   let damaged = part(1, 0, 1, header = BadCod)
   let misplaced = part(2, 0, 1, header = segment(0xFF55, @[0'u8]))
   for (data, status, marker) in {
-    refused & damaged & misplaced: (j2UnsupportedFeature, 0xFF5F),
+    refused & damaged & misplaced: (j2UnsupportedFeature, 0xFF61),
     damaged & refused & misplaced: (j2BadHeader, 0xFF52),
     misplaced & damaged & refused: (j2BadHeader, 0xFF55),
   }.mapIt((it[0], it[1][0], it[1][1])):
@@ -147,7 +147,7 @@ block twoFaults:
       if status == j2BadHeader:
         default(J2kFeature)
       else:
-        j2fPoc
+        j2fPpt
     for (tail, parts) in {
       part(3, 0, 1) & Eoc: 4, # Sound.
       part(3, 0, 1): 4, # No EOC.
@@ -174,7 +174,7 @@ block allDamaged:
   const Count = 65535
   let bad = [
     segment(0xFF55, @[]), # Refused at the marker.
-    Poc
+    Ppt
   ]
   for i, header in bad:
     var data = newSeqOfCap[byte](20 * Count)
@@ -187,7 +187,7 @@ block allDamaged:
     r.expect(
       if i == 0: j2BadHeader else: j2UnsupportedFeature,
       Count,
-      if i == 0: 0xFF55 else: 0xFF5F,
+      if i == 0: 0xFF55 else: 0xFF61,
       "every tile damaged",
     )
     doAssert r.work == work, "work " & $r.work
@@ -216,12 +216,12 @@ block usableParts:
     (BadCod, j2BadHeader, 0xFF52),
     (Cod, j2BadHeader, 0xFF52), # Sound, but not in a third part.
     (rgn(0, 7), j2BadHeader, 0xFF5E), # The same.
-    (Poc, j2UnsupportedFeature, 0xFF5F),
-    (Poc & BadCod, j2UnsupportedFeature, 0xFF5F),
+    (Ppt, j2UnsupportedFeature, 0xFF61),
+    (Ppt & BadCod, j2UnsupportedFeature, 0xFF61),
   ]:
     let bad = part(0, 2, 4, @[4'u8, 4], header)
     # Where nothing leads on from a damaged header, its part is not in the index.
-    let whole = ord(header == Poc)
+    let whole = ord(header == Ppt)
     for (tail, there) in {
       bad & Eoc: 1,
       bad & part(0, 3, 4) & Eoc: 2,
@@ -240,9 +240,9 @@ block usableParts:
 
   # The refused part itself finds no memory: four parts fill the room there is.
   let four = part(0, 0, 3) & part(1, 0, 2) & part(0, 1, 3) & part(1, 1, 2)
-  let refusing = four & part(0, 2, 3, header = Poc) & Eoc
+  let refusing = four & part(0, 2, 3, header = Ppt) & Eoc
   let short = read(refusing, 2, memory = read(four, 2).memory + 2 * sizeof(Part))
-  short.expect(j2UnsupportedFeature, 4, 0xFF5F, "no memory for a refused part")
+  short.expect(j2UnsupportedFeature, 4, 0xFF61, "no memory for a refused part")
   doAssert short.tile0 == (false, 2, 2) and short.index.decodable(1)
 
   # What is only missing leaves the tile as it is: a part cut before its data, a limit in its

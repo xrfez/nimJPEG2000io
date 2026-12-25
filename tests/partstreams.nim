@@ -11,7 +11,7 @@ const
   BadCod* = @[0xFF'u8, 0x52, 0, 12, 0, 5, 0, 1, 0, 1, 4, 4, 0, 1]
     ## Has a progression that does not exist.
   Com* = @[0xFF'u8, 0x64, 0, 5, 0, 1, 0x41]
-  Poc* = @[0xFF'u8, 0x5F, 0, 3, 0] ## A feature that is refused by name.
+  Ppt* = @[0xFF'u8, 0x61, 0, 3, 0] ## A feature that is refused by name.
   Lead* = @[0xFF'u8, 0x4F] ## Stands for the main header.
   Ample* = 100_000_000'i64 ## A limit that nothing here reaches.
 
@@ -100,6 +100,13 @@ func part*(
 ): seq[byte] =
   ## A whole part. `header` stands between SOT and SOD.
   sot(tile, 14 + header.len + data.len, number, count) & header & Sod & data
+
+let TwoTiles* = segment(
+  0xFF51,
+  u16(0) & u32(2) & u32(1) & u32(0) & u32(0) & u32(1) & u32(1) & u32(0) & u32(0) & u16(
+    3
+  ) & @[7'u8, 1, 1, 7, 1, 1, 7, 1, 1],
+) ## A SIZ of two tiles of one sample, with three components.
 
 proc expect*(r: Outcome, status: J2kStatus, parts, marker: int, message: string) =
   ## Checks the status, the number of parts in the index and the marker told.

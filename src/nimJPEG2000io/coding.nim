@@ -1,5 +1,6 @@
 ## Reads the coding and quantisation settings of COD, COC, QCD and QCC and the regions of interest
-## of RGN, and resolves the style of one tile-component from them.
+## of RGN, and resolves the style of one tile-component from them. Its records also hold the
+## changes of the packet order, which `changes.nim` reads.
 ## Every value the standard allows is read, including ones no decoder here handles yet. A value
 ## T.800 reserves returns `j2BadHeader`, unless the file signals the extension it belongs to:
 ## then it is kept under an enum value of its own, with the number as signalled beside it.
@@ -10,7 +11,7 @@ import ./[budget, source, types]
 const
   MaxLevels = 32
   MaxSteps = 1 + 3 * MaxLevels
-  WideComponents = 257 # From here on a component's number takes two bytes.
+  WideComponents* = 257 ## From here on a component's number takes two bytes.
 
 type
   CodingExtension* = enum
@@ -129,21 +130,40 @@ type
     id*: uint16
     region*: Region
 
-  CodingHeader* = object ## Defaults and sparse component overrides in one header.
-    hasCod*: bool
+  OrderChange* = object
+    ## One progression order volume of a POC, as signalled (T.800 Table A.32): packets that
+    ## follow each other in an order of their own. `changes.bounds` gives its limits as
+    ## `order.nim` takes them.
+    progression*: ProgressionOrder
+    part*: uint8
+      ## The number of the tile-part whose header brings it, zero for the main header. The
+      ## packets of earlier parts cannot need it.
+    firstResolution*, pastResolution*: uint8
+    firstComponent*, pastComponent*: uint16
+    pastLayer*: uint16 ## The first layer is always zero.
+
+  CodingHeader* = object
+    ## Defaults and sparse component overrides in one header.
+    # The flags stand together, so that the header of a tile takes no room for their padding.
+    hasCod*, hasQuant*: bool
+    released: bool
+      ## Set by `release`, which clears all else: not the same as a header that never held
+      ## anything.
     cod*: Cod
-    hasQuant*: bool
     quant*: Quantisation
     codings*: seq[ComponentCoding]
       ## In the order of the file until `finish`, then in ascending order of id, one entry an id.
       ## `resolve` relies on it.
     quants*: seq[ComponentQuant] ## Ordered as `codings`.
     regions*: seq[ComponentRegion] ## Ordered as `codings`.
-    charged: int64 ## Bytes charged for the three lists.
-    released: bool
-      ## Cleared by `release`: not the same as a header that never held anything.
+    changes*: seq[OrderChange]
+      ## The volumes of POC in the order in which they count, those of a tile from all its parts.
+      ## Empty without a POC.
+    charged: int64 ## Bytes charged for the four lists.
 
-  TileCoding* = object ## Overrides from the first tile-part header of the tile.
+  TileCoding* = object
+    ## Overrides from the first tile-part header of the tile, and the changes of the packet
+    ## order from all of them.
     id*: uint16
     header*: CodingHeader
 
@@ -151,25 +171,29 @@ type
     main*: CodingHeader
     tiles*: seq[TileCoding]
       ## In ascending order of id, one entry an id. `resolve` relies on it.
+    tilesReleased: bool ## `tiles` is empty because `releaseTiles` dropped what it held.
 
   Style* = object ## Effective coding and quantisation for one tile-component.
     packets*: PacketStyle
     coding*: CodingParams
     transform*: ComponentTransform ## Effective MCT for this component.
+    hasChanges*: bool
+      ## A POC gives the order of the tile's packets, and `packets.progression` counts for
+      ## nothing. See `changes.changesOf`.
     quant*: Quantisation ## One step for each sub-band, derived steps written out.
     region*: Region
       ## The region of interest, whose shift stands on top of the bit-planes that `quant` gives.
 
 proc reserve*[T](
-    list: var seq[T], budget: var Budget, charged: var int64
+    list: var seq[T], budget: var Budget, charged: var int64, more = 1
 ): J2kStatus {.raises: [].} =
-  ## Makes room for one more entry, doubling the room when it is used up, and adds what `list`
-  ## then holds more than before to `charged`.
+  ## Makes room for `more` entries, at least doubling the room when it does not hold them, and
+  ## adds what `list` then holds more than before to `charged`.
   ## Returns `j2LimitReached` when the budget lacks the memory, and leaves `list` as it was.
   result = j2Ok
-  if list.len == list.capacity:
-    let held = int64(list.len) * sizeof(T)
-    let room = max(1, 2 * list.len)
+  if list.capacity - list.len < more:
+    let held = int64(list.capacity) * sizeof(T)
+    let room = max(list.len + more, 2 * list.len)
     # Old and new storage are both live while the entries move.
     result = budget.charge(costMemory, int64(room) * sizeof(T))
     if result == j2Ok:
@@ -199,9 +223,13 @@ proc sortById*[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].
         list.sort(byId[T])
         result = budget.releaseMemory(copied)
 
-proc openSegment(
+proc openSegment*(
     data: openArray[byte], span: Span, budget: var Budget, cursor: var Cursor
 ): J2kStatus {.raises: [].} =
+  ## Puts the cursor on the parameters of a segment. `span` starts after the marker code and ends
+  ## with the segment. Charges a unit of work for each of its bytes.
+  ## Returns `j2CutData` when the length signalled passes the end of `span`, `j2BadHeader` when
+  ## it ends before, and `j2LimitReached` when the budget lacks the work.
   result = initCursor(data, span.offset, span.len, cursor)
   if result == j2Ok:
     var length: uint16
@@ -536,8 +564,8 @@ func hasCodingQuantOrRegion*(header: CodingHeader): bool {.raises: [].} =
   header.hasCodingOrQuant or header.regions.len > 0
 
 func overrideBytes*(header: CodingHeader): int64 {.raises: [].} =
-  ## The memory that `release` gives back for the settings of single components. Zero once
-  ## `handOver` gave it to another owner.
+  ## The memory that `release` gives back for the settings of single components and the changes
+  ## of the packet order. Zero once `handOver` gave it to another owner.
   header.charged
 
 func handOver*(header: var CodingHeader): int64 {.raises: [].} =
@@ -546,12 +574,20 @@ func handOver*(header: var CodingHeader): int64 {.raises: [].} =
   result = header.charged
   header.charged = 0
 
+proc reserveChanges*(
+    header: var CodingHeader, more: int, budget: var Budget
+): J2kStatus {.raises: [].} =
+  ## Makes room for `more` entries of `header.changes`, whose memory `release` gives back.
+  ## Returns `j2LimitReached` when the budget lacks it, and leaves the header as it was.
+  header.changes.reserve(budget, header.charged, more)
+
 proc emptyLists(header: var CodingHeader, budget: var Budget): J2kStatus =
   result = budget.releaseMemory(header.charged)
   if result == j2Ok:
     header.codings = @[]
     header.quants = @[]
     header.regions = @[]
+    header.changes = @[]
     header.charged = 0
 
 proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
@@ -560,6 +596,18 @@ proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises:
   result = header.emptyLists(budget)
   if result == j2Ok:
     header = CodingHeader(released: true)
+
+proc clearTiles*(styles: var CodingSet) {.raises: [].} =
+  ## Makes `styles.tiles` ready to be filled anew. No charge is given back.
+  styles.tiles = @[]
+  styles.tilesReleased = false
+
+proc releaseTiles*(styles: var CodingSet) {.raises: [].} =
+  ## Drops the settings of the tiles, whose charge the caller has given back. `resolve` refuses
+  ## every tile from then on, until `clearTiles`: with the main header alone, a tile whose own
+  ## settings are gone would pass for one that never had any.
+  styles.tiles = @[]
+  styles.tilesReleased = true
 
 proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
   ## Sorts a list, and finds a component that has two entries.
@@ -615,6 +663,8 @@ proc apply(
     style.coding = header.cod.coding
   if header.hasQuant:
     style.quant = header.quant
+  if header.changes.len > 0:
+    style.hasChanges = true # T.800 A.6.6: a POC beats COD, wherever either stands.
 
   var index: int
   result = findOverride(header.codings, component, budget, index)
@@ -700,15 +750,18 @@ proc resolve*(
 ): J2kStatus {.raises: [].} =
   ## Resolves coding and quantisation, each on its own, in the order tile component, tile
   ## default, main component, main default, and the region of interest in the order tile, main
-  ## header, none. A region is not refused here: whoever decodes has to look at `Style.region`.
+  ## header, none. Neither a region nor a change of the packet order is refused here: whoever
+  ## decodes has to look at `Style.region` and `Style.hasChanges`.
   ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
   ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than
-  ## sub-bands, when the tile's header was released, or when a Part 1
-  ## wavelet has a quantiser meant for the other one, and
-  ## `j2LimitReached` when the budget lacks the work.
+  ## sub-bands, when the main header, the tile's own or all tiles were released, or when a Part 1
+  ## wavelet has a quantiser meant for the other one, and `j2LimitReached` when the budget lacks
+  ## the work.
   ## Leaves `style` unchanged on failure.
-  if not (styles.main.hasCod and styles.main.hasQuant):
+  if styles.tilesReleased:
+    result = j2BadHeader
+  elif not (styles.main.hasCod and styles.main.hasQuant):
     # T.800 A.6.1 and A.6.4: exactly one of each, even if every tile overrides it.
     result = j2BadHeader
   else:

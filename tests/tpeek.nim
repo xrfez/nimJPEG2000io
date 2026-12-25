@@ -194,7 +194,7 @@ const Refused = {
   "rgb53tpl": j2fMultipleTiles,
   "rgb53tpc": j2fMultipleTiles,
   "rgb53tpturns": j2fMultipleTiles,
-  "rgb53poc2": j2fPoc,
+  "rgb53poc2": j2fMultipleTiles,
   "rgb53poc3": j2fPoc,
   "rgb53pocmain": j2fPoc,
   "grey53bypass": j2fBypass,
@@ -646,11 +646,17 @@ proc orderOfFaults() =
   let tiled = siz(2, 9, @[Grey8], tileWidth = 1)
   let opacity = box("cdef", be(1, 2) & be(0, 2) & be(1, 2) & be(0, 2))
   # A marker that is refused comes before all that is found out later, and is named.
-  let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
-  let refusedMarker = siz(1, 9, @[Deep, Deep]) & poc & Quantisation & Coding & Tile
+  let ppm = "\xFF\x60\x00\x03\x00"
+  let refusedMarker = siz(1, 9, @[Deep, Deep]) & ppm & Quantisation & Coding & Tile
   let r =
-    refusedMarker.expect(j2UnsupportedFeature, j2fPoc, options = J2kOptions(reduce: 9))
-  doAssert r.marker == 0xFF5F
+    refusedMarker.expect(j2UnsupportedFeature, j2fPpm, options = J2kOptions(reduce: 9))
+  doAssert r.marker == 0xFF60
+  # So does a change of the packet order come before a reduction and what the pixels refuse,
+  # but the plan that refuses it knows no marker.
+  let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
+  let changed = siz(1, 9, @[Deep, Deep]) & poc & Quantisation & Coding & Tile
+  let c = changed.expect(j2UnsupportedFeature, j2fPoc, options = J2kOptions(reduce: 9))
+  doAssert c.marker == 0
   # The settings of a single component are read, and stand in nobody's way.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
   (siz(1, 9, @[Grey8]) & coc & Quantisation & Coding & Tile).expect(j2Ok)
