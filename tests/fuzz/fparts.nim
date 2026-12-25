@@ -104,7 +104,14 @@ proc checkTiles(r: Outcome) {.raises: [].} =
   doAssert chained == r.index.parts.len
   for i, own in r.styles.tiles:
     doAssert r.index.find(own.id) >= 0, "styles of a tile without a part"
-    doAssert own.header.hasCodingQuantOrRegion
+    let changes = own.header.changes
+    doAssert own.header.hasCodingQuantOrRegion or changes.len > 0,
+      "a record for nothing"
+    let tile = r.index.tiles[r.index.find(own.id)]
+    for i, change in changes:
+      doAssert i > 0 or change.part == 0, "the first part has no POC"
+      doAssert i == 0 or changes[i - 1].part <= change.part, "volumes out of order"
+      doAssert change.part == 0 or change.part < tile.usable, "a volume of a lost part"
     doAssert own.header.overrideBytes == 0, "a charge with two owners"
     for region in own.header.regions:
       doAssert region.id == 0, "a region of a component that is not there"

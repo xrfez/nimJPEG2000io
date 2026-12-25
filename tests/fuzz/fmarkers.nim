@@ -8,7 +8,7 @@
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fmarkers.nim
 ##   bin/fmarkers -max_len=512 -max_total_time=60 <corpus folder>
 
-import ../../src/nimJPEG2000io/[budget, coding, grid, markers, types]
+import ../../src/nimJPEG2000io/[budget, changes, coding, grid, markers, order, types]
 
 const Prefix = 6
 
@@ -52,6 +52,15 @@ proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
     doAssert i == 0 or r.styles.main.regions[i - 1].id < own.id, "RGN out of order"
     doAssert own.region.kind == regionMaxshift or extPart2 in r.header.extensions,
       "Part 2 unsaid"
+  for change in r.styles.main.changes:
+    doAssert change.part == 0, "a tile-part's volume in the main header"
+    let volume = change.bounds
+    for (extent, most) in {
+      volume.layers: 65535'i64, volume.resolutions: 33'i64, volume.components: 16384'i64
+    }:
+      doAssert extent.first in 0 ..< extent.past and extent.past <= most,
+        "an empty volume"
+  doAssert changesOf(r.styles, 0) == r.styles.main.changes
   if r.status == j2Ok:
     doAssert whole and r.styles.main.hasCod and r.styles.main.hasQuant,
       "records missing"
