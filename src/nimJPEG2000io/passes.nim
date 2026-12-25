@@ -35,6 +35,9 @@ const
   MaxFlagWords = (MaxBlockSamples + 2) * 3
     ## A border of one word on every side saves each neighbour an edge check. It costs most for
     ## a single stripe, and that is longest with one row.
+  FlagBytes* = MaxFlagWords * sizeof(uint32)
+    ## The memory `decodeBlock` charges for one `BlockScratch`, for a caller that adds up what
+    ## a decode holds before it starts.
 
 type
   BlockScratch* = object
@@ -251,7 +254,7 @@ proc start(scratch: var BlockScratch, area: Area, budget: var Budget): J2kStatus
   ## Clears the flags of a block. The first call charges and allocates for the largest block.
   result = j2Ok
   if scratch.flags.len == 0:
-    result = budget.charge(costMemory, MaxFlagWords * sizeof(uint32))
+    result = budget.charge(costMemory, FlagBytes)
     if result == j2Ok:
       scratch.flags = newSeq[uint32](MaxFlagWords)
   if result == j2Ok:
@@ -326,10 +329,13 @@ proc decodeBlock*(
   ## coefficients.
   ##
   ## Charges the block's area times its passes as work before it decodes, and the memory of
-  ## `scratch` and `coeff` on first use. Returns `j2LimitReached` when a charge is refused,
-  ## and `j2CutData` or `j2InvalidRequest` for a span that does not lie in its bytes. For a
-  ## style that is not built, returns `j2UnsupportedFeature` with its name in `feature`. After
-  ## a failure `coeff` still holds what it held before.
+  ## `scratch` and `coeff` on first use. Later calls use both without a memory charge, whatever
+  ## budget they are given: `release` both before you use another budget.
+  ##
+  ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
+  ## for a span that does not lie in its bytes. For a style that is not built, returns
+  ## `j2UnsupportedFeature` with its name in `feature`. After a failure `coeff` still holds
+  ## what it held before.
   if unbuilt(style.coding, feature):
     result = j2UnsupportedFeature
   else:

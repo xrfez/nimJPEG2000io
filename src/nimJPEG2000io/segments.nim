@@ -135,6 +135,8 @@ proc add*(
   ## memory is charged before it does.
   ## A block from before `clear` or `release` that still lies inside the list is not
   ## recognised: it reads and extends the spans of other blocks. Start it anew with `initBlock`.
+  ## A block has one `BlockSpec`: do not add to a copy of it. Both would extend the same chain,
+  ## and one of them loses spans without an error.
   if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
     result = j2InvalidRequest
   elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
@@ -159,8 +161,10 @@ iterator spans*(list: BlockSpans, spec: BlockSpec): Span {.raises: [].} =
   var link = spec.first
   # A block from before `clear` can link past the end. Links only lead forward.
   while link > 0 and link <= list.used:
-    yield list.links[link - 1].span
-    link = list.links[link - 1].next
+    # Copied before the `yield`: the loop body may release the list.
+    let entry = list.links[link - 1]
+    link = entry.next
+    yield entry.span
 
 proc clear*(list: var BlockSpans) {.raises: [].} =
   ## Forgets all spans and keeps the storage and its charge. Start every block anew with
@@ -258,14 +262,17 @@ proc release*(joined: var BlockBytes, budget: var Budget): J2kStatus {.raises: [
   if result == j2Ok:
     joined = BlockBytes()
 
-const CoeffBytes = MaxBlockSamples * (sizeof(bool) + sizeof(int64) + sizeof(uint16))
+const CoeffBytes* = MaxBlockSamples * (sizeof(bool) + sizeof(int64) + sizeof(uint16))
+  ## The memory `start` charges for the arrays of one `Coeff`, for a caller that adds up what
+  ## a decode holds before it starts.
 
 proc start*(
     coeff: var Coeff, spec: BlockSpec, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Prepares for decoding a block from `initBlock`: every coefficient is zero, and only the
   ## empty planes are known. The first call charges and allocates the arrays, later ones use
-  ## them again.
+  ## them again without a charge, whatever budget they are given: `release` `coeff` before you
+  ## use another budget.
   result = j2Ok
   if coeff.magnitude.len == 0:
     result = budget.charge(costMemory, CoeffBytes)
@@ -283,7 +290,8 @@ proc start*(
       coeff.known[i] = known
 
 proc release*(coeff: var Coeff, budget: var Budget): J2kStatus {.raises: [].} =
-  ## Drops the arrays and returns their charge to the budget that `start` was given.
+  ## Drops the arrays, keeping no storage, and returns their charge to the budget that `start`
+  ## was given.
   result = j2Ok
   if coeff.magnitude.len > 0:
     result = budget.releaseMemory(CoeffBytes)

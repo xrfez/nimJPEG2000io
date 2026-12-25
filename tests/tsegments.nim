@@ -3,7 +3,9 @@
 ## Seen to fail with each condition and each charge of segments.nim taken out alone, with old
 ## coefficients left in the arrays, with a layer without bytes given a span, and with a list
 ## that charges only the difference when it grows or grows to just what is needed. Without the
-## check of a block's link against the list, `block_kept_across_release` writes outside it.
+## check of a block's link against the list, `block_kept_across_release` writes outside it. With
+## `spans` reading its link after the `yield`, `list_released_while_read` reads outside the list;
+## with one array left out of `CoeffBytes`, `coefficients_charge` fails.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, segments, tables, types]
@@ -281,6 +283,32 @@ block block_kept_across_release:
   doAssert list.release(budget) == j2Ok
   doAssert list.add(blocks[199], 1, Span(len: 1), budget) == j2InvalidRequest
   doAssert blocks[199].passes == 1
+
+block list_released_while_read:
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    spec = makeBlock(4, 4, 5)
+    seen: seq[Span]
+  doAssert list.add(spec, 1, Span(len: 1), budget) == j2Ok
+  doAssert list.add(spec, 1, Span(offset: 1, len: 2), budget) == j2Ok
+  for span in list.spans(spec):
+    doAssert list.release(budget) == j2Ok
+    seen.add span
+  doAssert seen == @[Span(len: 1)]
+
+block coefficients_charge:
+  # A flag, a magnitude of eight bytes and a count of two for each of 4096 coefficients.
+  doAssert CoeffBytes == 4096 * (1 + 8 + 2)
+  var
+    coeff: Coeff
+    exact = makeBudget(CoeffBytes)
+    short = makeBudget(CoeffBytes - 1)
+  let spec = makeBlock(4, 4, 5)
+  doAssert coeff.start(spec, short) == j2LimitReached
+  doAssert coeff == Coeff()
+  doAssert coeff.start(spec, exact) == j2Ok
+  doAssert exact.charge(costMemory, 1) == j2LimitReached
 
 block coefficients_start_clean:
   var
