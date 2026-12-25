@@ -44,6 +44,12 @@ proc plane[T](window: Rect, samples: openArray[T]): WaveScratch[T] =
   for i, sample in samples:
     result.samples[i] = sample
 
+proc samePlanes[T](window: Rect, samples: openArray[T]): seq[WaveScratch[T]] =
+  ## Three planes of the same samples, each built: a plane cannot be copied.
+  result = @[]
+  for _ in 0 .. 2:
+    result.add plane(window, samples)
+
 proc emitted[T](
     picture: Picture,
     planes: openArray[WaveScratch[T]],
@@ -401,9 +407,8 @@ proc testMismatches() =
   let window = rect(2, 2, 6, 5)
   let target = picture(rect(1, 1, 8, 7), 3)
   let zeros = newSeq[int64](12)
-  let sound = plane(window, zeros)
   var dst = newSeq[byte](int(target.format.totalBytes))
-  var planes = [sound, sound, sound]
+  var planes = samePlanes(window, zeros)
   doAssert target.emitted(planes, ctReversible, dst) == j2Ok
   let blank = newSeq[byte](dst.len)
   dst = blank
@@ -411,7 +416,7 @@ proc testMismatches() =
   template refuse(why: string, body: untyped) =
     block:
       var target {.inject.} = target
-      var planes {.inject.} = @[sound, sound, sound]
+      var planes {.inject.} = samePlanes(window, zeros)
       var transform {.inject, used.} = ctNone
       body
       doAssert target.emitted(planes, transform, dst) == j2InvalidRequest, why
@@ -422,7 +427,7 @@ proc testMismatches() =
   refuse "A plane too few":
     planes.setLen 2
   refuse "A plane too many":
-    planes.add sound
+    planes.add plane(window, zeros)
   refuse "Planes with different windows":
     planes[2] = plane(rect(2, 2, 5, 6), zeros)
   refuse "One plane without samples":
@@ -452,7 +457,7 @@ proc testMismatches() =
     # Each rectangle leaves out a side of the window.
     let moved = picture(outside, 3)
     var room = newSeq[byte](int(moved.format.totalBytes))
-    var planes = [sound, sound, sound]
+    var planes = samePlanes(window, zeros)
     let expected = if outside in [rect(0, 0, 7, 6)]: j2Ok else: j2InvalidRequest
     doAssert moved.emitted(planes, ctNone, room) == expected, $outside
 
@@ -460,7 +465,7 @@ proc testMismatches() =
   let single = picture(rect(1, 1, 8, 7), 1)
   doAssert single.emitted(real, ctNone, dst) == j2Ok
   dst = blank
-  var realRgb = [real[0], real[0], real[0]]
+  var realRgb = samePlanes(window, newSeq[float64](12))
   doAssert target.emitted(realRgb, ctReversible, dst) == j2InvalidRequest
   doAssert target.emitted(planes, ctNone, dst.toOpenArray(0, dst.high - 1)) ==
     j2BufferTooSmall,
@@ -471,8 +476,7 @@ proc testBudget() =
   let window = rect(0, 0, 5, 4)
   let rgb = picture(window, 3)
   let single = picture(window, 1)
-  let sound = plane(window, newSeq[int64](20))
-  var planes = [sound, sound, sound]
+  var planes = samePlanes(window, newSeq[int64](20))
   var dst: array[60, byte]
   var feature = j2fUnspecified
   var scratch: RowScratch
@@ -552,8 +556,7 @@ proc testBudget() =
   doAssert scratch.release(budget) == j2Ok
   dst = default(array[60, byte])
   # A tile without samples needs nothing, however wide it is.
-  let none = plane(rect(0, 0, 5, 0), newSeq[int64](0))
-  var nothing = [none, none, none]
+  let nothing = samePlanes(rect(0, 0, 5, 0), newSeq[int64](0))
   doAssert initBudget(0, 0, 0, budget) == j2Ok
   doAssert scratch.emit(
     nothing, rgb.components, ctNone, window, rgb.format, budget, dst, feature
