@@ -2,10 +2,11 @@
 ## here: the least and most entries of a palette, its columns, their depths and its length, a
 ## palette without cmap, the length of cmap, the component, the column and the way of an entry,
 ## the rows of cdef, their number against the box and their channel, one channel a colour, one
-## opacity of either sort, a row said twice, what those rules leave out, each of the two opacity refusals
-## and their place after the others, channels and colours past the last
+## opacity of either sort, a row said twice, what those rules leave out, each of the two
+## opacity refusals and their place after the others, channels and colours past the last
 ## number, the number of colours of each colour space and the least length of a profile, a
-## bare codestream, each charge, each refused feature, and the reset of the list.
+## bare codestream, each charge, the release of the memory that only the check of cdef needs,
+## each refused feature, and the reset of the list.
 
 import std/[assertions, os, sequtils, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, types]
@@ -17,6 +18,7 @@ const
   Unspecified = 65535 ## The type of a channel that is not told.
   SourceBytes = sizeof(ChannelSource)
   RowBytes = sizeof(J2kChannel)
+  ClaimBytes = 12 ## What a row of cdef takes while the rows are compared.
 
 type
   Boxes = object ## The contents of the boxes. A missing one is "-".
@@ -184,13 +186,15 @@ block coloursOfTheSpace:
       doAssert coloured(byProfile, profile(space), channels) == colours(count, channels),
         space & " with " & $channels
   doAssert coloured(enumerated(18), "", 4) == colours(3, 4), "sYCC"
+  for space in ["XYZ ", "Lab ", "Luv ", "YCbr", "Yxy ", "HSV ", "HLS ", "CMY "]:
+    doAssert coloured(byProfile, profile(space), 4) == colours(3, 4), space
   doAssert coloured(byProfile, profile("CMYK"), 5) == colours(4, 5)
   doAssert coloured(byProfile, profile("GRAY", 20), 2) == colours(1, 2)
   # Without a number of colours every channel is told as one.
   for len in [0, 16, 19]:
     doAssert coloured(byProfile, profile("GRAY", len), 4) == colours(4, 4),
       "cut to " & $len
-  doAssert coloured(byProfile, profile("Lab "), 4) == colours(4, 4)
+  doAssert coloured(byProfile, profile("Luv"), 4) == colours(4, 4), "no such space"
   for number in [0'u32, 12, 19]:
     doAssert coloured(enumerated(number), "", 4) == colours(4, 4), $number
   doAssert coloured(Colour(), "", 4) == colours(4, 4)
@@ -457,8 +461,8 @@ block limits:
   # Three columns, three channels and two rows, then rows that may be needed for channels.
   let boxes = Boxes(pclr: Mixed, cmap: Mapped, cdef: cdef([(0, 0, 1), (1, 0, 2)]))
   const
-    Work = 3 + 3 + 2 + 3
-    Memory = 3 * SourceBytes + (2 + 3) * RowBytes
+    Work = 3 + 3 + (2 + 3) + 2
+    Memory = 3 * SourceBytes + (2 + 3) * RowBytes + 2 * ClaimBytes
   let whole = read(boxes, canvas(8), memory = Memory, work = Work)
   doAssert whole.status == j2UnsupportedFeature
   doAssert whole.channels.definitions == @[colour(0, 1), colour(1, 2), unspecified(2)]
@@ -474,6 +478,46 @@ block limits:
     doAssert read(Boxes(), two, work = work).status == j2LimitReached, $work
   for memory in [0, 2 * SourceBytes - 1, DefaultMemory - 1]:
     doAssert read(Boxes(), two, memory = memory).status == j2LimitReached, $memory
+
+block claimsGivenBack:
+  # What is left of the limit afterwards is all but the two lists that stay.
+  for (rows, status) in [
+    (@[(0, 0, 1), (1, 0, 2)], j2Ok), (@[(0, 0, 1), (1, 0, 1)], j2BadBox)
+  ]:
+    const Lists = 2 * SourceBytes + (2 + 2) * RowBytes
+    var
+      budget: Budget
+      wrapper: Wrapper
+      channels: Channels
+      feature: J2kFeature
+    let data = placed(Boxes(cdef: cdef(rows)), j2wJp2, wrapper)
+    doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+    doAssert readChannels(
+      data.toOpenArrayByte(0, data.high),
+      wrapper,
+      canvas(8, 8),
+      budget,
+      channels,
+      feature,
+    ) == status
+    doAssert budget.charge(costMemory, Ample - Lists + 1) == j2LimitReached, $status
+    doAssert budget.charge(costMemory, Ample - Lists) == j2Ok, $status
+
+block manyRows:
+  # As many rows as cdef can hold, the last ones first, and one clash far from its partner.
+  var rows: seq[(int, int, int)] = @[]
+  for i in countdown(65_534, 0):
+    rows.add (i mod 2, 1 - i mod 2, i div 2 + 1)
+  let whole = read(Boxes(cdef: cdef(rows)), canvas(8, 8), memory = 1 shl 24)
+  doAssert whole.status == j2UnsupportedFeature, $whole.status
+  doAssert whole.channels.definitions.len == rows.len
+  # The first row is an opacity of channel 0. The last may be that colour, not its opacity.
+  rows[^1] = (1, 0, rows[0][2])
+  let another = read(Boxes(cdef: cdef(rows)), canvas(8, 8), memory = 1 shl 24)
+  doAssert another.status == j2UnsupportedFeature, $another.status
+  rows[^1] = (1, 1, rows[0][2])
+  let clash = read(Boxes(cdef: cdef(rows)), canvas(8, 8), memory = 1 shl 24)
+  doAssert clash.status == j2BadBox, $clash.status
 
 block manyChannels:
   # More channels than cdef can number, and than there are colours.
