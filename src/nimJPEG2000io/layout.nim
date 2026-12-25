@@ -20,7 +20,7 @@ type
     tiles*: TileRange ## The tiles the region touches.
 
   TileComponent* = object ## What a request needs of one tile-component.
-    style*: Style
+    style*: Style ## The resolved coding and quantisation of the tile-component.
     bounds*: Rect ## The whole tile-component, in its samples.
     resolution*: int ## The highest resolution to decode.
     window*: Rect ## The wanted samples of that resolution, in its coordinates.
@@ -87,6 +87,14 @@ func waveletReach(
     feature = j2fPart2AnnexA
     result = j2UnsupportedFeature
 
+func checkSpacing(component: Component, feature: var J2kFeature): J2kStatus =
+  ## Refuses a component whose samples are not the points of the reference grid.
+  if component.dx != 1 or component.dy != 1:
+    feature = j2fSubsampling
+    result = j2UnsupportedFeature
+  else:
+    result = j2Ok
+
 proc tileComponent*(
     plan: Plan,
     canvas: Canvas,
@@ -100,12 +108,16 @@ proc tileComponent*(
   ## plan was made from. The style is resolved here, which charges its work to `budget`.
   ##
   ## An absent tile or component, or fewer levels than the plan skips, return
-  ## `j2InvalidRequest`. A Part 2 wavelet returns `j2UnsupportedFeature` with its name in
-  ## `feature`. On failure `tc` is unchanged.
+  ## `j2InvalidRequest`. A spacing other than 1 by 1 and a Part 2 wavelet return
+  ## `j2UnsupportedFeature` with the name in `feature`. A canvas that `validate` refuses and a
+  ## style that does not resolve return `j2BadHeader`, a budget without the work to resolve it
+  ## `j2LimitReached`. On failure `tc` is unchanged.
   var part: TileComponent
   var wanted: Rect
   var reach = 0'i64
   result = tileComponentRect(canvas, tile, component, part.bounds)
+  if result == j2Ok:
+    result = checkSpacing(canvas.components[component], feature)
   if result == j2Ok:
     result = resolve(styles, uint16(tile), uint16(component), budget, part.style)
   if result == j2Ok:
@@ -216,8 +228,12 @@ proc plan*(
   ##   beyond one of them. The other limits in `options` are those of `budget`.
   ## - `j2UnsupportedFeature` for one of `LayoutUnsupportedFeatures`, named in `feature`.
   ## - `j2BadHeader` for a component whose style does not resolve, `j2InvalidRequest` for one with
-  ##   fewer levels than the reduction, `j2UnsupportedFeature` for a Part 2 wavelet.
-  ## - `j2LimitReached` for more work than the budget has left.
+  ##   fewer levels than the reduction, `j2UnsupportedFeature` for a Part 2 wavelet,
+  ##   `j2LimitReached` for more work than the budget has left. Components are checked in turn,
+  ##   and the first failure ends the plan.
+  ##
+  ## With a reduction, a region narrower than 2^reduce can hold no sample: the status is j2Ok and
+  ## the output empty.
   ##
   ## `plan` is filled as well on `j2LimitReached` and `j2UnsupportedFeature`, so that the output of
   ## a refused picture can be told. Other failures leave it unchanged.

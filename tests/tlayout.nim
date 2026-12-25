@@ -2,7 +2,11 @@
 ## code-blocks of a tile-component, that no memory is charged, and what is refused.
 ## Without layout.nim the import fails. Seen to fail with the checks of layout.nim taken out one
 ## at a time, except four status checks whose failure the next step finds again. Also seen to fail
-## with the reaches of the two wavelets swapped, and with the memory of a tile charged by `plan`.
+## with the reaches of the two wavelets swapped, with the memory of a tile charged by `plan`, with
+## the precinct exponents of another resolution or axis, with the block's sides swapped, with a
+## region's height clipped by the image's spare width, with the side limits checked before the
+## region or after the features, with the plan left unfilled on a side limit, and without the
+## refusal of a spacing in `tileComponent`.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, layout, tables, types]
@@ -195,6 +199,33 @@ proc countBlocks(tc: TileComponent): int64 =
               inc result
       doAssert covered == window.area, "The needed blocks hold the whole window"
 
+proc testPartitionSizes() =
+  # Each resolution and axis has its own precinct exponent, and a block is 8 wide and 4 high.
+  let canvas = oneTile(rect(0, 0, 100, 60))
+  var params = coding(2, wave53)
+  params.blockWidth = 3
+  params.blockHeight = 2
+  params.precincts[0] = Precinct(x: 4, y: 3)
+  params.precincts[1] = Precinct(x: 5, y: 4)
+  params.precincts[2] = Precinct(x: 6, y: 5)
+  let styles = styled(params)
+  let tc = planned(canvas, styles).component(canvas, styles)
+  # The resolutions are 25 by 15, 50 by 30 and 100 by 60; precincts 16 by 8, 32 by 16 and 64 by 32.
+  # A band above resolution 0 has half of a precinct: 16 by 8 and 32 by 16.
+  const expected = [(2'i64, 2'i64, 2'i64, 2'i64), (2, 2, 2, 2), (2, 2, 4, 4)]
+  for r, (columns, rows, across, down) in expected:
+    var precincts: PrecinctGrid
+    doAssert tc.precinctGrid(r, precincts) == j2Ok
+    doAssert precincts.size.columns == columns and precincts.size.rows == rows,
+      "Precincts of resolution " & $r
+    var blocks: CodeBlockGrid
+    var touched: Rect
+    let band = if r == 0: LL else: HL
+    doAssert tc.codeBlocksTouched(precincts, r, band, 0, blocks, touched) == j2Ok
+    doAssert touched == rect(0, 0, across, down), "Blocks of resolution " & $r
+  # LL has 4 by 4 blocks, each of the three bands of resolution 1 too, and of resolution 2 7 by 8.
+  doAssert tc.countBlocks == 16 + 3 * 16 + 3 * 56
+
 proc testCorners() =
   const image = Rect(x0: 5, y0: 3, x1: 18, y1: 14)
   let canvas = oneTile(image)
@@ -278,6 +309,13 @@ proc testRegions() =
     J2kOptions(region: J2kRect(x: 11, y: 9, width: high(int64), height: high(int64))),
   )
   doAssert clipped.region == rect(16, 12, 18, 14), "A region is clipped to the image"
+  # The image has two columns and seven rows to spare here.
+  let uneven = planned(
+    canvas,
+    styles,
+    J2kOptions(region: J2kRect(x: 11, y: 4, width: high(int64), height: high(int64))),
+  )
+  doAssert uneven.region == rect(16, 7, 18, 14), "Each axis is clipped by its own side"
   let point =
     planned(canvas, styles, J2kOptions(reduce: 1, region: J2kRect(width: 1, height: 1)))
   doAssert point.output == rect(3, 2, 3, 2),
@@ -334,6 +372,43 @@ proc testRefusals() =
   checkRefused(sparse, styles, j2fSubsampling)
   checkRefused(oneTile(image), styled(coding(1, wavePart2)), j2fPart2AnnexA)
 
+proc testOrderOfOutcomes() =
+  # Each picture has two things wrong, and the one that `plan` promises to tell first wins.
+  let image = rect(0, 0, 16, 16)
+  let styles = styled(coding(1, wave53))
+  let outside = J2kRect(x: 16, y: 0, width: 1, height: 1)
+  doAssert status(oneTile(image, components = 0), styles, J2kOptions(region: outside)) ==
+    j2BadHeader
+  doAssert status(oneTile(image), styles, J2kOptions(region: outside, maxWidth: 1)) ==
+    j2InvalidRequest, "The region comes before the limits"
+  var tiles = oneTile(image)
+  tiles.tileWidth = 8
+  var budget = budgetOf(Unlimited)
+  var made: Plan
+  var feature: J2kFeature
+  for options in [J2kOptions(maxWidth: 15), J2kOptions(maxHeight: 15)]:
+    made = Plan()
+    doAssert plan(tiles, styles, options, budget, made, feature) == j2LimitReached,
+      "The limits come before the features"
+    doAssert made.output == image, "A picture past a side limit can still be described"
+  made = Plan(reduce: 7)
+  doAssert plan(tiles, styles, J2kOptions(maxWidth: -1), budget, made, feature) ==
+    j2InvalidRequest
+  doAssert made.reduce == 7, "A bad request leaves the plan unchanged"
+  checkRefused(tiles, CodingSet(), j2fMultipleTiles)
+
+  # Resolving a style takes work.
+  var idle: Budget
+  doAssert initBudget(Unlimited, 0, 0, idle) == j2Ok
+  made = Plan()
+  doAssert plan(oneTile(image), styles, J2kOptions(), idle, made, feature) ==
+    j2LimitReached
+  doAssert made.output == image
+  var tc: TileComponent
+  doAssert planned(oneTile(image), styles).tileComponent(
+    oneTile(image), styles, 0, 0, idle, tc, feature
+  ) == j2LimitReached
+
 proc testQueries() =
   let canvas = oneTile(rect(0, 0, 16, 16))
   let styles = styled(coding(2, wave53))
@@ -365,9 +440,21 @@ proc testQueries() =
   doAssert tc.codeBlocksTouched(precincts, 1, HL, 1, blocks, touched) == j2InvalidRequest,
     "No such precinct"
 
+  # A plan that was refused is filled, and may still be asked.
+  var sparse = oneTile(rect(0, 0, 16, 16), components = 3)
+  sparse.components[2] = Component(dx: 2, dy: 1, precision: 8)
+  for spacing in [(2'i64, 1'i64), (1'i64, 2'i64)]:
+    (sparse.components[2].dx, sparse.components[2].dy) = spacing
+    feature = j2fUnspecified
+    tc = TileComponent(resolution: 7)
+    doAssert made.tileComponent(sparse, styles, 0, 2, budget, tc, feature) ==
+      j2UnsupportedFeature
+    doAssert feature == j2fSubsampling and tc.resolution == 7
+
 testWorkedExample()
 testNoMemoryCharged()
 testFewestLevels()
+testPartitionSizes()
 testCorners()
 testReducedCost()
 testCornerCost()
@@ -377,4 +464,5 @@ testReductions()
 testSourceLimits()
 testBadHeaders()
 testRefusals()
+testOrderOfOutcomes()
 testQueries()
