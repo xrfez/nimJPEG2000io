@@ -73,6 +73,11 @@ type
     channelDefinitions*: Span ## cdef
     resolution*: Span ## res, a box that holds others
 
+func recorded*(span: Span): bool {.inline, raises: [].} =
+  ## Whether a box's content was recorded. No content starts at offset 0, where the
+  ## signature box stands.
+  span.offset > 0
+
 func declaredLen(box: Box): uint64 =
   ## The length of the content by the box's header, also where the data ends before it.
   uint64(box.content.len) + box.missing
@@ -211,8 +216,7 @@ proc chooseColour(
       colour = candidate
 
 func recordOnce(span: var Span, content: Span) =
-  # No content starts at 0, where the signature box stands.
-  if span.offset == 0:
+  if not span.recorded:
     span = content
 
 proc recordChild(

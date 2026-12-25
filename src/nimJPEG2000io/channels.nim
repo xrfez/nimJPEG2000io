@@ -1,6 +1,7 @@
 ## Lists the channels of a picture: the component or palette column each one comes from, and
 ## the colour or opacity it holds (T.800 I.5.3.4 to I.5.3.6).
 
+import std/tables
 import ./[budget, grid, jp2, source, types]
 
 const
@@ -32,20 +33,20 @@ type
     offset*: int64 ## First byte of the column's value in a palette entry.
     depth*: int64
       ## Bits per sample, including the sign bit: the column's, or else the component's.
-    signed*: bool
+    signed*: bool ## Whether samples are signed: the column's, or else the component's.
 
   Palette* = object
     ## The layout of a palette whose values stay in the file, one entry after another. Each
     ## value takes the whole bytes its depth needs, big-endian, and lies in their low bits.
     entries*: int64 ## 1 to 1024, or 0 without a palette.
     entryBytes*: int64 ## Bytes from one entry to the next.
-    values*: Span
+    values*: Span ## The entries' bytes in the caller's data.
 
   Channels* = object ## The channels of a picture, numbered from 0.
     sources*: seq[ChannelSource] ## One for each channel.
     definitions*: seq[J2kChannel]
       ## What the channels are: one row or more for each, in no fixed order.
-    palette*: Palette
+    palette*: Palette ## The palette the sources' columns lie in.
 
   Column = object
     offset, depth: int64
@@ -54,9 +55,6 @@ type
   Columns = object
     count: int
     list: array[MaxColumns, Column]
-
-func recorded(box: Span): bool =
-  box.offset > 0
 
 func tooShort(status: J2kStatus): J2kStatus =
   ## A recorded box is whole, so data that ends inside it means that its length is wrong.
@@ -219,15 +217,20 @@ func definition(index, kind, association: uint16): J2kChannel =
     else: j2chUnspecified
   J2kChannel(index: int64(index), kind: meaning, association: association)
 
-func claim(taken: var array[bool, set[uint16]], row: J2kChannel): bool =
-  ## Whether no row before this one gave the same colour, or an opacity for it. T.800
+type Claims = Table[(bool, uint16), (int64, J2kChannelKind)]
+  ## The channel that holds a colour, or an opacity for it, keyed by whether it is one.
+
+func claim(taken: var Claims, row: J2kChannel): bool =
+  ## Whether no other channel has the colour of this row, or an opacity for it. T.800
   ## I.5.3.6 allows one of each, except where the type or the association is not specified.
+  ## A row said twice still names one channel.
   if row.kind == j2chUnspecified or row.association == NoAssociation:
     result = true
   else:
-    let opacity = row.kind != j2chColour
-    result = row.association notin taken[opacity]
-    taken[opacity].incl row.association
+    let
+      holder = (row.index, row.kind)
+      key = (row.kind != j2chColour, row.association)
+    result = taken.mgetOrPut(key, holder) == holder
 
 proc readDefinitions(
     data: openArray[byte],
@@ -252,7 +255,7 @@ proc readDefinitions(
     var
       list = newSeqOfCap[J2kChannel](int(rows) + channels)
       described: set[uint16]
-      taken: array[bool, set[uint16]]
+      taken: Claims
     for _ in 0 ..< int(rows):
       var index, kind, association = 0'u16
       # None of these can fail: the box holds all rows.
@@ -389,12 +392,14 @@ proc readChannels*(
   ## has no bound.
   ##
   ## Component depths and signs are the codestream's, so the bpcc box is never looked at. A
-  ## channel that the cdef box leaves out is unspecified, and so is one of a reserved type.
+  ## channel that the cdef box leaves out stays unspecified, whatever colours are left over,
+  ## and so is one of a reserved type. A cdef row that repeats another is listed again.
   ## Whether the colour space has a channel's colour, and whether an opacity channel is
   ## unsigned as T.800 I.5.3.6 wants it, is not checked.
   ##
   ## Costs one unit of work a palette column, a channel and a definition, and the memory of
-  ## the two lists. Both are charged once a box is known to hold what it claims.
+  ## the two lists. Both are charged once a box is known to hold what it claims; a cdef box
+  ## is charged its rows and one more for each channel.
   ##
   ## - `j2UnsupportedFeature`: `channels` is complete, but decoding it takes `feature`, one of
   ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several

@@ -2,7 +2,7 @@
 ## here: the least and most entries of a palette, its columns, their depths and its length, a
 ## palette without cmap, the length of cmap, the component, the column and the way of an entry,
 ## the rows of cdef, their number against the box and their channel, one channel a colour, one
-## opacity of either sort, what those two rules leave out, each of the two opacity refusals
+## opacity of either sort, a row said twice, what those rules leave out, each of the two opacity refusals
 ## and their place after the others, channels and colours past the last
 ## number, the number of colours of each colour space and the least length of a profile, a
 ## bare codestream, each charge, each refused feature, and the reset of the list.
@@ -409,9 +409,17 @@ block badDefinitions:
     (@[(0, 0, 0), (1, 0, 0)], "two colour channels for the picture"),
     (@[(0, 1, 0), (1, 1, 0)], "two opacities for the picture"),
     (@[(0, 1, 2), (1, 2, 2)], "both sorts of opacity for one colour"),
-    (@[(0, 0, 1), (0, 0, 1)], "the same row twice"),
+    (@[(0, 0, 1), (0, 0, 1), (1, 0, 1)], "a repeat, then another channel"),
+    (@[(0, 1, 2), (0, 2, 2)], "one channel with both sorts of opacity"),
   ]:
     bad(Boxes(cdef: cdef(rows)), two, message)
+  # A row said twice names one channel for its pair, and both stay in the list.
+  doAssert sound(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 1)])), canvas(8)).definitions ==
+    @[colour(0, 1), colour(0, 1)]
+  let opaque =
+    refused(Boxes(cdef: cdef([(0, 0, 1), (1, 1, 0), (1, 1, 0)])), two, j2fOpacity)
+  doAssert opaque.definitions ==
+    @[colour(0, 1), row(1, j2chOpacity, 0), row(1, j2chOpacity, 0)]
   for rows in [
     @[(0, 0, None), (1, 0, None)], # No colour: any number of channels.
     @[(0, 1, None), (1, 2, None)],
