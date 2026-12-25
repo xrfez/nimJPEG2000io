@@ -439,6 +439,23 @@ block treeMemory:
       doAssert releaseTree(tree, probe) == j2Ok
       break
   doAssert nodeBytes > 0
+  doAssert nodeBytes == NodeBytes
+  for (width, height, count) in [
+    (1, 1, 1), (5, 3, 24), (3, 5, 24), (1, 5, 11), (8, 8, 85)
+  ]:
+    var nodes = -1'i64
+    doAssert treeNodes(width, height, nodes) == j2Ok
+    doAssert nodes == count, "nodes of all levels"
+    b = makeBudget(memory = nodes * NodeBytes)
+    doAssert initTree(width, height, b, tree) == j2Ok, "the count is what a tree takes"
+    doAssert charge(b, costMemory, 1) == j2LimitReached
+    doAssert releaseTree(tree, b) == j2Ok
+  var nodes = -1'i64
+  doAssert treeNodes(0, 1, nodes) == j2InvalidRequest, "zero width has no nodes"
+  doAssert treeNodes(1, -1, nodes) == j2InvalidRequest, "negative height has no nodes"
+  doAssert treeNodes(high(int64), 2, nodes) == j2LimitReached, "uncountable nodes"
+  doAssert nodes == -1
+
   b = makeBudget(memory = 24 * nodeBytes - 1)
   doAssert initTree(5, 3, b, tree) == j2LimitReached,
     "charge all levels, including odd parents"

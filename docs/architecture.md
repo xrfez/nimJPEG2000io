@@ -26,6 +26,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
 - `order.nim` walks the packets of a tile lazily in layer, resolution, component, position order.
+- `packets.nim` reads the packet headers of a tile and keeps where the bytes of each needed code-block lie.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs, and the memory of a tile.

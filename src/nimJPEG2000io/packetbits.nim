@@ -25,6 +25,8 @@ type
     nodes: seq[Node]
     leaves, depth: int
 
+const NodeBytes* = sizeof(Node) ## Memory of one tag tree node.
+
 proc initBits*(
     data: openArray[byte], span: Span, bits: var Bits
 ): J2kStatus {.raises: [].} =
@@ -125,6 +127,20 @@ proc treeLayout(
     h = h div 2 + h mod 2
   result = j2Ok
 
+func treeNodes*(width, height: int64, nodes: var int64): J2kStatus {.raises: [].} =
+  ## Counts the nodes of a tree with positive dimensions. `initTree` charges `NodeBytes` for
+  ## each, and nothing else. A tree that cannot be allocated returns `j2LimitReached`.
+  if width <= 0 or height <= 0:
+    result = j2InvalidRequest
+  else:
+    var
+      levels: array[MaxLevels, Level]
+      count: int64
+      depth: int
+    result = treeLayout(width, height, levels, depth, count)
+    if result == j2Ok:
+      nodes = count
+
 proc linkParents(nodes: var openArray[Node], levels: openArray[Level], depth: int) =
   for level in 0 ..< depth - 1:
     let
@@ -140,7 +156,7 @@ proc linkParents(nodes: var openArray[Node], levels: openArray[Level], depth: in
 proc initTree*(
     width, height: int64, budget: var Budget, tree: var Tree
 ): J2kStatus {.raises: [].} =
-  ## Allocates a tree with positive dimensions after reserving memory for every level.
+  ## Allocates a tree with positive dimensions after reserving memory for its `treeNodes`.
   ## The tree must be empty. A refused request preserves the tree and budget.
   if width <= 0 or height <= 0 or tree.nodes.len != 0:
     result = j2InvalidRequest
@@ -151,7 +167,7 @@ proc initTree*(
       depth: int
     result = treeLayout(width, height, levels, depth, count)
     if result == j2Ok:
-      result = budget.charge(costMemory, count * sizeof(Node))
+      result = budget.charge(costMemory, count * NodeBytes)
       if result == j2Ok:
         tree = Tree(
           nodes: newSeq[Node](int(count)), leaves: int(width * height), depth: depth
@@ -160,13 +176,14 @@ proc initTree*(
 
 proc clear*(tree: var Tree) {.raises: [].} =
   ## Forgets all decoded values while retaining the shape, storage, and reservation.
+  ## Charges no work.
   for node in tree.nodes.mitems:
     node.lower = 0
     node.known = false
 
 proc releaseTree*(tree: var Tree, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the tree and returns its storage charge to the budget used by `initTree`.
-  result = budget.releaseMemory(int64(tree.nodes.len) * sizeof(Node))
+  result = budget.releaseMemory(int64(tree.nodes.len) * NodeBytes)
   if result == j2Ok:
     tree = Tree()
 
