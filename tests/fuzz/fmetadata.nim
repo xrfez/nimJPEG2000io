@@ -1,9 +1,9 @@
-## libFuzzer target for the resolutions and the XML, UUID, label and association boxes. Six bytes of options come first:
-## the work limit, how the input is wrapped (its two low bits are the form of the file, the
-## third puts a sound signature and file type box before it), where the file is cut for a
-## second look, and the offset (two bytes) and the length of the content that is read as a
-## 'res ' box and walked as an association box. The remaining bytes hold the file. Every
-## association box that a walk gives is walked too.
+## libFuzzer target for the resolutions and the XML, UUID, label and association boxes. Six
+## bytes of options come first: the work limit, how the input is wrapped (its two low bits
+## are the form of the file, the third puts a sound signature and file type box before it),
+## where the file is cut for a second look, and the offset (two bytes) and the length of the
+## content that is read as a 'res ' box and walked as an association box. The remaining bytes
+## hold the file. Every association box that a walk gives is walked too.
 ##
 ## Build (clang) and run from the project's root. An empty corpus will do:
 ##   nim c --cc:clang --panics:on --noMain:on -d:useMalloc -d:noSignalHandler
@@ -103,25 +103,25 @@ proc walk(data: openArray[byte], form: J2kWrapper, work: int64): Walked =
   if form == j2wCodestream:
     doAssert result == Walked()
 
-proc walkInside(data: openArray[byte], first: seq[Span], work: int64) =
+proc walkInside(data: openArray[byte], first: seq[MetadataBox], work: int64) =
   ## Walks the associations of `first` and all that they hold, on one budget.
   var
     budget = workBudget(work)
     waiting = first
     boxes = 0'i64
   while waiting.len > 0:
-    let content = waiting.pop
+    let parent = waiting.pop
     var cursor: MetadataCursor
-    let started = initMetadataCursor(data, content, cursor)
-    let got = drain(data, cursor, content, false, budget)
+    let started = initMetadataCursor(data, parent, cursor)
+    let got = drain(data, cursor, parent.data, false, budget)
     if started != j2Ok:
       doAssert got == Walked(), "a refused start leaves a walk that is over"
     else:
       # A header takes 8 bytes, so no box holds itself.
       for item in got.items:
         if item.kind == mkAssociation:
-          doAssert item.data.len <= content.len - 8
-          waiting.add item.data
+          doAssert item.data.len <= parent.data.len - 8
+          waiting.add item
     boxes += got.items.len
   doAssert boxes <= work
 
@@ -143,13 +143,13 @@ proc testOneInput(
 
     let whole = walk(file, form, Ample)
     doAssert whole.status != j2LimitReached
-    var associations: seq[Span] = @[]
+    var associations: seq[MetadataBox] = @[]
     for item in whole.items:
       if item.kind == mkAssociation:
-        associations.add item.data
+        associations.add item
     walkInside(file, associations, Ample)
     walkInside(file, associations, work)
-    walkInside(file, @[content], work)
+    walkInside(file, @[MetadataBox(kind: mkAssociation, data: content)], work)
 
     let limited = walk(file, form, work)
     doAssert limited.status in {whole.status, j2LimitReached}

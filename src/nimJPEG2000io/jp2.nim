@@ -144,9 +144,11 @@ proc readImageHeader(
     data: openArray[byte], box: Box, header: var ImageHeader
 ): J2kStatus {.raises: [].} =
   # T.800 I.5.3.1. The values are not judged: the codestream has its own, and those count.
-  if box.kind != ImageHeaderBox or box.declaredLen != ImageHeaderLen:
+  let shortOfData = box.toEnd and box.declaredLen < ImageHeaderLen
+  if box.kind != ImageHeaderBox or
+      (box.declaredLen != ImageHeaderLen and not shortOfData):
     result = j2BadBox
-  elif box.missing > 0:
+  elif box.missing > 0 or shortOfData:
     result = j2CutData
   else:
     var reader: Cursor
@@ -230,6 +232,8 @@ proc recordChild(
     case box.kind
     of ColourBox:
       result = chooseColour(data, box.content, wrapper.colour)
+      if result == j2BadBox and box.toEnd:
+        result = j2CutData # Nothing says that the file holds all of it.
     of BitDepthsBox:
       wrapper.bitDepths.recordOnce(box.content)
     of PaletteBox:
@@ -260,8 +264,12 @@ proc readHeaderBoxes(
         result = readImageHeader(data, box, wrapper.header)
         imageHeaderRead = true
   if result == j2CutData and parent.missing == 0:
-    # Nothing is cut inside a whole parent: its children have simply ended.
-    result = if imageHeaderRead: j2Ok else: j2BadBox
+    # Nothing is cut inside a whole parent: its children have simply ended. One that runs to
+    # the end of the file ends the walk over the file too, which then finds no codestream.
+    if imageHeaderRead:
+      result = j2Ok
+    elif not parent.toEnd:
+      result = j2BadBox
 
 proc walkBoxes(
     data: openArray[byte],

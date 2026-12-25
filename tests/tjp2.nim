@@ -4,6 +4,7 @@
 ## list, the refusal of JPX alone and its name, the place and length of ihdr, the lengths of a
 ## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
 ## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
+## A jp2h that runs to the end of the file and lacks ihdr, and an ihdr and a colr that do so.
 ## Also the brand word, the walk of a file of another brand, its limit and its dropped codestream.
 ## With the check for the end of the file removed the walk never ends, so this file runs out of
 ## time.
@@ -153,6 +154,22 @@ block everyPrefix:
       if status == j2Ok:
         doAssert wrapper.codestream == Span(offset: content, len: len - content)
         doAssert wrapper.cut == (len < data.len and not toEnd), $len
+
+block headerToTheEnd:
+  # A jp2h box without a length holds the rest of the file, so there is no codestream. At
+  # whatever byte it ends, that is cut data and no bad box (T.800 I.4).
+  let before = Signature & FileType
+  for last in [Grey, lastBox("colr", Grey[8 .. ^1]), lastBox("cdef", "\x00\x00")]:
+    let data = before & lastBox("jp2h", ImageHeader & last)
+    for len in 0 .. data.len:
+      discard refused(data[0 ..< len], j2CutData)
+    doAssert (refused(data, j2CutData).colour.number == 17) == (last[4 .. 7] == "colr")
+  let endless = before & lastBox("jp2h", lastBox("ihdr", ImageHeader[8 .. ^1]))
+  for len in 0 .. endless.len:
+    doAssert (refused(endless[0 ..< len], j2CutData).header.height == 9) ==
+      (len == endless.len), $len
+  discard refused(endless & "\x00", j2BadBox) # An ihdr that is too long stays bad.
+  discard refused(before & lastBox("jp2h", Grey), j2BadBox)
 
 block fileTypes:
   const Jpx = "jpx " & be(0, 4)

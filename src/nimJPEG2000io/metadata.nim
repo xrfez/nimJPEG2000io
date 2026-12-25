@@ -1,6 +1,6 @@
 ## Reads what a JP2 file says beside the picture: its resolutions, and its XML, UUID and
-## association boxes one at a time. Nothing here decides whether the picture can be decoded. Spans are byte
-## ranges within the caller's buffer.
+## association boxes one at a time. Nothing here decides whether the picture can be decoded.
+## Spans are byte ranges within the caller's buffer.
 
 import std/[math, options]
 import ./[boxes, budget, source, types]
@@ -49,17 +49,20 @@ type
     data*: Span
       ## The content, for a UUID box what follows the id. Unchecked: a label should be UTF-8
       ## text, and is given as it is.
+    toEnd*: bool
+      ## The box has no length of its own: it runs to the end of the file, and nothing tells
+      ## whether the file is whole.
 
   MetadataCursor* = object
     ## A walk over the metadata boxes of a file, or of one association box. One that was
     ## never started is over.
     boxes: BoxCursor
     inside: bool # On the content of an association box, where a label counts too.
-    at: int64 # Where the header of the next box starts.
 
 func density(numerator, denominator: uint16, exponent: uint8): Density =
-  ## Takes a numerator and a denominator other than 0, and the exponent's byte. The division comes last, so
-  ## that a small exponent rounds only once. No step comes near the ends of float64.
+  ## Takes a numerator and a denominator other than 0, and the exponent's byte. The division
+  ## comes last, so that a small exponent rounds only once. No step comes near the ends of
+  ## float64.
   let
     signed = cast[int8](exponent) # Two's complement.
     power = pow(10.0, abs(float64(signed)))
@@ -109,8 +112,9 @@ proc readResolution*(
   ## Costs one unit of work a box inside it, up to the one that completes both resolutions.
   ## The only failure is `j2LimitReached`, which keeps what was read before it. Whatever is
   ## wrong with the box is no fault of the picture: a resolution whose box is too short or
-  ## has a numerator or a denominator of 0 is not there, and a bad length ends the reading. Of several boxes
-  ## of one sort the first that can be used counts, and bytes after the fields are ignored.
+  ## has a numerator or a denominator of 0 is not there, and a bad length ends the reading.
+  ## Of several boxes of one sort the first that can be used counts, and bytes after the
+  ## fields are ignored.
   resolutions = Resolutions()
   var
     cursor: BoxCursor
@@ -140,30 +144,30 @@ proc initMetadataCursor*(
     result = initBoxCursor(data, cursor.boxes)
 
 proc initMetadataCursor*(
-    data: openArray[byte], content: Span, cursor: var MetadataCursor
+    data: openArray[byte], association: MetadataBox, cursor: var MetadataCursor
 ): J2kStatus {.raises: [].} =
-  ## Starts a walk over the boxes inside an association box, whose `content` is the `data` of
-  ## an `mkAssociation` box that a walk over the same `data` gave. A walk does not go down by
-  ## itself: start one for each association box that is of interest, as deep as wanted.
+  ## Starts a walk over the boxes inside an `mkAssociation` box that a walk over the same
+  ## `data` gave. A walk does not go down by itself: start one for each association box that is
+  ## of interest. The file decides how deep they go, eight bytes a level: bound the depth, or
+  ## keep the cursors in a list instead of recursing.
   ##
-  ## A span that passes the end of `data` is `j2CutData`, a negative one `j2InvalidRequest`,
-  ## and the walk is then over.
-  cursor = MetadataCursor(inside: true, at: content.offset)
-  result = initBoxCursor(data, Box(content: content), cursor.boxes)
+  ## A box that passes the end of `data` is `j2CutData`, a negative offset or length
+  ## `j2InvalidRequest`, and the walk is then over.
+  cursor = MetadataCursor(inside: true)
+  result = initBoxCursor(
+    data, Box(content: association.data, toEnd: association.toEnd), cursor.boxes
+  )
 
-func uuidBox(data: openArray[byte], content: Span): MetadataBox =
-  ## Reads the content of a whole uuid box that holds its id (T.800 I.7.2).
+func uuidBox(data: openArray[byte], box: Box): MetadataBox =
+  ## Reads a whole uuid box that holds its id (T.800 I.7.2).
+  let content = box.content
   result = MetadataBox(
-    kind: mkUuid, data: Span(offset: content.offset + IdLen, len: content.len - IdLen)
+    kind: mkUuid,
+    data: Span(offset: content.offset + IdLen, len: content.len - IdLen),
+    toEnd: box.toEnd,
   )
   for i, value in result.id.mpairs:
     value = data[int(content.offset) + i]
-
-func runsToTheEnd(data: openArray[byte], start: int64): bool =
-  ## Whether the whole box header at `start` gives no length: LBox is 0 (T.800 I.4).
-  result = true
-  for i in 0 ..< 4:
-    result = result and data[int(start) + i] == 0
 
 proc next*(
     cursor: var MetadataCursor,
@@ -179,6 +183,10 @@ proc next*(
   ## and association boxes directly inside it. Boxes of other types, and boxes inside other
   ## boxes, are passed over, and nothing tells that they were there.
   ##
+  ## The first box of an association is the one that the others belong to (T.801 M.11.11).
+  ## Among the boxes passed over are the number list 'nlst', which often stands first and says
+  ## which codestream or layer is meant, and the grouping box 'grp ' with all that it holds.
+  ##
   ## A UUID box too short for its id is passed over like a box of another type (T.800 I.7.2
   ## lets a reader ignore any).
   ##
@@ -186,16 +194,16 @@ proc next*(
   ##
   ## - `j2Ok`: `item` is a whole box, or `done` is true and the walk is over.
   ## - `j2CutData`: the data ends inside a box, of whatever type. So does a UUID box that runs
-  ##   to the end of the file and is too short for its id.
-  ## - `j2BadBox`: a box length is not legal.
+  ##   to the end of the file and is too short for its id. A cut association box is not given,
+  ##   nor the whole boxes in it.
+  ## - `j2BadBox`: a box length is not legal, or passes the end of the association box.
   ## - `j2LimitReached`: `budget` refuses a box. The walk stands before that box and can go on
   ##   with another budget.
   ##
   ## The faults end the walk: `done` is true, and a further call gives `j2Ok` and no box.
   ## `item` changes only when a box is given.
   ##
-  ## A fault after the codestream does not concern the picture: do not make it the picture's
-  ## status.
+  ## No status of a walk is the picture's, wherever the box stands: `unwrap` tells that.
   var
     box: Box
     found = false
@@ -204,24 +212,22 @@ proc next*(
   while result == j2Ok and not found and not done:
     result = cursor.boxes.next(data, budget, box, done)
     if result == j2Ok and not done:
-      let start = cursor.at
-      cursor.at = box.content.offset + box.content.len
       case box.kind
       of XmlBox:
-        item = MetadataBox(kind: mkXml, data: box.content)
+        item = MetadataBox(kind: mkXml, data: box.content, toEnd: box.toEnd)
         found = true
       of AssociationBox:
-        item = MetadataBox(kind: mkAssociation, data: box.content)
+        item = MetadataBox(kind: mkAssociation, data: box.content, toEnd: box.toEnd)
         found = true
       of LabelBox:
         if cursor.inside:
-          item = MetadataBox(kind: mkLabel, data: box.content)
+          item = MetadataBox(kind: mkLabel, data: box.content, toEnd: box.toEnd)
           found = true
       of UuidBox:
         if box.content.len >= IdLen:
-          item = uuidBox(data, box.content)
+          item = uuidBox(data, box)
           found = true
-        elif runsToTheEnd(data, start):
+        elif box.toEnd:
           result = j2CutData # Nothing says that the file holds all of it.
       else:
         discard # T.800 I.8, and I.7.3 for uinf, which only tells where to read more.
