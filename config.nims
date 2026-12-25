@@ -2,7 +2,7 @@
 # -d:release is passed per task, never globally: a global define would make `nim test`
 # and `nim nimDebug` release builds. Never use --incremental:on (segfaults on Nim 2.4.x).
 
-import std/os
+import std/[os, strutils]
 
 switch("outdir", "bin")
 
@@ -40,18 +40,42 @@ proc namesAfter(task: string): string =
   for i in 1 .. paramCount():
     if seen:
       result.add " " & quoteShell(paramStr(i))
-    elif paramStr(i) == task:
+    elif cmpIgnoreStyle(paramStr(i), task) == 0: # as nim finds a task: `testrelease` too
       seen = true
 
-task test, "Run the test suite (tests/t*.nim, in parallel; names narrow it)":
-  selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim" &
-    namesAfter("test")
+proc runTests(args: string) =
+  ## Builds and runs tests/tester.nim with `args`. Exits as the tester does: 1 when a file
+  ## failed, 2 when the arguments are wrong.
+  # A program and a compiler cache of the tasks' own, in this checkout: neither a build of the
+  # tester by hand nor another checkout touches them.
+  let exe = "bin" / "tester-task".addFileExt(ExeExt)
+  let cache = "bin" / "tester-task-cache"
+  # nimBetterRun: an unchanged tester is not linked again, which would pull the program out
+  # from under another `nim test` that is running it.
+  selfExec "c -d:nimBetterRun --hints:off --warnings:off --nimcache:" & cache & " -o:" & exe &
+    " tests/tester.nim"
+  try:
+    exec exe & args
+  except OSError:
+    # `exec` does not tell the exit code, so the tester is asked about the arguments.
+    let badArgs = gorgeEx(exe & args & " --check-args").exitCode == 2
+    quit(if badArgs: 2 else: 1)
+
+task test, "Run the tests: every tests/t*.nim, in parallel (names narrow it)":
+  runTests namesAfter("test")
+
+task testRelease, "Run the tests in -d:release and -d:danger builds (names narrow it)":
+  # The task's own --flags come last, here and in `asan`: for the compiler a later flag wins.
+  let names = namesAfter("testRelease")
+  runTests names & " --flags:-d:release"
+  runTests names & " --flags:-d:danger"
 
 task asan, "Run the tests under AddressSanitizer (clang; names narrow it)":
-  selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim " &
-    "--flags:'--cc:clang -d:useMalloc -d:noSignalHandler --debugger:native " &
-    "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address'" &
-    namesAfter("asan")
+  runTests namesAfter("asan") & " " &
+    quoteShell(
+      "--flags:--cc:clang -d:useMalloc -d:noSignalHandler --debugger:native " &
+        "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address"
+    )
 
 task fmt, "Format every Nim file with nph (only when no one is editing them)":
   exec "nph src tests tools"
