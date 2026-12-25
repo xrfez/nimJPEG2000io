@@ -232,6 +232,7 @@ proc countKnown(
 ) =
   ## Finds how many planes each coefficient has (T.800 D.2.1). The passes that began the last
   ## plane without its cleanup pass reached only some coefficients.
+  # The last pass was: 1 cleanup, 2 significance propagation, 0 refinement (passes mod 3)
   let
     whole = uint16(zeroPlanes + (passes + 2) div 3)
     propagated = passes mod 3 == 2
