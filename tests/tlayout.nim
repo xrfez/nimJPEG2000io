@@ -1,9 +1,8 @@
 ## Checks the plan of a request: the region and its reduction, the band windows, precincts and
-## code-blocks of a tile-component, the memory of a tile, and what is refused.
+## code-blocks of a tile-component, that no memory is charged, and what is refused.
 ## Without layout.nim the import fails. Seen to fail with the checks of layout.nim taken out one
 ## at a time, except four status checks whose failure the next step finds again. Also seen to fail
-## with the reaches of the two wavelets swapped, with the plane sized by the highest resolution
-## only, and with the memory charged one byte short.
+## with the reaches of the two wavelets swapped, and with the memory of a tile charged by `plan`.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, layout, tables, types]
@@ -85,44 +84,28 @@ proc testWorkedExample() =
   doAssert low.resolution == 0 and low.window == half.output
   doAssert low.windowOf(0, LL) == half.output and low.windowOf(1, LH) == Rect(),
     "Only the low band is needed at half size"
-  # Five coefficients and the five samples made of them. No column is lifted.
-  doAssert half.memory == TileMemory(coefficients: 5, planes: 5, column: 0, bytes: 80)
 
   let whole = planned(canvas, styles)
   doAssert whole.output == rect(0, 0, 1, 9)
   let full = whole.component(canvas, styles)
   doAssert full.windowOf(0, LL) == rect(0, 0, 1, 5)
   doAssert full.windowOf(1, LH) == rect(0, 0, 1, 4)
-  doAssert full.synthesisWindow(1) == whole.output
-  doAssert whole.memory == TileMemory(coefficients: 9, planes: 9, column: 9, bytes: 216)
 
-proc testMemoryLimit() =
-  let canvas = oneTile(rect(0, 0, 1, 9))
-  let styles = styled(coding(1, wave53))
+proc testNoMemoryCharged() =
+  # The stages that allocate charge their own memory: a plan must not charge it twice.
+  let canvas = oneTile(rect(0, 0, 20_000, 20_000))
+  var budget = budgetOf(0)
   var made: Plan
   var feature: J2kFeature
-  var budget = budgetOf(216)
-  doAssert plan(canvas, styles, J2kOptions(), budget, made, feature) == j2Ok
-  doAssert budget.charge(costMemory, 1) == j2LimitReached, "The memory was charged"
-  doAssert budget.releaseMemory(made.memory.bytes) == j2Ok
+  doAssert plan(canvas, styled(coding(5, wave97)), J2kOptions(), budget, made, feature) ==
+    j2Ok, "A plan charges no memory"
 
-  made = Plan()
-  budget = budgetOf(215)
-  doAssert plan(canvas, styles, J2kOptions(), budget, made, feature) == j2LimitReached
-  doAssert made.output == rect(0, 0, 1, 9) and made.memory.bytes == 216,
-    "A picture past the limit can still be described"
-  doAssert budget.charge(costMemory, 215) == j2Ok, "A refused plan charges no memory"
-
-proc testComponentMemory() =
-  # Components are decoded one after the other, but their samples are all kept until the end.
+proc testFewestLevels() =
   let canvas = oneTile(rect(0, 0, 1, 9), components = 3)
   var styles = styled(coding(1, wave53))
   styles.main.components =
     @[ComponentCoding(id: 1, hasCoding: true, coding: coding(0, wave53))]
-  let made = planned(canvas, styles)
-  doAssert made.memory == TileMemory(coefficients: 9, planes: 27, column: 9, bytes: 360)
-  doAssert made.component(canvas, styles, 1).columnLength == 0,
-    "A component without levels lifts nothing"
+  doAssert status(canvas, styles) == j2Ok
   doAssert status(canvas, styles, J2kOptions(reduce: 1)) == j2InvalidRequest,
     "The component with the fewest levels bounds the reduction"
 
@@ -168,13 +151,6 @@ proc checkBand(tc: TileComponent, r: int, band: SubBand, xs, ys: AxisPoints) =
     doAssert points(window.x0, window.x1) == xs, "Columns of a band window"
     doAssert points(window.y0, window.y1) == ys, "Rows of a band window"
 
-func interleaved(axis: tuple[low, high: AxisPoints]): AxisPoints =
-  result = {}
-  for p in axis.low:
-    result.incl 2 * p
-  for p in axis.high:
-    result.incl 2 * p + 1
-
 proc checkWindows(tc: TileComponent, image, region: Rect, reduce: int, reach: int64) =
   # Follows each wanted sample down through the levels, with no use of the plan's own numbers.
   let levels = int(tc.style.coding.levels)
@@ -187,10 +163,6 @@ proc checkWindows(tc: TileComponent, image, region: Rect, reduce: int, reach: in
     tc.checkBand(r, HL, x.high, y.low)
     tc.checkBand(r, LH, x.low, y.high)
     tc.checkBand(r, HH, x.high, y.high)
-    let lifted = tc.synthesisWindow(r)
-    if xs != {} and ys != {}:
-      doAssert points(lifted.x0, lifted.x1) == interleaved(x), "Columns to lift"
-      doAssert points(lifted.y0, lifted.y1) == interleaved(y), "Rows to lift"
     xs = x.low
     ys = y.low
     step *= 2
@@ -242,6 +214,12 @@ proc testCorners() =
         checkWindows(tc, image, made.region, reduce, reach)
         discard countBlocks(tc)
 
+func windowSizes(tc: TileComponent): seq[tuple[width, height: int64]] =
+  for r in 0 .. tc.resolution:
+    for band in [LL, HL, LH, HH]:
+      let window = tc.windowOf(r, band)
+      result.add (window.x1 - window.x0, window.y1 - window.y0)
+
 proc testReducedCost() =
   for wavelet in [wave53, wave97]:
     let large = oneTile(rect(0, 0, 20_000, 20_000))
@@ -250,85 +228,32 @@ proc testReducedCost() =
     let smallStyles = styled(coding(1, wavelet))
     let reduced = planned(large, largeStyles, J2kOptions(reduce: 4))
     let whole = planned(small, smallStyles)
-    doAssert reduced.output == whole.output and reduced.memory == whole.memory,
+    doAssert reduced.output == whole.output
+    let far = reduced.component(large, largeStyles)
+    let near = whole.component(small, smallStyles)
+    doAssert far.windowSizes == near.windowSizes and far.countBlocks == near.countBlocks,
       "A reduced size costs what the small picture costs"
-    doAssert reduced.component(large, largeStyles).countBlocks ==
-      whole.component(small, smallStyles).countBlocks
 
 proc testCornerCost() =
   let canvas = oneTile(rect(0, 0, 20_000, 20_000))
   let styles = styled(coding(5, wave97))
   for (x, y) in [(0'i64, 0'i64), (19_900'i64, 19_900'i64), (9_950'i64, 9_950'i64)]:
     let options = J2kOptions(region: J2kRect(x: x, y: y, width: 100, height: 100))
-    let made = planned(canvas, styles, options)
-    # Four samples of margin on each side at the first level, and what they grow to below it.
-    doAssert made.memory.planes <= 108 * 108 and made.memory.column <= 108
-    doAssert made.memory.coefficients <= 120 * 120
-    doAssert made.component(canvas, styles).countBlocks <= 5 * 3 * 9 + 9
-
-proc testSmallWindowGrows() =
-  # The margins of one sample outgrow it: the lower levels need the larger plane.
-  let canvas = oneTile(rect(0, 0, 20_000, 20_000))
-  let styles = styled(coding(5, wave97))
-  let made = planned(
-    canvas, styles, J2kOptions(region: J2kRect(x: 9_999, y: 9_999, width: 1, height: 1))
-  )
-  let tc = made.component(canvas, styles)
-  doAssert tc.synthesisWindow(5).area == 81
-  var largest, tallest = 0'i64
-  for r in 0 .. 5:
-    let window = tc.synthesisWindow(r)
-    largest = max(largest, window.area)
-    tallest = max(tallest, window.y1 - window.y0)
-  doAssert largest > 81 and made.memory.planes == largest
-  doAssert tallest > 9 and made.memory.column == tallest
+    let tc = planned(canvas, styles, options).component(canvas, styles)
+    # Half the region and four samples of margin on each side at the first level.
+    for (width, height) in tc.windowSizes:
+      doAssert width <= 60 and height <= 60
+    doAssert tc.countBlocks <= 5 * 3 * 9 + 9
 
 proc testLargestPicture() =
   let canvas = oneTile(rect(0, 0, MaxSide, MaxSide))
   let reserved = getTotalMem()
   for levels in [0, 1, 32]:
     let styles = styled(coding(levels, wave53))
-    for memory in [DefaultMaxBytes, Unlimited]:
-      var budget = budgetOf(memory)
-      var made: Plan
-      var feature: J2kFeature
-      doAssert plan(canvas, styles, J2kOptions(), budget, made, feature) ==
-        j2LimitReached
-      doAssert made.output == canvas.image
+    doAssert planned(canvas, styles).output == canvas.image
   let point = planned(canvas, styled(coding(32, wave53)), J2kOptions(reduce: 32))
-  doAssert point.output == rect(0, 0, 1, 1) and point.memory.bytes == 16
+  doAssert point.output == rect(0, 0, 1, 1)
   doAssert getTotalMem() - reserved < 1 shl 20, "Nothing large was allocated"
-
-proc testCountsPastInt64() =
-  # One plane has 2^60 samples: their bytes, or the samples of 16 planes, pass an int64.
-  for components in [1, 16]:
-    let canvas = oneTile(rect(0, 0, 1 shl 30, 1 shl 30), components)
-    doAssert status(canvas, styled(coding(0, wave53))) == j2LimitReached
-
-  # Coefficients and samples each fit an int64, but not together.
-  let canvas = oneTile(rect(0, 0, MaxSide, 1'i64 shl 31))
-  var budget = budgetOf(Unlimited)
-  var made: Plan
-  var feature: J2kFeature
-  doAssert plan(canvas, styled(coding(0, wave53)), J2kOptions(), budget, made, feature) ==
-    j2LimitReached
-  doAssert made.memory == TileMemory(), "Counts that do not add up are not reported"
-
-  # A window past an int64 is not forgotten for the small ones after it.
-  var tc = TileComponent(resolution: 1)
-  tc.windows[0].count = 1
-  tc.windows[0].bands[0] = Band(rect: rect(0, 0, MaxSide, MaxSide), orientation: LL)
-  tc.windows[1] = BandTable(
-    count: 3,
-    bands: [
-      Band(rect: rect(0, 0, 1, 1), orientation: HL),
-      Band(rect: rect(0, 0, 1, 1), orientation: LH),
-      Band(rect: rect(0, 0, 1, 1), orientation: HH),
-    ],
-  )
-  var count = 5'i64
-  doAssert tc.coefficientCount(count) == j2LimitReached and count == 5
-  doAssert tc.planeCount(count) == j2LimitReached and count == 5
 
 proc testRegions() =
   let canvas = oneTile(rect(5, 3, 18, 14))
@@ -355,7 +280,7 @@ proc testRegions() =
   doAssert clipped.region == rect(16, 12, 18, 14), "A region is clipped to the image"
   let point =
     planned(canvas, styles, J2kOptions(reduce: 1, region: J2kRect(width: 1, height: 1)))
-  doAssert point.output == rect(3, 2, 3, 2) and point.memory.bytes == 0,
+  doAssert point.output == rect(3, 2, 3, 2),
     "A region between the samples of a reduced size has none"
 
 proc testReductions() =
@@ -425,7 +350,7 @@ proc testQueries() =
   tc = made.component(canvas, styles)
   doAssert tc.resolution == 1
   for r in [-1, 2, 3, 40]:
-    doAssert tc.synthesisWindow(r) == Rect() and tc.windowOf(r, HL) == Rect(),
+    doAssert tc.windowOf(r, HL) == Rect(),
       "Nothing is needed outside the planned resolutions"
   doAssert tc.windowOf(1, LL) == Rect() and tc.windowOf(0, HL) == Rect()
   # The packets of a resolution that is left out are still there, to be passed over.
@@ -441,14 +366,12 @@ proc testQueries() =
     "No such precinct"
 
 testWorkedExample()
-testMemoryLimit()
-testComponentMemory()
+testNoMemoryCharged()
+testFewestLevels()
 testCorners()
 testReducedCost()
 testCornerCost()
-testSmallWindowGrows()
 testLargestPicture()
-testCountsPastInt64()
 testRegions()
 testReductions()
 testSourceLimits()

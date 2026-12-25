@@ -30,6 +30,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs, and the memory of a tile.
+- `layout.nim` plans a request: the tiles, band windows, precincts and blocks it needs.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is

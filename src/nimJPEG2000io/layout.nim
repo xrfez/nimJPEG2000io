@@ -1,26 +1,16 @@
-## Plans a request: the part of each tile-component to decode, and the memory a tile takes.
+## Plans a request: the part of each tile-component to decode.
 ## Nothing is decoded and no sample memory is allocated here. A plan does not grow with the
-## picture: it answers for one tile and component at a time, when asked.
+## picture: it answers for one tile and component at a time, when asked. No memory is counted
+## here: a module that allocates counts and charges its own, and the module that runs a tile
+## adds the counts up.
 
 import ./[budget, coding, grid, lift53, lift97, tables, types]
 
-const
-  LayoutUnsupportedFeatures* = {j2fMultipleTiles, j2fSubsampling, j2fPart2AnnexA}
-    ## Pictures that `plan` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
-    ## define its filter.
-  CoefficientBytes* = 8
-    ## Bytes of one coefficient or sample while a tile is decoded: an int64 or a float64.
+const LayoutUnsupportedFeatures* = {j2fMultipleTiles, j2fSubsampling, j2fPart2AnnexA}
+  ## Pictures that `plan` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
+  ## define its filter.
 
 type
-  TileMemory* = object
-    ## What decoding one tile allocates for its coefficients and samples. Components are decoded
-    ## one after the other, and the samples of all are kept until the tile is written out.
-    ## Packet headers, code-block bytes and the block decoder's state are not in it.
-    coefficients*: int64 ## The largest `coefficientCount` of a component.
-    planes*: int64 ## The sum of `planeCount` over the components.
-    column*: int64 ## The largest `columnLength` of a component.
-    bytes*: int64 ## All of the above together, in bytes.
-
   Plan* = object ## A request that was checked against the headers.
     region*: Rect
       ## The wanted part of the image, clipped to it, on the full-size reference grid.
@@ -28,7 +18,6 @@ type
     output*: Rect
       ## The region on the reduced reference grid. Empty when the region lies between its points.
     tiles*: TileRange ## The tiles the region touches.
-    memory*: TileMemory ## The memory of a tile. All zero when it was not worked out.
 
   TileComponent* = object ## What a request needs of one tile-component.
     style*: Style
@@ -46,59 +35,6 @@ func windowOf*(tc: TileComponent, r: int, band: SubBand): Rect {.raises: [].} =
     for i in 0 ..< tc.windows[r].count:
       if tc.windows[r].bands[i].orientation == band:
         result = tc.windows[r].bands[i].rect
-
-func synthesisWindow*(tc: TileComponent, r: int): Rect {.raises: [].} =
-  ## Returns the interleaved samples that the synthesis of resolution `r` works on: the needed
-  ## ones and the wavelet's reach around them, in the resolution's coordinates. At resolution
-  ## zero it is the window of LL. Empty for a resolution that is not decoded.
-  if r == 0:
-    result = tc.windowOf(0, LL)
-  else:
-    # T.800 B-15. HL and LH each hold one half of every bound, rounded up in one of them and
-    # down in the other, so their sum is the bound that was split.
-    let hl = tc.windowOf(r, HL)
-    let lh = tc.windowOf(r, LH)
-    result =
-      Rect(x0: hl.x0 + lh.x0, y0: hl.y0 + lh.y0, x1: hl.x1 + lh.x1, y1: hl.y1 + lh.y1)
-
-func area(r: Rect, count: var int64): J2kStatus =
-  checkedMul(r.x1 - r.x0, r.y1 - r.y0, count)
-
-func coefficientCount*(tc: TileComponent, count: var int64): J2kStatus {.raises: [].} =
-  ## Counts the coefficients in all band windows of a component.
-  ## Returns `j2LimitReached` beyond int64.
-  var total = 0'i64
-  result = j2Ok
-  for table in tc.windows:
-    for i in 0 ..< table.count:
-      var size = 0'i64
-      result = area(table.bands[i].rect, size)
-      if result == j2Ok:
-        result = checkedAdd(total, size, total)
-      if result != j2Ok:
-        return
-  count = total
-
-func planeCount*(tc: TileComponent, count: var int64): J2kStatus {.raises: [].} =
-  ## Counts the samples of the plane in which a component is rebuilt, one resolution after the
-  ## other. Returns `j2LimitReached` beyond int64.
-  var largest = 0'i64
-  result = j2Ok
-  # Around a small window the margins can make a lower resolution the largest.
-  for r in 0 .. tc.resolution:
-    var size = 0'i64
-    result = area(tc.synthesisWindow(r), size)
-    if result != j2Ok:
-      return
-    largest = max(largest, size)
-  count = largest
-
-func columnLength*(tc: TileComponent): int64 {.raises: [].} =
-  ## Returns the length of the longest column to lift. Rows are lifted where they lie.
-  result = 0
-  for r in 1 .. tc.resolution:
-    let window = tc.synthesisWindow(r)
-    result = max(result, window.y1 - window.y0)
 
 func precinctGrid*(
     tc: TileComponent, r: int, precincts: var PrecinctGrid
@@ -189,46 +125,21 @@ proc tileComponent*(
   if result == j2Ok:
     tc = part
 
-func addComponent(memory: var TileMemory, tc: TileComponent): J2kStatus =
-  var coefficients, plane = 0'i64
-  result = coefficientCount(tc, coefficients)
-  if result == j2Ok:
-    result = planeCount(tc, plane)
-  if result == j2Ok:
-    result = checkedAdd(memory.planes, plane, memory.planes)
-  if result == j2Ok:
-    memory.coefficients = max(memory.coefficients, coefficients)
-    memory.column = max(memory.column, columnLength(tc))
-
-func addUp(memory: var TileMemory): J2kStatus =
-  var count = 0'i64
-  result = checkedAdd(memory.coefficients, memory.planes, count)
-  if result == j2Ok:
-    result = checkedAdd(count, memory.column, count)
-  if result == j2Ok:
-    result = checkedMul(count, CoefficientBytes, memory.bytes)
-
-proc tileMemory(
+proc checkComponents(
     plan: Plan,
     canvas: Canvas,
     styles: CodingSet,
     tile: int64,
     budget: var Budget,
-    memory: var TileMemory,
     feature: var J2kFeature,
 ): J2kStatus =
-  var total: TileMemory
+  ## Asks for each tile-component once, so that the plan refuses what a later query would.
   result = j2Ok
   for component in 0 ..< canvas.components.len:
     var tc: TileComponent
     result = plan.tileComponent(canvas, styles, tile, component, budget, tc, feature)
-    if result == j2Ok:
-      result = total.addComponent(tc)
     if result != j2Ok:
       return
-  result = total.addUp()
-  if result == j2Ok:
-    memory = total
 
 func clipRegion(image: Rect, wanted: J2kRect, region: var Rect): J2kStatus =
   let width = image.x1 - image.x0
@@ -294,8 +205,8 @@ proc plan*(
     plan: var Plan,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Checks a request against the headers and charges the memory of a tile, `plan.memory.bytes`,
-  ## to `budget`. Whoever allocates it does not charge it again, and releases it at the end.
+  ## Checks a request against the headers. Resolving the styles charges its work to `budget`; no
+  ## memory is charged.
   ##
   ## Returns, in this order of precedence:
   ## - `j2BadHeader` for a canvas that `validate` refuses.
@@ -306,10 +217,10 @@ proc plan*(
   ## - `j2UnsupportedFeature` for one of `LayoutUnsupportedFeatures`, named in `feature`.
   ## - `j2BadHeader` for a component whose style does not resolve, `j2InvalidRequest` for one with
   ##   fewer levels than the reduction, `j2UnsupportedFeature` for a Part 2 wavelet.
-  ## - `j2LimitReached` for more work or memory than the budget has left.
+  ## - `j2LimitReached` for more work than the budget has left.
   ##
   ## `plan` is filled as well on `j2LimitReached` and `j2UnsupportedFeature`, so that the output of
-  ## a refused picture can be told. Other failures leave it unchanged. No failure charges memory.
+  ## a refused picture can be told. Other failures leave it unchanged.
   var wanted: Plan
   result = validate(canvas)
   if result == j2Ok:
@@ -320,8 +231,6 @@ proc plan*(
       result = refusal(canvas, feature)
     if result == j2Ok:
       # What is left has one tile.
-      result = wanted.tileMemory(canvas, styles, 0, budget, wanted.memory, feature)
-    if result == j2Ok:
-      result = budget.charge(costMemory, wanted.memory.bytes)
+      result = wanted.checkComponents(canvas, styles, 0, budget, feature)
     if result in {j2Ok, j2LimitReached, j2UnsupportedFeature}:
       plan = wanted
