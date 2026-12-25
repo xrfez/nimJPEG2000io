@@ -1,12 +1,13 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
 ## the tile, its components, levels, block and precinct sizes, the bit-planes, the number of
-## layers, the packet style, the request, the limits and where the packets end. The rest are the
-## packets.
+## layers, the packet style, the request, the limits, the question that `stop` answers with true
+## and where the packets end. The rest are the packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold
 ## the first 1008 bytes of the packets of these pictures in tests/fixtures; `three-layers` and
 ## `twenty-layers` are small tiles whose packets bring no bytes, so all of them are headers.
+## `stopped` walks the trees of 32,768 blocks in each of 30 layers, until `stop` says true.
 ## From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
@@ -206,23 +207,39 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
       work =
         if data[14] < 0x40:
           int64(data[14]) * 64
-        else:
+        elif data[14] < 0xF0:
           1'i64 shl 20
+        else:
+          1'i64 shl 22
+      # The question that is answered with true, where the work is enough for some.
+      last =
+        if data[14] < 0xF0:
+          0
+        else:
+          1 + int(data[14] and 3)
     var
+      asked = 0
       budget: Budget
       scratch: PacketScratch
       blocks: TileBlocks
       feature: J2kFeature
       first = -1'i64 # Where the first reading ended.
       count = 0
+    let stop = proc(): bool {.gcsafe, raises: [].} =
+      inc asked
+      asked == last
     doAssert initBudget(memory, work, 0, budget) == j2Ok
     # The second reading uses the storage of the first, whatever that one ended with.
     for _ in 0 .. int(data[15] and 1):
       var
         past = -1'i64
         counted = 0'i64
-      let status =
-        readPackets(data, span, components, nil, budget, scratch, blocks, past, feature)
+      asked = 0
+      let status = readPackets(
+        data, span, components, stop, budget, scratch, blocks, past, feature
+      )
+      doAssert (status == j2Stopped) == (last > 0 and asked == last)
+      doAssert last == 0 or asked <= last, "Asked again after it said true"
       if past >= 0:
         doAssert past >= span.offset and past <= span.offset + span.len
       else:
