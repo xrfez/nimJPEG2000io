@@ -1,5 +1,5 @@
-## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail here:
-## the comparison of both beginnings, the least length of a bare one, the reset of the wrapper, the
+## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail
+## here: the comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of the wrapper, the
 ## place and length of ftyp, its charge, its version kept out of the brands, a cut list, the refusal of
 ## JPX alone and its name, the place and length of ihdr, the lengths of a colour box, which
 ## colour box counts, one record a box type, a cut child left out, the ends of a whole and of a
@@ -109,12 +109,18 @@ block notJpeg2000:
 block shortInput:
   for len in 0 .. 11:
     doAssert refused(Signature[0 ..< len], j2CutData) == Wrapper()
-    let form = if len < 4: ffUnknown else: ffCodestream
-    doAssert refused(Example[0 ..< len], j2CutData) == Wrapper(form: form)
+    let bare = Example[0 ..< len]
+    if len < 4:
+      doAssert refused(bare, j2CutData) == Wrapper()
+    else:
+      # The codestream's reader tells a short one, in a jp2c box as bare.
+      let want = Wrapper(form: ffCodestream, codestream: Span(offset: 0, len: len))
+      var wrapper: Wrapper
+      doAssert bare.unwrapped(wrapper) == j2Ok and wrapper == want, $len
+      let boxed = Signature & FileType & Header & box("jp2c", bare)
+      doAssert boxed.unwrapped(wrapper) == j2Ok, $len
+      doAssert boxed.text(wrapper.codestream) == bare and not wrapper.cut, $len
   doAssert refused(Signature, j2CutData) == Wrapper(), "a signature and nothing else"
-  let twelve = Example[0 .. 11]
-  var wrapper: Wrapper
-  doAssert twelve.unwrapped(wrapper) == j2Ok and wrapper.codestream.len == 12
 
 block everyPrefix:
   # A prefix is cut data, never a bad box, and keeps what stands before the cut.
@@ -309,6 +315,10 @@ block topLevel:
     "the first jp2c"
   doAssert sound(Before & Header & box("jp2h", "") & Stream).header.height == 9,
     "the first jp2h"
+  for stray in 1 .. 7:
+    let tail = "\x00".repeat(stray)
+    discard sound(Before & Header & Stream & tail)
+    discard sound(Before & Header & Stream & box("free", "") & tail)
   doAssert refused(Before & Stream & Header, j2BadBox) ==
     Wrapper(form: ffJp2, brand: Jp2)
   let missing = refused(Before & Header & other, j2CutData)

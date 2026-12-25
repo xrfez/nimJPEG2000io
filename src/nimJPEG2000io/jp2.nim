@@ -39,6 +39,7 @@ type
 
   ImageHeader* = object
     ## The fields of ihdr as the file gives them, unchecked. All zero until it is read.
+    ## Its last field, IPR, is not kept.
     height*, width*: int64
     components*: int64
     bpc*: uint8
@@ -48,9 +49,10 @@ type
     colourUnknown*: bool ## The colour boxes are only a guess of the file's writer.
 
   ColourKind* = enum
+    ## Which way a colour box names the colour space.
     ckNone ## No colour box, or none with a method we know.
-    ckEnumerated
-    ckProfile
+    ckEnumerated ## By a number.
+    ckProfile ## By an ICC profile.
 
   Colour* = object ## What one colour box says.
     kind*: ColourKind
@@ -203,7 +205,9 @@ proc readColour(
 proc chooseColour(
     data: openArray[byte], content: Span, colour: var Colour
 ): J2kStatus {.raises: [].} =
-  ## Keeps the first colour we understand, or else the first enumerated number.
+  ## Keeps the first colour we understand, or else the first enumerated number. T.800
+  ## I.5.3.3 has a reader ignore all colour boxes after the first; a JPX file read as JP2
+  ## may put a colour of Part 2 there, before one that we understand.
   result = j2Ok
   if not colour.understood:
     var candidate: Colour
@@ -246,19 +250,19 @@ proc readHeaderBoxes(
   ## Reads the children of jp2h, of which ihdr is the first (T.800 I.5.3).
   var cursor: BoxCursor
   var box: Box
-  var headerRead = false
+  var imageHeaderRead = false
   result = initBoxCursor(data, parent, cursor)
   while result == j2Ok:
     result = cursor.nextBox(data, budget, box)
     if result == j2Ok:
-      if headerRead:
+      if imageHeaderRead:
         result = recordChild(data, box, wrapper)
       else:
         result = readImageHeader(data, box, wrapper.header)
-        headerRead = true
+        imageHeaderRead = true
   if result == j2CutData and parent.missing == 0:
     # Nothing is cut inside a whole parent: its children have simply ended.
-    result = if headerRead: j2Ok else: j2BadBox
+    result = if imageHeaderRead: j2Ok else: j2BadBox
 
 proc walkBoxes(
     data: openArray[byte],
@@ -321,7 +325,9 @@ proc unwrap*(
   ## - `j2Ok`: `wrapper.codestream` is set, and `wrapper.cut` if the data ends inside its box.
   ##   Its markers are not checked, nor whether it agrees with the header boxes.
   ## - `j2NotJpeg2000`: `data` begins neither like a codestream nor like a JP2 file.
-  ## - `j2CutData`: the data ends before the codestream begins, or is empty.
+  ## - `j2CutData`: no codestream box before the data ends, or a bare codestream of fewer
+  ##   than four bytes, or no data at all.
+  ## - `j2LimitReached`: `budget` refuses a box or the brand list.
   ## - `j2BadBox`: a box that is needed has a wrong length or stands in the wrong place.
   ## - `j2UnsupportedFeature`: the file names no compatibility with JP2. `wrapper.brand` is
   ##   its brand and `wrapper.form` is `ffJpx` if it names JPX. The header boxes are read
@@ -330,12 +336,10 @@ proc unwrap*(
   ## On failure `wrapper` keeps what was read before it, without a codestream.
   wrapper = default(Wrapper)
   if data.beginsLike(StreamStart):
-    if data.len >= StreamStart.len:
-      wrapper.form = ffCodestream
-    if data.len < SignatureBox.len:
-      # The marker segment SIZ alone is longer (T.800 A.5.1): there is nothing to decode.
+    if data.len < StreamStart.len:
       result = j2CutData
     else:
+      wrapper.form = ffCodestream
       wrapper.codestream = Span(offset: 0, len: data.len)
       result = j2Ok
   elif data.beginsLike(SignatureBox):
