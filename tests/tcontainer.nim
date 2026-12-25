@@ -7,7 +7,10 @@
 ## Held for each checksum of Nim (Linux x64, Linux arm64, Windows x64): both files name it, with the
 ## same 64 hexadecimal digits, also where only one of them uses it (arm64 the Dockerfile, Windows
 ## ci.yml). That it is the checksum of the file at either place, only the download itself proves.
-## Seen to fail with: another Nim version in the Dockerfile, a system package in ci.yml that the
+## Held for each download of Nim: its step checks it with the sum of its own platform, the line
+## that does so in each place, the Dockerfile's arch case with both sums included.
+## Seen to fail with: the check line taken out of either job or the Dockerfile, the Windows step
+## given the Linux sum, another Nim version in the Dockerfile, a system package in ci.yml that the
 ## Dockerfile lacks, the folder's name gone from README.md, one digit changed in either file in
 ## NIM_VERSION, NIM_NIGHTLY, any of the three checksums of Nim, nph's version or nph's checksum, one
 ## character changed in any address of Nim, and one digit added to a checksum in both files.
@@ -77,6 +80,29 @@ proc main() =
       used = ci.setting("  " & name & ": ")
     doAssert here.len > 0, "the Dockerfile has no ARG " & name
     doAssert used == here, name & ": ci.yml has " & used & ", the Dockerfile " & here
+  # Each download is checked with the sum of its own platform, where it is downloaded.
+  let checks = [
+    (
+      ci, "echo \"$NIM_SHA256_LINUX_X64  $f\" | sha256sum --check --strict -",
+      "CI's Linux job",
+    ),
+    (
+      ci, "echo \"$NIM_SHA256_WINDOWS_X64 *$f\" | sha256sum --check --strict -",
+      "CI's Windows job",
+    ),
+    (dockerfile, "echo \"$sum  $f\" | sha256sum --check --strict -", "the Dockerfile"),
+    (
+      dockerfile, "amd64) a=linux_x64 sum=$NIM_SHA256_LINUX_X64 ;;",
+      "the Dockerfile's amd64",
+    ),
+    (
+      dockerfile, "arm64) a=linux_arm64 sum=$NIM_SHA256_LINUX_ARM64 ;;",
+      "the Dockerfile's arm64",
+    ),
+  ]
+  for (text, check, place) in checks:
+    doAssert text.count(check) == 1,
+      place & " does not check its download with its own sum: " & check
   # Windows takes its archive from the same two places, under a name of its own at each.
   let linux = dockerfile.addresses
   doAssert linux.len == 2, "the Dockerfile does not name two places for Nim"

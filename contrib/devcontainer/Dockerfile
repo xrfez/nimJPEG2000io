@@ -31,7 +31,7 @@ RUN apt-get update -qq \
 
 # Nim for x86-64 or arm64. `get` succeeds only with a whole file of the right checksum, so nothing
 # else is unpacked: a failure at nim-lang.org goes on to GitHub, one there ends the build.
-# A download slower than 100 kB/s for 30 s is given up, so three tries at a place that stalls take
+# A download slower than 10 kB/s for 30 s is given up, so three tries at a place that stalls take
 # about two minutes.
 RUN arch=$(dpkg --print-architecture) \
  && case "$arch" in \
@@ -42,7 +42,7 @@ RUN arch=$(dpkg --print-architecture) \
  && f=/tmp/nim.tar.xz \
  && get() { \
       for try in 1 2 3; do \
-        if curl -fsSL --connect-timeout 20 --speed-limit 100000 --speed-time 30 --max-time 300 -o "$f" "$1"; then \
+        if curl -fsSL --connect-timeout 20 --speed-limit 10000 --speed-time 30 --max-time 300 -o "$f" "$1"; then \
           echo "$sum  $f" | sha256sum --check --strict - && return 0; \
           echo "warning: wrong checksum: $1" >&2; \
           return 1; \
