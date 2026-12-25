@@ -33,6 +33,19 @@ const
     ## The packet orders that `initProgression` refuses. RPCL, PCRL and CPRL walk positions
     ## (T.800 B.12.1.3 to B.12.1.5), so they will need the tile's geometry at the start.
 
+func refusal*(
+    order: ProgressionOrder, feature: var J2kFeature
+): J2kStatus {.raises: [].} =
+  ## Tells what `initProgression` refuses by name, before it looks at anything else: it returns
+  ## `j2UnsupportedFeature` with the name in `feature` for one of `OrderUnsupportedFeatures`,
+  ## and `j2Ok` for any other order, leaving `feature` as it is.
+  let name = OrderFeatures[order]
+  if name in OrderUnsupportedFeatures:
+    feature = name
+    result = j2UnsupportedFeature
+  else:
+    result = j2Ok
+
 func clip(extent: Extent, size: int64): Extent =
   let first = clamp(extent.first, 0, size)
   Extent(first: first, past: clamp(extent.past, first, size))
@@ -86,20 +99,16 @@ proc initProgression*(
   ## and a copy is not charged. A refused start drops the table. It is freed when the
   ## progression is started again or destroyed.
   ## Charges one work unit for each entry.
-  ## Returns `j2UnsupportedFeature` and names the order in `feature` when it is one of
-  ## `OrderUnsupportedFeatures`, and `j2InvalidRequest` when `levels` is not in 0..32, the table
-  ## is empty or not a whole number of rows, or a count is negative.
-  ## On failure `progression` is unchanged. A negative count is found after the work is charged.
-  let name = OrderFeatures[order]
-  if name in OrderUnsupportedFeatures:
-    feature = name
-    result = j2UnsupportedFeature
-  elif levels notin 0 .. MaxDecompositionLevels:
-    result = j2InvalidRequest
-  elif precincts.len == 0 or precincts.len mod (levels + 1) != 0:
-    result = j2InvalidRequest
-  else:
-    result = budget.charge(costWork, precincts.len)
+  ## Returns what `refusal` does for an order it refuses, and `j2InvalidRequest` when `levels` is
+  ## not in 0..32, the table is empty or not a whole number of rows, or a count is negative. On
+  ## failure `progression` is unchanged. A negative count is found after the work is charged.
+  result = refusal(order, feature)
+  if result == j2Ok:
+    if levels notin 0 .. MaxDecompositionLevels or precincts.len == 0 or
+        precincts.len mod (levels + 1) != 0:
+      result = j2InvalidRequest
+    else:
+      result = budget.charge(costWork, precincts.len)
     if result == j2Ok and min(precincts) < 0:
       result = j2InvalidRequest
     if result == j2Ok:

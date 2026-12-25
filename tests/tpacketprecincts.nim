@@ -18,6 +18,7 @@ import
     budget, coding, grid, jp2, layout, markers, packets, segments, source, tables, types
   ]
 import packetwriter, refpics
+from packetstreams import limitsOf
 
 const
   Ample = 1'i64 shl 40
@@ -133,7 +134,8 @@ proc planned(
     plan: Plan
     feature: J2kFeature
     tc: TileComponent
-  doAssert plan(canvas, styles, options, budget, plan, feature) == j2Ok
+  doAssert plan(canvas, styles, options, limitsOf(options), budget, plan, feature) ==
+    j2Ok
   doAssert canvas.components.len == 1
   doAssert plan.tileComponent(canvas, styles, 0, 0, budget, tc, feature) == j2Ok
   @[tc]
@@ -356,7 +358,7 @@ proc firstTile(r: Reference): seq[TileComponent] =
   doAssert unwrap(data, budget, wrapper) == j2Ok, r.file
   var status = readMainHeader(data, wrapper.codestream, budget, canvas, styles, header)
   if status == j2Ok:
-    status = plan(canvas, styles, J2kOptions(), budget, plan, feature)
+    status = plan(canvas, styles, J2kOptions(), limitsOf(), budget, plan, feature)
     # Several tiles are refused, but the plan is made, and answers for each of them.
     if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
       status = j2Ok

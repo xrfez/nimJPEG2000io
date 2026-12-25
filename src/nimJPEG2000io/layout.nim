@@ -253,19 +253,11 @@ func locate(canvas: Canvas, options: J2kOptions, plan: var Plan): J2kStatus =
     # region widened to the points of the samples in the windows.
     result = tilesTouched(canvas, plan.region, plan.tiles)
 
-func checkSide(size, value, defaultLimit: int64): J2kStatus =
-  let limit = limitInForce(value, defaultLimit)
-  if limit < 0:
-    result = j2InvalidRequest
-  elif size > limit:
+func checkSides(image: Rect, limits: J2kLimits): J2kStatus =
+  if image.x1 - image.x0 > limits.maxWidth or image.y1 - image.y0 > limits.maxHeight:
     result = j2LimitReached
   else:
     result = j2Ok
-
-func checkSides(image: Rect, options: J2kOptions): J2kStatus =
-  result = checkSide(image.x1 - image.x0, options.maxWidth, DefaultMaxWidth)
-  if result == j2Ok:
-    result = checkSide(image.y1 - image.y0, options.maxHeight, DefaultMaxHeight)
 
 func refusal(canvas: Canvas, feature: var J2kFeature): J2kStatus =
   var tiles = 0'i64
@@ -279,19 +271,20 @@ proc plan*(
     canvas: Canvas,
     styles: CodingSet,
     options: J2kOptions,
+    limits: J2kLimits,
     budget: var Budget,
     plan: var Plan,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Checks a request against the headers. Resolving the styles charges its work to `budget`; no
-  ## memory is charged.
+  ## memory is charged. `limits` are those of `options`, from `limitsInForce`, and `budget` was
+  ## made with them.
   ##
   ## Returns, in this order of precedence:
   ## - `j2BadHeader` for a canvas that `validate` refuses.
   ## - `j2InvalidRequest` for an empty or negative region, one outside the image, or a reduction
   ##   outside 0 to 32.
-  ## - `j2InvalidRequest` for a negative `maxWidth` or `maxHeight`, `j2LimitReached` for an image
-  ##   beyond one of them. The other limits in `options` are those of `budget`.
+  ## - `j2LimitReached` for an image beyond `maxWidth` or `maxHeight` of `limits`.
   ## - `j2UnsupportedFeature` for one of `LayoutUnsupportedFeatures`, named in `feature`.
   ## - `j2BadHeader` for a component whose style does not resolve, `j2InvalidRequest` for one with
   ##   fewer levels than the reduction, `j2UnsupportedFeature` for packet headers in PPM or PPT,
@@ -312,7 +305,7 @@ proc plan*(
   if result == j2Ok:
     result = locate(canvas, options, wanted)
   if result == j2Ok:
-    result = checkSides(canvas.image, options)
+    result = checkSides(canvas.image, limits)
     if result == j2Ok:
       result = refusal(canvas, feature)
     if result == j2Ok:
@@ -320,3 +313,18 @@ proc plan*(
       result = wanted.checkComponents(canvas, styles, 0, budget, feature)
     if result in {j2Ok, j2LimitReached, j2UnsupportedFeature}:
       plan = wanted
+
+proc plan*(
+    canvas: Canvas,
+    styles: CodingSet,
+    options: J2kOptions,
+    budget: var Budget,
+    plan: var Plan,
+    feature: var J2kFeature,
+): J2kStatus {.raises: [].} =
+  ## The same with the limits that `options` ask for, for a caller who has not worked them out.
+  ## A negative limit is `j2InvalidRequest`, and is told before anything else.
+  var limits: J2kLimits
+  result = limitsInForce(options, limits)
+  if result == j2Ok:
+    result = plan(canvas, styles, options, limits, budget, plan, feature)

@@ -14,6 +14,7 @@ import std/assertions
 import nimJPEG2000io/[budget, grid, layout, markers, parts, types]
 import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
+from packetstreams import limitsOf
 
 block ownRegions:
   # T.800 A.6.3: the RGN of a tile beats the main header's for its component, also with no shift.
@@ -97,7 +98,8 @@ block regionPictures:
     doAssert index.tiles.len == shifts.len and canvas.components.len == shifts[0].len
     var wanted: Plan
     var feature: J2kFeature
-    let planned = plan(canvas, styles, J2kOptions(), budget, wanted, feature)
+    let planned =
+      plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature)
     doAssert planned == j2UnsupportedFeature, name
     doAssert feature == (if shifts.len == 1: j2fRgn else: j2fMultipleTiles), name
     for tile, own in shifts:
@@ -179,7 +181,7 @@ block releasedRecords:
       feature: J2kFeature
     doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok
     doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok
-    doAssert plan(canvas, styles, J2kOptions(), budget, wanted, feature) ==
+    doAssert plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature) ==
       j2UnsupportedFeature and feature == j2fRgn, $released
     let status =
       case released
@@ -190,12 +192,13 @@ block releasedRecords:
       of wholeIndex:
         release(index, styles, budget)
     doAssert status == j2Ok, $released
-    let planned = plan(canvas, styles, J2kOptions(), budget, wanted, feature)
+    let planned =
+      plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature)
     doAssert planned == j2BadHeader, $released & ": " & $planned
     if released == wholeIndex:
       # Read again, the tiles are there again.
       doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok
-      doAssert plan(canvas, styles, J2kOptions(), budget, wanted, feature) ==
+      doAssert plan(canvas, styles, J2kOptions(), limitsOf(), budget, wanted, feature) ==
         j2UnsupportedFeature and feature == j2fRgn, "tiles stay released"
 
 block anotherBudget:

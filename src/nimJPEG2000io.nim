@@ -38,6 +38,7 @@ type
 
   Prepared = object
     ## What the headers of a file say, and the request planned from them.
+    limits: J2kLimits ## Those of the options.
     budget: Budget
     wrapper: Wrapper
     canvas: Canvas ## Without components until SIZ was read.
@@ -181,7 +182,9 @@ proc planRequest(
   ## Goes on from a canvas: channels, plan, pixel layout, and what each stage refuses.
   var feature: J2kFeature
   r.note made.tellChannels(data, r.info)
-  var planned = plan(made.canvas, made.styles, options, made.budget, made.plan, feature)
+  var planned = plan(
+    made.canvas, made.styles, options, made.limits, made.budget, made.plan, feature
+  )
   if options.reduce > r.info.mainLevels:
     # The plan names what it refuses before it looks at the levels, and it goes by those of
     # the tile, which can have more than the bound that `J2kOptions.reduce` promises.
@@ -211,11 +214,12 @@ proc prepare(
   ## output and of the tiles, and their memory. Only a cut or a fault among the
   ## tile-parts waits until the end: what stands before it can be decoded, unless one of the
   ## others is in the way.
-  var limits: J2kLimits
-  r.note limitsInForce(options, limits)
+  r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
-    discard initBudget(limits.maxBytes, limits.maxWork, limits.maxSamples, made.budget)
+    discard initBudget(
+      made.limits.maxBytes, made.limits.maxWork, made.limits.maxSamples, made.budget
+    )
     made.readWrapper(data, r)
   if r.ok:
     made.readMain(data, r)
@@ -358,7 +362,7 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
   if status == j2Ok:
     status = standIn(info, canvas, styles)
   if status == j2Ok:
-    status = plan(canvas, styles, options, budget, request, feature)
+    status = plan(canvas, styles, options, limits, budget, request, feature)
   if status == j2Ok:
     var sources = newSeqOfCap[ChannelSource](info.outputChannels.len)
     for channel in info.outputChannels:
