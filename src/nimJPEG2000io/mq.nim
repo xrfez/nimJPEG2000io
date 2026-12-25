@@ -6,13 +6,14 @@ type
   MqContext* = range[0 .. 18] ## Context labels from T.800 Annex D.
 
   Mq* = object
-    ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts.
+    ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. The private
+    ## fields name the registers of T.800 C.3 (Table C.3, BYTEIN).
     data: ptr UncheckedArray[byte]
-    next, limit: int
-    code: uint32
-    interval: uint32 = 0x8000
-    previous: byte
-    bits: int
+    next, limit: int ## Offsets of B1, the byte after B, and of the segment's end.
+    code: uint32 ## C, with Chigh in the upper half.
+    interval: uint32 = 0x8000 ## A.
+    previous: byte ## B, the byte read last.
+    bits: int ## CT, the shifts left until the next byte is needed.
     states: array[MqContext, uint8]
     mps: array[MqContext, bool]
 
@@ -44,7 +45,9 @@ proc byteIn(mq: var Mq) {.raises: [].} =
     mq.code += 0xFF00
 
 proc start*(mq: var Mq, data: openArray[byte], span: Span): J2kStatus {.raises: [].} =
-  ## Starts a segment with the current contexts. Failure leaves `mq` unchanged.
+  ## Starts a segment with the current contexts. Returns `j2InvalidRequest` for a negative
+  ## offset or length and `j2CutData` for a span that ends outside `data`. Failure leaves `mq`
+  ## unchanged.
   ## Keep the backing bytes alive, stable, and unchanged through the last decision.
   ## An empty span supplies padding immediately.
   var cursor: Cursor
