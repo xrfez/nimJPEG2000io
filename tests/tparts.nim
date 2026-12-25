@@ -10,7 +10,7 @@
 ## `alternatingTiles` was seen to fail with `partsOf` stopping after the first part.
 ## `referencePictures` was also seen to fail, with the name of the file, with a readable picture
 ## refused by hand in markers.nim or parts.nim, by a name of the set, by another or by none
-## (j2fUnspecified); with POC or PPT let through in parts.nim, RGN or PPM in markers.nim; with a
+## (j2fUnspecified); with PPT let through in parts.nim, or PPM in markers.nim; with a
 ## picture that is read put into the table; and with a walk that ends at a refused part. A
 ## picture taken from the manifest is missed by the count, or by its name when the table has it.
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
@@ -26,13 +26,10 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 108
+  PicturesRead = 111
     ## Among them are those of several layers, of SOP and EPH and of the styles of code-blocks:
     ## no marker segment here refuses these, the packets and the coding passes do.
   RefusedPictures = {
-    "rgb53poc2.j2k": j2fPoc,
-    "rgb53poc3.j2k": j2fPoc,
-    "rgb53pocmain.j2k": j2fPoc,
     "grey53ppt.j2k": j2fPpt,
     "grey53pptsplit.j2k": j2fPpt,
     "grey53pptparts.j2k": j2fPpt,
@@ -249,8 +246,8 @@ block missing:
   lacks(swallowing, 1, 1, "Psot 0 in the first of 3")
   read(Eoc, 1).expect(j2CutData, 0, 0xFFD9, "no part at all")
   # A refusal, a bad value and a limit keep their own status.
-  let refusal = part(0, 0, 2, header = Poc)
-  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF5F, "refused and lacking")
+  let refusal = part(0, 0, 2, header = Ppt)
+  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF61, "refused and lacking")
   read(part(0, 0, 2) & part(0, 0, 2)).expect(j2BadHeader, 1, 0xFF90, "bad and lacking")
   read(part(0, 0, 2) & Eoc, work = 1).expect(j2LimitReached, 0, 0, "limit and lacking")
 
@@ -407,7 +404,6 @@ proc refused(r: Outcome, feature: J2kFeature, marker, parts: int, message: strin
 block notBuiltYet:
   var named: set[J2kFeature]
   for (code, feature) in {
-    0xFF5F: j2fPoc,
     0xFF61: j2fPpt,
     0xFF5A: j2fPart2AnnexA,
     0xFF5B: j2fPart2AnnexA,
@@ -431,13 +427,12 @@ block notBuiltYet:
     refused(read(start & part(2, 0, 1)[0 .. 12]), feature, code, 2, "refusal, then cut")
     refused(read(start & part(2, 0, 1), work = 5), feature, code, 2, "then a limit")
     # The first one names the stream.
-    let more = part(2, 0, 1, header = Poc & segment(0xFF76, @[]))
+    let more = part(2, 0, 1, header = Ppt & segment(0xFF76, @[]))
     refused(read(start & more & Eoc), feature, code, 3, "two refusals")
   doAssert named == PartsUnsupportedFeatures, "a name nothing refuses"
   # What may come in a later part of a tile.
-  for (code, feature) in {0xFF5F: j2fPoc, 0xFF61: j2fPpt}:
-    let later = part(0, 0, 2) & part(0, 1, 2, header = segment(code, @[0'u8, 0]))
-    refused(read(later & Eoc), feature, code, 2, "in the second part")
+  let later = part(0, 0, 2) & part(0, 1, 2, header = Ppt)
+  refused(read(later & Eoc), j2fPpt, 0xFF61, 2, "in the second part")
 
 block packetLengths:
   # T.800 A.7.3: PLT may stand in every part, several times. The first one here holds bytes that
@@ -679,7 +674,7 @@ block sortedWithinMemory:
       doAssert tile.usable == 1 and tile.stylesLost == (tile.tile != 8), "lost unsaid"
   # A fault in the last tile keeps its status, and the tiles are marked all the same.
   let rest = data[0 .. ^(part(8, 0, 1).len + 1)]
-  for (header, status) in {Poc: j2UnsupportedFeature, BadCod: j2BadHeader}:
+  for (header, status) in {Ppt: j2UnsupportedFeature, BadCod: j2BadHeader}:
     let faulty = rest & part(8, 0, 1, header = header) & Eoc
     let short = read(faulty, 9, memory = enough - 1)
     doAssert short.status == status and short.styles.tiles.len == 0

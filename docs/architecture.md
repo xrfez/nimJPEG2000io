@@ -19,9 +19,9 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity, also from the opacity box of JPX.
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
-- `coding.nim` reads COD, COC, QCD and QCC, keeps the settings of single components in two lists sorted once a header, and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer, charges the samples and the memory of the list of channels, and tells whether a layout is the one for given channels.
-- `coding.nim` reads COD, COC, QCD, QCC and RGN, keeps the settings of single components in three lists sorted once a header, and resolves coding, quantisation and the shift of a region of interest for each tile-component.
+- `coding.nim` reads COD, COC, QCD, QCC and RGN, keeps the settings of single components in three lists sorted once a header, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order.
+- `changes.nim` reads the changes of the packet order that a POC signals, each a volume of packets with an order of its own, and tells which of them a tile follows: its own, from all its parts, or those of the main header.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
 - `segments.nim` holds what a code-block consists of: its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
@@ -32,10 +32,11 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
-  precincts and blocks it needs. It refuses a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
+  precincts and blocks it needs. It refuses a tile whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
+- `passes.nim` decodes the coding passes of one code-block, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D).
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette.
@@ -46,8 +47,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 1. `types.nim`: the limits in force. A negative one ends the call.
 2. `jp2.nim`: the wrapper, where the codestream lies, and the colour. A colour profile is told by its place in
    the caller's bytes and never copied.
-3. `markers.nim` with `coding.nim`: the main header.
-4. `parts.nim`: the tile-parts, and the coding styles of single tiles.
+3. `markers.nim` with `coding.nim` and `changes.nim`: the main header.
+4. `parts.nim`: the tile-parts, and the coding styles and packet orders of single tiles.
 5. `channels.nim`: what each channel is and where it comes from.
 6. `layout.nim`: the region and reduction, checked against the headers.
 7. `pixels.nim`: how the channels lie in the caller's buffer.

@@ -19,8 +19,8 @@
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
 ## that is read today refused in checkStyle; several layers, SOP or EPH let through there; BYPASS
-## or TERMALL let through in `severalLengths`, or RESET refused in segments.nim; RGN, PPM or PPT
-## let through before the packets, where the last two are then refused for their layers; a
+## or TERMALL let through in `severalLengths`, or RESET refused in segments.nim; POC, RGN, PPM or PPT
+## let through before the packets, where all but RGN are then refused for their layers; a
 ## picture refused by another feature, or by a name outside the sets or by none
 ## (j2fUnspecified); the last tile of a picture left out. A picture taken from the manifest was
 ## missed by the count, or by its name when a table has it.
