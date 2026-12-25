@@ -7,7 +7,7 @@
 ## number, the number of colours of each colour space and the least length of a profile, a
 ## bare codestream, the opacity of an opct box, its two types, its place before cdef and its
 ## length, each charge, the release of the memory that only the check of cdef needs,
-## each refused feature, and the reset of the list.
+## each refused feature, the rule of one channel a colour in a JPX file, and the reset of the list.
 
 import std/[assertions, os, sequtils, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, types]
@@ -481,6 +481,11 @@ block badDefinitions:
     (@[(0, 1, 2), (0, 2, 2)], "one channel with both sorts of opacity"),
   ]:
     bad(Boxes(cdef: cdef(rows)), two, message)
+  # A JPX file may give a colour to several channels (T.801 M.11.7.5).
+  let shared = Boxes(cdef: cdef([(0, 0, 1), (1, 0, 1)]))
+  let jpx = read(shared, two, j2wJpx)
+  doAssert jpx.status == j2UnsupportedFeature and jpx.feature == j2fChannelDefinition
+  doAssert jpx.channels.definitions == @[colour(0, 1), colour(1, 1)]
   # A row said twice names one channel for its pair, and both stay in the list.
   doAssert sound(Boxes(cdef: cdef([(0, 0, 1), (0, 0, 1)])), canvas(8)).definitions ==
     @[colour(0, 1), colour(0, 1)]

@@ -502,6 +502,46 @@ block opacity:
   for data in arrangements(Header, "", box("jplh", ChromaKey)):
     refused(data)
 
+block sharedColours:
+  # T.801 M.11.7.5: a colour may have several channels, and both sorts of opacity.
+  func rows(list: openArray[(int, int, int)]): string =
+    result = be(uint64(list.len), 2)
+    for (channel, kind, association) in list:
+      result.add be(uint64(channel), 2) & be(uint64(kind), 2) &
+        be(uint64(association), 2)
+    result = box("cdef", result)
+
+  proc channelStatus(data: string, components: int): J2kStatus =
+    var
+      wrapper: Wrapper
+      canvas = Canvas(components: @[])
+      budget: Budget
+      channels: Channels
+      feature: J2kFeature
+    doAssert data.unwrapped(wrapper) == j2Ok
+    for _ in 0 ..< components:
+      canvas.components.add Component(dx: 1, dy: 1, precision: 8)
+    doAssert initBudget(1 shl 20, AmpleWork, 0, budget) == j2Ok
+    result = readChannels(
+      data.toOpenArrayByte(0, data.high), wrapper, canvas, budget, channels, feature
+    )
+
+  let
+    bayer = rows([(0, 0, 1), (1, 0, 2), (2, 0, 2), (3, 0, 3)])
+    opacities = rows([(0, 0, 1), (1, 1, 1), (2, 2, 1)])
+    rgb = box("cgrp", enumerated(16))
+    jp2List = Signature & box("ftyp", "jpx " & be(0, 4) & "jpx jp2 ")
+    jp2File = Signature & box("ftyp", "jp2 " & be(0, 4) & "jp2 ")
+  for (cdef, components, feature) in [
+    (bayer, 4, j2fChannelDefinition), (opacities, 3, j2fOpacity)
+  ]:
+    let inHeader = box("jp2h", imageHeader() & enumerated(16) & cdef)
+    for data in arrangements(Header, "", box("jplh", rgb & cdef)) &
+        @[Start & inHeader & Stream]:
+      doAssert channelsOf(data, components, feature).len == components
+    for start in [jp2List, jp2File]:
+      doAssert channelStatus(start & inHeader & Stream, components) == j2BadBox
+
 block palettes:
   # Both boxes of a palette in the codestream's header, the colours in the layer's.
   let own = box(

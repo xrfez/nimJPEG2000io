@@ -254,10 +254,12 @@ proc readDefinitions(
     data: openArray[byte],
     box: Span,
     channels: int,
+    oneHolder: bool,
     budget: var Budget,
     definitions: var seq[J2kChannel],
 ): J2kStatus {.raises: [].} =
   ## Reads the rows of cdef, and adds one for each channel it leaves out (T.800 I.5.3.6).
+  ## `oneHolder` is false for a JPX file, which may give a colour to several channels.
   var
     reader: Cursor
     rows = 0'u16
@@ -283,7 +285,11 @@ proc readDefinitions(
         return j2BadBox
       described.incl index
       list.add definition(index, kind, association)
-    result = checkClaims(list, budget)
+    result =
+      if oneHolder:
+        checkClaims(list, budget)
+      else:
+        j2Ok
     if result == j2Ok:
       for i in 0 ..< channels:
         if i > int(high(uint16)) or uint16(i) notin described:
@@ -461,16 +467,20 @@ proc readChannels*(
   ## Costs one unit of work a palette column, a channel and a definition, and the memory of
   ## the two lists. Both are charged once a box is known to hold what it claims; a cdef box
   ## is charged its rows and one more for each channel. To compare its rows takes another
-  ## unit and 12 bytes a row, and that memory is given back.
+  ## unit and 12 bytes a row, and that memory is given back. A JPX file's rows are not
+  ## compared.
   ##
   ## - `j2UnsupportedFeature`: `channels` is complete, but decoding it takes `feature`, one of
   ##   `ChannelsUnsupportedFeatures`. A box that changes nothing is not refused. When several
   ##   apply, `feature` is the first of: a palette, a mapping, another order of the colours,
   ##   opacity, premultiplied opacity.
   ## - `j2BadBox`: a pclr, cmap, cdef or opct box is too short for what it claims, holds a
-  ##   value that is not legal, names a component, column or channel that is not there, or
-  ##   gives one colour, or its opacity, to two channels, or both sorts of opacity to one
-  ##   colour. Also a palette without a cmap box to say who uses it.
+  ##   value that is not legal, or names a component, column or channel that is not there.
+  ##   Also a palette without a cmap box to say who uses it. Except in a JPX file (form
+  ##   `j2wJpx`, not one that is read as JP2), also a cdef box that gives one colour, or its
+  ##   opacity, to two channels, or both sorts of opacity to one colour (T.800 I.5.3.6). A
+  ##   JPX file may do so (T.801 M.11.7.5): it is complete in `channels`, and refused, where
+  ##   that is not built, by the name of the feature.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
   ## On the last two `channels` keeps what was read before. `feature` changes only when a
@@ -502,7 +512,12 @@ proc readChannels*(
       )
     elif wrapper.channelDefinitions.recorded:
       result = readDefinitions(
-        data, wrapper.channelDefinitions, count, budget, channels.definitions
+        data,
+        wrapper.channelDefinitions,
+        count,
+        wrapper.form != j2wJpx,
+        budget,
+        channels.definitions,
       )
     else:
       result = listDefinitions(
