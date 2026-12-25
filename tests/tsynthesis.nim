@@ -4,7 +4,9 @@
 ## path for a side of one sample, or a row that a step still owes fails roundTrips. Delivering
 ## the margin of a window fails everyWindow. Leaving a band out of the bound, or counting LL
 ## as a detail band, fails overflow. Not clearing the coefficients, or any one part of them, fails
-## bandsLeftOut or wildStorage. Clearing only storage used again fails wildStorage. Not clearing
+## bandsLeftOut or wildStorage. Laying out over a charge that is still held, keeping the places on
+## a failure, or losing a charge that another budget could not take back fails otherBudget or
+## failuresLeaveNoPlaces. A count that differs from the one charged fails counts. Clearing only storage used again fails wildStorage. Not clearing
 ## the window of a refused level fails overflow.
 
 import std/[assertions, math]
@@ -455,11 +457,14 @@ block emptyBandsAndWindows:
   doAssert scratch.place(0, 0).window == rect(2, 0, 2, 3)
   doAssert scratch.place(1, 0).window == rect(1, 0, 2, 3)
   doAssert scratch.place(1, 1).window == rect(2, 0, 2, 3)
+  doAssert scratch.release(budget) == j2Ok
+  doAssert scratch.layOut(rect(3, 0, 4, 6), 1, 1, Everything, budget) == j2Ok
   # Bands and resolutions that are not there.
   for (r, band) in [(-1, 0), (0, 1), (1, -1), (1, 3), (2, 0), (33, 0)]:
     doAssert scratch.place(r, band) == Place(), "band " & $band & " of " & $r
   for window in [rect(0, 0, 0, 9), rect(2, 3, 9, 3), rect(50, 50, 60, 60)]:
     for resolution in 0 .. 2:
+      doAssert scratch.release(budget) == j2Ok
       doAssert scratch.layOut(rect(0, 0, 9, 9), 2, resolution, window, budget) == j2Ok
       doAssert scratch.reconstruct() == j2Ok
       doAssert scratch.taken.data.len == 0, "empty window " & $window
@@ -504,8 +509,9 @@ block memory:
   doAssert initBudget(Bytes, 3 * Samples, 0, budget) == j2Ok
   doAssert scratch.layOut(tc, 1, 1, Everything, budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "memory not charged"
-  # The next component replaces the charge, and the storage is used again.
+  # The storage is used again.
   let storage = addr scratch.samples[0]
+  doAssert scratch.release(budget) == j2Ok
   doAssert scratch.layOut(tc, 1, 1, Everything, budget) == j2Ok
   doAssert storage == addr scratch.samples[0], "storage not used again"
   doAssert scratch.release(budget) == j2Ok
@@ -517,9 +523,99 @@ block memory:
   doAssert initBudget(3 * 8, 3, 0, budget) == j2Ok
   doAssert scratch.layOut(rect(0, 0, 3, 1), 0, 0, Everything, budget) == j2Ok
   doAssert scratch.samples.len == 3, "storage over the limit kept"
-  # A budget that never saw the charge cannot take it back.
-  var other: Budget
-  doAssert scratch.layOut(tc, 1, 1, Everything, other) == j2InvalidRequest
+
+func isForgotten[T](scratch: WaveScratch[T]): bool =
+  scratch.place(0, 0) == Place() and scratch.place(1, 0) == Place() and
+    scratch.rebuilt == Place()
+
+block otherBudget:
+  # A charge goes back to the budget that was charged, and to no other.
+  const Bytes = 162 * 8
+  let tc = rect(0, 0, 9, 9)
+  var scratch: WaveScratch[int64]
+  var first, second: Budget
+  doAssert initBudget(Bytes, 162, 0, first) == j2Ok
+  # The second budget holds enough for something else to give that back by mistake.
+  doAssert initBudget(3 * Bytes, 162, 0, second) == j2Ok
+  doAssert second.charge(costMemory, 2 * Bytes) == j2Ok
+  doAssert scratch.layOut(tc, 1, 1, Everything, first) == j2Ok
+  doAssert scratch.layOut(tc, 1, 1, Everything, second) == j2InvalidRequest,
+    "a charge given back to the wrong budget"
+  doAssert scratch.isForgotten, "places after a failure"
+  doAssert scratch.reconstruct() == j2Ok, "nothing laid out, nothing to do"
+  doAssert second.charge(costMemory, Bytes) == j2Ok, "charged on failure"
+  doAssert second.charge(costMemory, 1) == j2LimitReached, "given back on failure"
+  doAssert second.releaseMemory(Bytes) == j2Ok
+  # A budget that never saw a charge cannot take one back, and the scratch still holds it.
+  var never: Budget
+  doAssert scratch.release(never) == j2InvalidRequest
+  doAssert scratch.layOut(tc, 1, 1, Everything, second) == j2InvalidRequest
+  doAssert scratch.release(first) == j2Ok
+  doAssert first.charge(costMemory, Bytes) == j2Ok, "memory not given back"
+  doAssert scratch.layOut(tc, 1, 1, Everything, second) == j2Ok
+  doAssert second.charge(costMemory, 1) == j2LimitReached, "memory not charged"
+
+block failuresLeaveNoPlaces:
+  # An empty window charges nothing, so that its places are still there for the next call.
+  let tc = rect(0, 0, 9, 9)
+  for failure in 0 .. 2:
+    var scratch: WaveScratch[int64]
+    var budget: Budget
+    doAssert initBudget(8 * int64(failure == 1), 1000 * int64(failure == 2), 0, budget) ==
+      j2Ok
+    doAssert scratch.layOut(tc, 1, 1, rect(2, 3, 9, 3), budget) == j2Ok
+    doAssert scratch.rebuilt.window == rect(2, 3, 9, 3)
+    let levels = if failure == 0: 33 else: 1
+    doAssert scratch.layOut(tc, levels, 1, Everything, budget) ==
+      (if failure == 0: j2InvalidRequest else: j2LimitReached)
+    doAssert scratch.isForgotten, "places after failure " & $failure
+
+proc checkCount[T]() =
+  ## The count is what `layOut` allocates and charges.
+  let tc = rect(1, 2, 40, 33)
+  for resolution in 0 .. 3:
+    for window in [Everything, rect(3, 3, 4, 4), rect(5, 6, 9, 20), rect(2, 3, 9, 3)]:
+      var count = -1'i64
+      doAssert T.sampleCount(tc, 3, resolution, window, count) == j2Ok
+      let message = $count & " samples, " & $window & " at resolution " & $resolution
+      var scratch: WaveScratch[T]
+      var budget: Budget
+      doAssert initBudget(count * 8, count, 0, budget) == j2Ok
+      doAssert scratch.layOut(tc, 3, resolution, window, budget) == j2Ok, message
+      doAssert scratch.samples.len == count, message
+      doAssert budget.charge(costMemory, 1) == j2LimitReached, message
+      doAssert budget.charge(costWork, 1) == j2LimitReached, message
+
+block counts:
+  checkCount[int64]()
+  checkCount[float64]()
+  var count = 0'i64
+  for (side, levels, expected) in [
+    (9'i64, 0, 81'i64),
+    (9, 1, 81 + 81),
+    (9, 2, 81 + 81 + 25),
+    (2048, 5, 9_781_248), # 2.332 times the window
+  ]:
+    doAssert int64.sampleCount(
+      rect(0, 0, side, side), levels, levels, Everything, count
+    ) == j2Ok
+    doAssert count == expected, $side & " at " & $levels & " levels"
+  # The margins of 9/7 are wider.
+  let window = rect(500, 500, 510, 510)
+  var wider = 0'i64
+  doAssert int64.sampleCount(rect(0, 0, 2048, 2048), 5, 5, window, count) == j2Ok
+  doAssert float64.sampleCount(rect(0, 0, 2048, 2048), 5, 5, window, wider) == j2Ok
+  doAssert wider > count
+  # A failure leaves the count alone.
+  const Longest = (1'i64 shl 32) - 1
+  count = -7
+  doAssert int64.sampleCount(rect(0, 0, 9, 9), 2, 3, Everything, count) ==
+    j2InvalidRequest
+  doAssert int64.sampleCount(rect(0, 0, 9, 9), 2, 1, rect(4, 0, 3, 9), count) ==
+    j2InvalidRequest
+  doAssert int64.sampleCount(rect(0, 0, Longest, Longest), 32, 32, Everything, count) ==
+    j2LimitReached
+  doAssert count == -7, "changed on failure"
 
 block hugeTile:
   # The largest tile costs what its window needs, and as a whole it is refused.
@@ -532,9 +628,9 @@ block hugeTile:
   doAssert scratch.layOut(tc, 32, 32, window, budget) == j2Ok
   doAssert scratch.reconstruct() == j2Ok
   doAssert scratch.rebuilt.window == window
+  doAssert scratch.release(budget) == j2Ok
   doAssert scratch.layOut(tc, 32, 32, tc, budget) == j2LimitReached
   var limitless = plenty()
-  doAssert scratch.release(budget) == j2Ok
   doAssert scratch.layOut(tc, 32, 32, tc, limitless) == j2LimitReached,
     "sample count over int64"
   doAssert limitless.charge(costWork, high(int64)) == j2Ok,
@@ -584,6 +680,7 @@ block overflow:
     for r in 1 .. 2:
       scratch.samples[scratch.place(r, 0).offset] = value
     doAssert scratch.reconstruct() == expected, "two levels of " & $value
+    doAssert scratch.release(budget) == j2Ok
 
   # A level that is refused before the last one leaves no old samples in the window.
   for sample in scratch.samples.mitems:

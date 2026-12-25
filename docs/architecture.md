@@ -26,7 +26,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `lift53.nim` undoes the reversible 5/3 wavelet in place, on one line or a step at a time on samples side by side.
 - `lift97.nim` undoes the irreversible 9/7 wavelet in place, on one line or a step at a time on samples side by side.
-- `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one.
+- `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
 - `order.nim` walks the packets of a tile lazily in layer, resolution, component, position order.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.

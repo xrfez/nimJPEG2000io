@@ -28,7 +28,7 @@ type
     rebuilt: Place
     resolution: int
     used: int ## Where the last plane ends.
-    charged: int64 ## Bytes charged to the budget of the last `layOut`.
+    charged: int64 ## Bytes that the budget of the last `layOut` counts until `release`.
 
 func reach[T: Sample](sample: typedesc[T]): int64 =
   when T is SomeSignedInt: Lift53Reach else: Lift97Reach
@@ -58,15 +58,23 @@ func rebuilt*[T: Sample](scratch: WaveScratch[T]): Place {.raises: [].} =
   ## Returns where the requested window lies after `reconstruct`, clipped to the tile-component.
   scratch.rebuilt
 
+proc forgetPlaces[T: Sample](scratch: var WaveScratch[T]) =
+  ## Drops everything but the storage and its charge.
+  var kept = move(scratch.samples)
+  scratch = WaveScratch[T](samples: move(kept), charged: scratch.charged)
+
 proc release*[T: Sample](
     scratch: var WaveScratch[T], budget: var Budget
 ): J2kStatus {.raises: [].} =
-  ## Returns the memory charge to the budget that `layOut` charged, and forgets the places.
-  ## The storage stays for the next `layOut`, which charges it again.
+  ## Forgets the places and returns the memory charge. `budget` must be the one that `layOut`
+  ## charged: one that holds less returns `j2InvalidRequest` and the scratch keeps its charge,
+  ## but one that holds as much for something else cannot be told apart.
+  ## The storage stays for the next `layOut`, which charges it again. Without a charge there is
+  ## nothing to return.
+  scratch.forgetPlaces()
   result = budget.releaseMemory(scratch.charged)
   if result == j2Ok:
-    var kept = move(scratch.samples)
-    scratch = WaveScratch[T](samples: move(kept))
+    scratch.charged = 0
 
 func levelOf(bands: BandTable, offset: int): Level =
   # The three windows were split from one interval on each axis, whose ends are the sums of
@@ -186,25 +194,17 @@ proc clearCoefficients[T: Sample](scratch: var WaveScratch[T]) =
     let stop = level.offset + level.height * level.stride
     clear(scratch.samples.toOpenArray(highRows, stop - 1))
 
-proc layOut*[T: Sample](
-    scratch: var WaveScratch[T],
+func plan[T: Sample](
+    sample: typedesc[T],
     tc: Rect,
     levels, resolution: int,
     window: Rect,
-    budget: var Budget,
-): J2kStatus {.raises: [].} =
-  ## Prepares to rebuild `window`, given in the coordinates of `resolution` and clipped to it.
-  ## `tc` holds the tile-component's bounds and `levels` its number of decomposition levels.
-  ## Every coefficient starts at zero. Charges the memory held and one work unit a sample
-  ## before allocating, after giving back the charge of the call before: call `release` when
-  ## the next one uses another budget. A failure leaves no places.
-  ## Reversed windows and invalid resolutions return `j2InvalidRequest`.
-  result = scratch.release(budget)
-  var windows: BandWindows
-  if result == j2Ok:
-    result = bandWindows(tc, levels, resolution, window, reach(T), windows)
-  var clipped: Rect
-  var count: int64
+    windows: var BandWindows,
+    clipped: var Rect,
+    count: var int64,
+): J2kStatus =
+  ## Works out which part of each band `window` needs, and how many samples the planes hold.
+  result = bandWindows(tc, levels, resolution, window, reach(T), windows)
   if result == j2Ok:
     var bounds: Rect
     # Cannot fail: bandWindows has accepted the same arguments.
@@ -216,6 +216,50 @@ proc layOut*[T: Sample](
       y1: clamp(window.y1, bounds.y0, bounds.y1),
     )
     result = countSamples(windows, resolution, clipped, count)
+
+func sampleCount*[T: Sample](
+    sample: typedesc[T],
+    tc: Rect,
+    levels, resolution: int,
+    window: Rect,
+    count: var int64,
+): J2kStatus {.raises: [].} =
+  ## Counts the samples, of 8 bytes each, that `layOut` allocates for the same arguments. Lets a
+  ## caller add up what is live together, and compare it with a limit, before anything is
+  ## allocated. `layOut` also charges one work unit for each.
+  ## A window without decomposition levels takes its own samples once, one with many levels
+  ## about 7/3 of them. The margins add to that, which shows only in a small window.
+  ## A failure is one that `layOut` returns too, and leaves `count` unchanged.
+  var windows: BandWindows
+  var clipped: Rect
+  var planned: int64
+  result = plan(T, tc, levels, resolution, window, windows, clipped, planned)
+  if result == j2Ok:
+    count = planned
+
+proc layOut*[T: Sample](
+    scratch: var WaveScratch[T],
+    tc: Rect,
+    levels, resolution: int,
+    window: Rect,
+    budget: var Budget,
+): J2kStatus {.raises: [].} =
+  ## Prepares to rebuild `window`, given in the coordinates of `resolution` and clipped to it.
+  ## `tc` holds the tile-component's bounds and `levels` its number of decomposition levels.
+  ## Every coefficient starts at zero. Before allocating, charges one work unit a sample of
+  ## `sampleCount` and the bytes of the storage: larger storage kept from before is used again
+  ## and charged whole, or dropped if the budget has no room for it.
+  ## A scratch that still holds a charge returns `j2InvalidRequest`: call `release` first, with
+  ## the budget that was charged. So do reversed windows and invalid resolutions.
+  ## A failure leaves no places.
+  scratch.forgetPlaces()
+  var windows: BandWindows
+  var clipped: Rect
+  var count: int64
+  if scratch.charged > 0:
+    result = j2InvalidRequest
+  else:
+    result = plan(T, tc, levels, resolution, window, windows, clipped, count)
   if result == j2Ok:
     result = budget.charge(costWork, count)
   if result == j2Ok:
