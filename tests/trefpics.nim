@@ -17,7 +17,7 @@
 ## component in RGN, and without the RGN of the tile that has its own; with another file in the
 ## place of the one with two tile-parts a tile or with SOP beside its packed headers.
 
-import std/[assertions, os, sets, strutils]
+import std/[assertions, os, sequtils, sets, strutils]
 import refpics
 
 const
@@ -39,6 +39,22 @@ const
   Sod = 0xFF93
 
 type
+  BoxFound = object
+    path: string ## the types from the top level down, as `jp2h/colr`
+    body: seq[byte]
+
+  Wrapped = object ## What the boxes of one picture hold.
+    name: string
+    boxes: seq[string] ## the paths, in the order of the file
+    components, depth: int ## of the codestream
+    columns: seq[int] ## the depth of each column of the palette
+    entries: int ## of the palette
+    mapping: seq[array[3, int]] ## CMP, MTYP and PCOL of each channel
+    definitions: seq[array[3, int]] ## Cn, Typ and Asoc, as cdef has them
+    colourSpace: int ## EnumCS
+    layout: seq[int] ## the depth of each channel
+    meaning: string ## as the manifest writes it
+
   Segment = object ## A marker segment of a header.
     marker: int
     body: seq[byte] ## what follows the length
@@ -140,6 +156,107 @@ proc places(data: seq[byte], marker: int): seq[int] =
   for i in 0 .. data.len - 2:
     if data.number(i, 2) == marker:
       result.add i
+
+proc boxes(data: openArray[byte], under = ""): seq[BoxFound] =
+  ## The boxes in `data`, those of a superbox after it.
+  result = @[]
+  var at = 0
+  while at < data.len:
+    let len = data.number(at, 4)
+    doAssert len >= 8 and at + len <= data.len, under
+    var kind = ""
+    for i in at + 4 ..< at + 8:
+      kind.add char(data[i])
+    let found = BoxFound(path: under & kind, body: @(data[at + 8 ..< at + len]))
+    result.add found
+    if kind in ["jp2h", "jpch", "jplh", "cgrp"]:
+      result.add boxes(found.body, found.path & "/")
+    at += len
+
+proc body(found: seq[BoxFound], kind: string): seq[byte] =
+  ## The content of the only box whose type is `kind`, wherever it is; empty without one.
+  result = @[]
+  var count = 0
+  for box in found:
+    if box.path.endsWith(kind):
+      result = box.body
+      inc count
+  doAssert count <= 1, kind
+
+proc meaningText(meaning: seq[Meaning]): string =
+  meaning.mapIt($it.kind & $it.association).join(":")
+
+proc checkPalette(found: seq[BoxFound], want: Wrapped, r: Reference) =
+  ## The palette and the mapping, and that each sample a palette made is a value of its column.
+  let
+    palette = found.body("pclr")
+    mapping = found.body("cmap")
+  if want.entries == 0:
+    doAssert palette.len == 0 and mapping.len == 0, want.name
+  else:
+    doAssert palette.number(0, 2) == want.entries, want.name
+    doAssert palette[2].int == want.columns.len, want.name
+    var values = newSeq[seq[int]](want.columns.len)
+    var at = 3 + want.columns.len
+    for i, depth in want.columns:
+      doAssert palette[3 + i].int == depth - 1, want.name
+    for _ in 0 ..< want.entries:
+      for i, depth in want.columns:
+        let size = (depth + 7) div 8
+        values[i].add palette.number(at, size)
+        at += size
+    doAssert at == palette.len, want.name
+    doAssert mapping.len == 4 * want.mapping.len, want.name
+    let got = planes(r.sampleBytes, r)
+    for c, row in want.mapping:
+      doAssert [
+        mapping.number(4 * c, 2), mapping[4 * c + 2].int, mapping[4 * c + 3].int
+      ] == row, want.name
+      if row[1] == 1:
+        for sample in got[c]:
+          doAssert sample in values[row[2]], want.name
+    # the channels of one component name the same entry in every pixel
+    for i in 0 ..< r.width * r.height:
+      var possible = toSeq(0 ..< want.entries)
+      for c, row in want.mapping:
+        if row[1] == 1:
+          possible.keepItIf(values[row[2]][it] == got[c][i])
+      doAssert possible.len > 0, want.name
+
+proc checkWrapped(want: Wrapped) =
+  ## Stops unless the file holds what its name says, and its manifest line says the same.
+  let
+    r = reference(want.name, 0)
+    found = boxes(r.fileBytes)
+  doAssert found.mapIt(it.path) == want.boxes, want.name & ": " & $found.mapIt(it.path)
+  doAssert (r.kind, r.reduction) == (kExact, 0), want.name
+  doAssert r.layout.mapIt(it.depth) == want.layout, want.name
+  doAssert r.meaning.meaningText == want.meaning,
+    want.name & ": " & r.meaning.meaningText
+  let header = found.body("ihdr")
+  doAssert (header.number(0, 4), header.number(4, 4)) == (r.height, r.width), want.name
+  doAssert (header.number(8, 2), header[10].int + 1) == (want.components, want.depth),
+    want.name
+  doAssert found.body("colr").number(3, 4) == want.colourSpace, want.name
+  # SIZ, the first segment of the codestream: Csiz, and Ssiz of each component
+  let siz = found.body("jp2c").segments(AfterSoc, Sot).bodies(Siz)[0]
+  doAssert siz.number(34, 2) == want.components, want.name
+  for c in 0 ..< want.components:
+    doAssert siz[36 + 3 * c].int + 1 == want.depth, want.name
+  checkPalette(found, want, r)
+  let definitions = found.body("cdef")
+  if want.definitions.len == 0:
+    doAssert definitions.len == 0, want.name
+  else:
+    doAssert definitions.number(0, 2) == want.definitions.len, want.name
+    doAssert definitions.len == 2 + 6 * want.definitions.len, want.name
+    for i, row in want.definitions:
+      let at = 2 + 6 * i
+      doAssert [
+        definitions.number(at, 2),
+        definitions.number(at + 2, 2),
+        definitions.number(at + 4, 2),
+      ] == row, want.name
 
 block samples_files_have_the_size_the_manifest_gives:
   for r in references():
@@ -456,6 +573,143 @@ block regions_of_interest:
         else:
           @[]
       doAssert p.header.bodies(Rgn) == expected, name
+
+const
+  Jp2Boxes = @["jP  ", "ftyp", "jp2h", "jp2h/ihdr", "jp2h/colr"]
+  Indexed = Jp2Boxes & @["jp2h/pclr", "jp2h/cmap"]
+  Rgb = @[8, 8, 8]
+  RgbMeaning = "c1:c2:c3"
+  FromOne = @[[0, 1, 0], [0, 1, 1], [0, 1, 2]] # three columns of component 0
+
+block palettes:
+  for want in [
+    Wrapped(
+      name: "pal53rgb.jp2",
+      boxes: Indexed & @["jp2c"],
+      components: 1,
+      depth: 8,
+      columns: Rgb,
+      entries: 200,
+      mapping: FromOne,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
+      name: "pal53grey.jp2",
+      boxes: Indexed & @["jp2c"],
+      components: 1,
+      depth: 8,
+      columns: @[8],
+      entries: 64,
+      mapping: @[[0, 1, 0]],
+      colourSpace: 17,
+      layout: @[8],
+      meaning: "c1",
+    ),
+    Wrapped(
+      name: "pal53depths.jp2",
+      boxes: Indexed & @["jp2c"],
+      components: 1,
+      depth: 8,
+      columns: @[8, 12, 8],
+      entries: 32,
+      mapping: FromOne,
+      colourSpace: 16,
+      layout: @[8, 12, 8],
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
+      name: "pal53index4.jp2",
+      boxes: Indexed & @["jp2c"],
+      components: 1,
+      depth: 4,
+      columns: Rgb,
+      entries: 10,
+      mapping: FromOne,
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+    Wrapped(
+      name: "pal53direct.jp2",
+      boxes: Indexed & @["jp2c"],
+      components: 2,
+      depth: 8,
+      columns: @[8, 8],
+      entries: 16,
+      mapping: @[[0, 1, 0], [0, 1, 1], [1, 0, 0]],
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: RgbMeaning,
+    ),
+  ]:
+    checkWrapped(want)
+
+block channel_definitions:
+  for want in [
+    Wrapped(
+      name: "rgb53bgr.jp2",
+      boxes: Jp2Boxes & @["jp2h/cdef", "jp2c"],
+      components: 3,
+      depth: 8,
+      definitions: @[[0, 0, 3], [1, 0, 2], [2, 0, 1]],
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: "c3:c2:c1",
+    ),
+    Wrapped(
+      name: "rgb53alpha.jp2",
+      boxes: Jp2Boxes & @["jp2h/cdef", "jp2c"],
+      components: 4,
+      depth: 8,
+      definitions: @[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 1, 0]],
+      colourSpace: 16,
+      layout: @[8, 8, 8, 8],
+      meaning: RgbMeaning & ":o0",
+    ),
+    Wrapped(
+      name: "rgb53premultiplied.jp2",
+      boxes: Jp2Boxes & @["jp2h/cdef", "jp2c"],
+      components: 4,
+      depth: 8,
+      definitions: @[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 2, 0]],
+      colourSpace: 16,
+      layout: @[8, 8, 8, 8],
+      meaning: RgbMeaning & ":p0",
+    ),
+    Wrapped(
+      name: "rgb53unspecified.jp2",
+      boxes: Jp2Boxes & @["jp2h/cdef", "jp2c"],
+      components: 4,
+      depth: 8,
+      definitions: @[[0, 0, 1], [1, 0, 2], [2, 0, 3], [3, 65535, 65535]],
+      colourSpace: 16,
+      layout: @[8, 8, 8, 8],
+      meaning: RgbMeaning & ":u65535",
+    ),
+    Wrapped(
+      name: "pal53bgr.jp2",
+      boxes: Indexed & @["jp2h/cdef", "jp2c"],
+      components: 1,
+      depth: 8,
+      columns: Rgb,
+      entries: 8,
+      mapping: FromOne,
+      definitions: @[[0, 0, 3], [1, 0, 2], [2, 0, 1]],
+      colourSpace: 16,
+      layout: Rgb,
+      meaning: "c3:c2:c1",
+    ),
+  ]:
+    checkWrapped(want)
+  # a premultiplied colour is never above its opacity
+  let
+    r = reference("rgb53premultiplied.jp2", 0)
+    got = planes(r.sampleBytes, r)
+  for c in 0 .. 2:
+    for i, sample in got[c]:
+      doAssert sample <= got[3][i], r.file
 
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:

@@ -1,13 +1,17 @@
 # The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0
 # (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:
 # file, samples, width, height, channels, bits stored a sample (8 or 16), resolution
-# levels left out, exact or lossy, and for some a channel field: the channels, separated
-# by ':'.
+# levels left out, exact or lossy, for some a channel field: the channels, separated
+# by ':', and for some of those a field of meanings, one a channel.
 # A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing
 # dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every
 # channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are
 # little-endian. Samples are interleaved rows; when a channel is not spaced 1x1, the
 # channels follow one another instead, each in its own rows.
+# A meaning is c (colour), o (opacity), p (premultiplied opacity) or u (unspecified), then
+# the association of T.800 I.5.3.6: the number of a colour, 0 for the whole picture or
+# 65535 for none. The samples are those of the channels, after palette and component
+# mapping, in channel order: a meaning moves and changes no sample.
 grey53.jp2 grey53.r0.raw 61 43 1 8 0 exact
 grey53.jp2 grey53.r1.raw 31 22 1 8 1 exact
 grey53.jp2 grey53.r2.raw 16 11 1 8 2 exact
@@ -143,3 +147,13 @@ grey53roiwholecomponent.j2k grey53roiwholecomponent.r0.raw 31 23 1 8 0 exact u8@
 grey53roi.j2k grey53roi.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53roitile.j2k grey53roitile.r0.raw 61 43 1 8 0 exact u8@1x1
 rgb53roi.j2k rgb53roi.r0.raw 31 23 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
+pal53rgb.jp2 pal53rgb.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
+pal53grey.jp2 pal53grey.r0.raw 17 13 1 8 0 exact u8@1x1 c1
+pal53depths.jp2 pal53depths.r0.raw 17 13 3 16 0 exact u8@1x1:u12@1x1:u8@1x1 c1:c2:c3
+pal53index4.jp2 pal53index4.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
+pal53direct.jp2 pal53direct.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
+rgb53bgr.jp2 rgb53bgr.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c3:c2:c1
+rgb53alpha.jp2 rgb53alpha.r0.raw 17 13 4 8 0 exact u8@1x1:u8@1x1:u8@1x1:u8@1x1 c1:c2:c3:o0
+rgb53premultiplied.jp2 rgb53premultiplied.r0.raw 17 13 4 8 0 exact u8@1x1:u8@1x1:u8@1x1:u8@1x1 c1:c2:c3:p0
+rgb53unspecified.jp2 rgb53unspecified.r0.raw 17 13 4 8 0 exact u8@1x1:u8@1x1:u8@1x1:u8@1x1 c1:c2:c3:u65535
+pal53bgr.jp2 pal53bgr.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c3:c2:c1

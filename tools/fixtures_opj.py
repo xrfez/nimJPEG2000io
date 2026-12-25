@@ -1,6 +1,7 @@
 """Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
 of tile-parts, precincts, changes of progression order, code-block styles, resync markers, packed
-packet headers and regions of interest, with OpenJPEG's own programs (opj_compress,
+packet headers, regions of interest, palettes and channel definitions (tools/fixtures_jp2.py),
+with OpenJPEG's own programs (opj_compress,
 opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
@@ -50,7 +51,6 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
 """
 
 import os
-import re
 import struct
 import subprocess
 import sys
@@ -58,12 +58,14 @@ import tempfile
 
 sys.dont_write_bytecode = True  # no __pycache__ beside the tools
 
+import fixtures_jp2  # noqa: E402
+from opj_programs import (RESOLUTIONS, check_header, compress, decode, pgx,  # noqa: E402
+                          picture, run, save, stored, take, values)
 from packet_headers import (band_grids, layers_of_blocks, new_bands, read_header,  # noqa: E402
                             write_header)
 
 VERSION = "2.5.0"
 WIDTH, HEIGHT = 31, 23  # odd, so that every level of the wavelet has an uneven split
-RESOLUTIONS = "3"
 DEPTHS = (1, 2, 4, 7, 10, 12, 16)
 TILES = ["-t", "40,40", "-d", "5,3"]  # four tiles, each of another size
 MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
@@ -73,66 +75,6 @@ SOC, SOT, SOP, EPH, SOD, EOC = 0xFF4F, 0xFF90, 0xFF91, 0xFF92, 0xFF93, 0xFFD9
 SIZ, COD, QCD, QCC, PLT, POC = 0xFF51, 0xFF52, 0xFF5C, 0xFF5D, 0xFF58, 0xFF5F
 PPM, PPT = 0xFF60, 0xFF61
 RGN = 0xFF5E
-
-
-def run(folder, *command):
-    """The output of an OpenJPEG program run in `folder`; stops when it fails."""
-    done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
-    said = done.stdout + done.stderr
-    if done.returncode != 0:
-        sys.exit(f"{' '.join(command)}\n{said}")
-    return said
-
-
-def picture(width, height, depth, signed, channel=0):
-    """Ramps, a hard edge, noise, and the smallest and largest value of the depth; the same on
-    every run."""
-    span = (1 << depth) - 1
-    lowest = -(1 << (depth - 1)) if signed else 0
-    seed, samples = 1 + channel, []
-    for y in range(height):
-        for x in range(width):
-            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-            ramp = (x * (3 + channel) + y * (5 - channel)) * (span + 1) // 128
-            value = (ramp + (seed >> 16) % (span // 16 + 2)) % (span + 1)
-            if width // 4 <= x < width // 2 and height // 4 <= y < height // 2:
-                value = span * 2 // 3
-            samples.append(lowest + value)
-    samples[0], samples[-1] = lowest, lowest + span
-    return samples
-
-
-def stored(samples, depth):
-    """Little-endian, two's complement, 1 byte a sample up to 8 bits and 2 above."""
-    size = 1 if depth <= 8 else 2
-    return b"".join((s & ((1 << 8 * size) - 1)).to_bytes(size, "little") for s in samples)
-
-
-def values(data, depth, signed):
-    """The samples in a raw file of opj_decompress: the bits above the depth do not count."""
-    size = 1 if depth <= 8 else 2
-    result = []
-    for i in range(0, len(data), size):
-        value = int.from_bytes(data[i:i + size], "little") & ((1 << depth) - 1)
-        if signed and value >> (depth - 1):
-            value -= 1 << depth
-        result.append(value)
-    return result
-
-
-def pgx(folder, file):
-    """Depth, sign, size and samples of a PGX file of opj_decompress."""
-    with open(os.path.join(folder, file), "rb") as f:
-        head, data = f.read().split(b"\n", 1)
-    order, sign, depth, width, height = re.fullmatch(
-        rb"PG (ML|LM) ?([+-]) ?(\d+) (\d+) (\d+)", head).groups()
-    size = 1 if int(depth) <= 8 else 2
-    assert len(data) == int(width) * int(height) * size, (file, head)
-    samples = [
-        int.from_bytes(data[i:i + size], "big" if order == b"ML" else "little", signed=sign == b"-")
-        for i in range(0, len(data), size)
-    ]
-    return int(depth), sign == b"-", int(width), int(height), samples
 
 
 def marker(code):
@@ -188,41 +130,6 @@ def packets(part):
         at += length
     assert at == len(part), "the packets do not fill the tile-part"
     return result
-
-
-def check_header(folder, file, layout):
-    """Stops unless opj_dump finds the spacing, depth and sign asked for in every component."""
-    said = run(folder, "opj_dump", "-i", file)
-    component = r"dx=(\d+), dy=(\d+)\s+prec=(\d+)\s+sgnd=(\d)"
-    found = [tuple(map(int, c)) for c in re.findall(component, said)]
-    wanted = [(dx, dy, depth, int(signed)) for depth, signed, dx, dy in layout]
-    assert found == wanted, (file, found, wanted)
-
-
-def decode(folder, file, depth, signed, component=None):
-    """The samples of the whole picture, or of one component of it."""
-    only = [] if component is None else ["-c", str(component)]
-    run(folder, "opj_decompress", "-i", file, *only, "-o", "decoded.rawl")
-    with open(os.path.join(folder, "decoded.rawl"), "rb") as f:
-        return values(f.read(), depth, signed)
-
-
-def save(out, name, data):
-    with open(os.path.join(out, name), "wb") as f:
-        f.write(data)
-
-
-def take(out, folder, name, samples, width, height, layout, kind):
-    """Copies a picture and its reference samples to `out` and returns its manifest line. A
-    channel of `layout` is its depth, its sign and its spacing across and down."""
-    deepest = max(depth for depth, _, _, _ in layout)
-    with open(os.path.join(folder, name + ".j2k"), "rb") as f:
-        save(out, name + ".j2k", f.read())
-    save(out, name + ".r0.raw", stored(samples, deepest))
-    bits = 8 if deepest <= 8 else 16
-    channels = ":".join(
-        f"{'s' if signed else 'u'}{depth}@{dx}x{dy}" for depth, signed, dx, dy in layout)
-    return f"{name}.j2k {name}.r0.raw {width} {height} {len(layout)} {bits} 0 {kind} {channels}"
 
 
 def one_component(out, folder, depth, signed, wavelet):
@@ -380,14 +287,6 @@ def take_turns(folder, file):
     turns = sorted(parts, key=lambda part: (part[10], part[4:6]))
     assert turns != parts, file
     save(folder, file, header + b"".join(turns) + marker(EOC))
-
-
-def compress(folder, file, source, size, depth, *options):
-    """Compresses unsigned components of one size without loss. An option given here goes before
-    the same one in `options`, which counts."""
-    save(folder, "source.rawl", b"".join(stored(plane, depth) for plane in source))
-    run(folder, "opj_compress", "-i", "source.rawl", "-o", file, "-n", RESOLUTIONS,
-        "-F", f"{size[0]},{size[1]},{len(source)},{depth},u@1x1", "-mct", "0", *options)
 
 
 def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None):
@@ -714,13 +613,17 @@ def write_manifest(out, lines):
         "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
         "# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
-        "# levels left out, exact or lossy, and for some a channel field: the channels, separated",
-        "# by ':'.",
+        "# levels left out, exact or lossy, for some a channel field: the channels, separated",
+        "# by ':', and for some of those a field of meanings, one a channel.",
         "# A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing",
         "# dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every",
         "# channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are",
         "# little-endian. Samples are interleaved rows; when a channel is not spaced 1x1, the",
         "# channels follow one another instead, each in its own rows.",
+        "# A meaning is c (colour), o (opacity), p (premultiplied opacity) or u (unspecified), then",
+        "# the association of T.800 I.5.3.6: the number of a colour, 0 for the whole picture or",
+        "# 65535 for none. The samples are those of the channels, after palette and component",
+        "# mapping, in channel order: a meaning moves and changes no sample.",
     ]
     with open(path, "w", newline="\n") as f:
         f.write("\n".join(head + others + lines) + "\n")
@@ -749,6 +652,7 @@ def main(out):
         lines += resync_markers(out, folder)
         lines += packed_headers(out, folder)
         lines += regions(out, folder)
+        lines += fixtures_jp2.pictures(out, folder)
     write_manifest(out, lines)
     print(len(lines), "pictures")
 
