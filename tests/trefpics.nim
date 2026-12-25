@@ -106,9 +106,11 @@ block lossy_tolerance:
   doAssert "mean squared error 1.0000" in tooNoisy.why, tooNoisy.why
 
 block exact_allows_no_difference:
-  let r = reference("rgb53.jp2", 0)
-  doAssert sameSamples(r.sampleBytes, r).same
-  doAssert not sameSamples(r.sampleBytes.off(0, 1), r).same
+  # in the 2x2 picture one unit in one sample is inside the lossy tolerance: only the label
+  # tells it apart
+  for r in [reference("rgb53.jp2", 0), reference("grey97size2x2.jp2", 0)]:
+    doAssert sameSamples(r.sampleBytes, r).same, r.file
+    doAssert not sameSamples(r.sampleBytes.off(0, 1), r).same, r.file
 
 block wrong_length_is_reported:
   for r in [reference("rgb53.jp2", 0), reference("rgb97.jp2", 0)]:
