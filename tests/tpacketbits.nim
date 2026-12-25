@@ -205,6 +205,9 @@ block byteBudget:
   doAssert value == 0xF0
   doAssert readBits(bits, data, 1, b, value) == j2LimitReached, "each byte needs work"
   doAssert value == 0xF0
+  doAssert readBits(bits, data, 1, b, value) == j2LimitReached,
+    "a refused byte is refused again"
+  doAssert value == 0xF0
   b = makeBudget()
   doAssert readBits(bits, data, 1, b, value) == j2Ok
   doAssert value == 0, "refused byte must remain unread"
@@ -412,11 +415,12 @@ block treeWork:
   var work = makeBudget(work = 1)
   doAssert below(bits, tree, data, 0, 0, work, found) == j2LimitReached,
     "tree path steps must be charged before reading"
-  work = makeBudget(work = 3)
+  work = makeBudget(work = 2)
   doAssert below(bits, tree, data, 0, 1, work, found) == j2LimitReached,
-    "tree bit work must be charged before reading"
-  work = makeBudget()
-  doAssert below(bits, tree, data, 0, 1, work, found) == j2Ok
+    "the byte of the tree bits must be charged beside the path"
+  work = makeBudget(work = 3)
+  doAssert below(bits, tree, data, 0, 1, work, found) == j2Ok,
+    "two nodes and a byte are all the work"
   doAssert not found, "refused tree query must leave its unread bits available"
 
 block treeMemory:
@@ -439,6 +443,23 @@ block treeMemory:
       doAssert releaseTree(tree, probe) == j2Ok
       break
   doAssert nodeBytes > 0
+  doAssert nodeBytes == NodeBytes
+  for (width, height, count) in [
+    (1, 1, 1), (5, 3, 24), (3, 5, 24), (1, 5, 11), (8, 8, 85)
+  ]:
+    var nodes = -1'i64
+    doAssert treeNodes(width, height, nodes) == j2Ok
+    doAssert nodes == count, "nodes of all levels"
+    b = makeBudget(memory = nodes * NodeBytes)
+    doAssert initTree(width, height, b, tree) == j2Ok, "the count is what a tree takes"
+    doAssert charge(b, costMemory, 1) == j2LimitReached
+    doAssert releaseTree(tree, b) == j2Ok
+  var nodes = -1'i64
+  doAssert treeNodes(0, 1, nodes) == j2InvalidRequest, "zero width has no nodes"
+  doAssert treeNodes(1, -1, nodes) == j2InvalidRequest, "negative height has no nodes"
+  doAssert treeNodes(high(int64), 2, nodes) == j2LimitReached, "uncountable nodes"
+  doAssert nodes == -1
+
   b = makeBudget(memory = 24 * nodeBytes - 1)
   doAssert initTree(5, 3, b, tree) == j2LimitReached,
     "charge all levels, including odd parents"

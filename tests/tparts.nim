@@ -7,6 +7,9 @@
 ## without the one for tiles with fewer parts than announced.
 ## `reusedRecords` was seen to fail without the refusal of a charged index, `alternatingTiles`
 ## with `partsOf` stopping after the first part.
+## `referencePictures` was also seen to fail with readable pictures refused by hand in markers.nim
+## or parts.nim: by a name of the set it misses the count, by another, or by none
+## (j2fUnspecified), the name.
 
 import std/[assertions, bitops, sequtils, sets]
 import nimJPEG2000io/[budget, coding, grid, jp2, markers, parts, types]
@@ -652,6 +655,7 @@ block reusedRecords:
 
 block referencePictures:
   var seen: HashSet[string]
+  var whole, refused = 0
   for r in references():
     if not seen.containsOrIncl(r.file):
       let data = r.fileBytes
@@ -664,16 +668,29 @@ block referencePictures:
       var styles: CodingSet
       var header: MainHeader
       let main = readMainHeader(data, stream, budget, canvas, styles, header)
-      doAssert main == j2Ok, r.file & ": " & $main
-      let found = read(data, stream, canvas, header)
-      let expected = if wrapper.cut: j2CutData else: j2Ok
-      doAssert found.status == expected, r.file & ": " & $found.status
-      var offset = header.sot
-      for p in found.index.parts:
-        doAssert p.header.offset == offset, r.file & ": a gap before a part"
-        doAssert p.data.offset == offset + p.header.len, r.file & ": a gap in a part"
-        offset = p.data.offset + p.data.len
-      if not wrapper.cut:
-        offset += 2 # EOC
-      doAssert offset == stream.offset + stream.len, r.file & ": bytes left over"
-  doAssert seen.len > 0
+      # A picture that needs a feature not built yet is refused by the name of that feature.
+      if main == j2UnsupportedFeature:
+        doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
+          r.file & ": " & $header.feature
+        inc refused
+      else:
+        doAssert main == j2Ok, r.file & ": " & $main
+        let found = read(data, stream, canvas, header)
+        if found.status == j2UnsupportedFeature:
+          doAssert found.index.feature in PartsUnsupportedFeatures,
+            r.file & ": " & $found.index.feature
+          inc refused
+        else:
+          let expected = if wrapper.cut: j2CutData else: j2Ok
+          doAssert found.status == expected, r.file & ": " & $found.status
+          var offset = header.sot
+          for p in found.index.parts:
+            doAssert p.header.offset == offset, r.file & ": a gap before a part"
+            doAssert p.data.offset == offset + p.header.len,
+              r.file & ": a gap in a part"
+            offset = p.data.offset + p.data.len
+          if not wrapper.cut:
+            offset += 2 # EOC
+          doAssert offset == stream.offset + stream.len, r.file & ": bytes left over"
+          inc whole
+  doAssert whole >= 82, $whole & " pictures read, " & $refused & " refused"
