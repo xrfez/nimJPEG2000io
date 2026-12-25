@@ -63,6 +63,9 @@ type
     ## What stands around the codestream. A recorded box has its content as a span. Its
     ## offset is 0 when the box is missing.
     form*: FileForm
+    brand*: uint32
+      ## The file type box's own brand, its four bytes as a number: 'jp2 ' is 0x6A703220.
+      ## 0 for a bare codestream and when the box was not read.
     codestream*: Span
     cut*: bool ## The data ends before the jp2c box does.
     header*: ImageHeader
@@ -101,11 +104,13 @@ proc nextBox(
     result = j2Ok
 
 proc readFileType(
-    data: openArray[byte], box: Box, budget: var Budget, form: var FileForm
+    data: openArray[byte], box: Box, budget: var Budget, wrapper: var Wrapper
 ): J2kStatus {.raises: [].} =
   # T.800 I.5.2: ftyp follows the signature at once. It holds the brand, a version that a
   # reader ignores, and the compatibility list, four bytes each.
-  const VersionIndex = 1
+  const
+    BrandIndex = 0
+    VersionIndex = 1
   let len = box.declaredLen
   if box.kind != FileTypeBox or len < 8 or len mod 4 != 0:
     result = j2BadBox
@@ -119,17 +124,19 @@ proc readFileType(
       for i in 0 ..< words:
         var word = 0'u32
         discard reader.readU32(data, word) # `words` of them lie within the content.
+        if i == BrandIndex:
+          wrapper.brand = word
         if i != VersionIndex:
           jp2 = jp2 or word == Jp2Brand
           jpx = jpx or word == JpxBrand
       if jp2:
-        form = ffJp2
+        wrapper.form = ffJp2
       if box.missing > 0:
         result = j2CutData
       elif not jp2:
         result = j2UnsupportedFeature
         if jpx:
-          form = ffJpx
+          wrapper.form = ffJpx
 
 proc readImageHeader(
     data: openArray[byte], box: Box, header: var ImageHeader
@@ -253,19 +260,15 @@ proc readHeaderBoxes(
     # Nothing is cut inside a whole parent: its children have simply ended.
     result = if headerRead: j2Ok else: j2BadBox
 
-proc readBoxes(
-    data: openArray[byte], budget: var Budget, wrapper: var Wrapper
+proc walkBoxes(
+    data: openArray[byte],
+    cursor: var BoxCursor,
+    budget: var Budget,
+    wrapper: var Wrapper,
 ): J2kStatus {.raises: [].} =
-  ## Walks the file up to the first codestream. The signature has been compared already.
-  var cursor: BoxCursor
+  ## Walks the boxes that follow ftyp, up to the first codestream.
+  result = j2Ok
   var box: Box
-  result = initBoxCursor(data, cursor)
-  if result == j2Ok:
-    result = cursor.nextBox(data, budget, box)
-  if result == j2Ok:
-    result = cursor.nextBox(data, budget, box)
-  if result == j2Ok:
-    result = readFileType(data, box, budget, wrapper.form)
   var headerRead, found = false
   while result == j2Ok and not found:
     result = cursor.nextBox(data, budget, box)
@@ -286,6 +289,29 @@ proc readBoxes(
       else:
         discard # T.800 I.8: a box we do not know is passed over.
 
+proc readBoxes(
+    data: openArray[byte], budget: var Budget, wrapper: var Wrapper
+): J2kStatus {.raises: [].} =
+  ## Reads a JP2 file, or one of another brand. The signature has been compared already.
+  var cursor: BoxCursor
+  var box: Box
+  result = initBoxCursor(data, cursor)
+  if result == j2Ok:
+    result = cursor.nextBox(data, budget, box)
+  if result == j2Ok:
+    result = cursor.nextBox(data, budget, box)
+  if result == j2Ok:
+    result = readFileType(data, box, budget, wrapper)
+  if result == j2Ok:
+    result = walkBoxes(data, cursor, budget, wrapper)
+  elif result == j2UnsupportedFeature:
+    # Walked all the same, so that the picture is told (D10). The brand stays the reason,
+    # whatever the walk meets, except a limit of the caller (D14).
+    if walkBoxes(data, cursor, budget, wrapper) == j2LimitReached:
+      result = j2LimitReached
+    wrapper.codestream = Span()
+    wrapper.cut = false
+
 proc unwrap*(
     data: openArray[byte], budget: var Budget, wrapper: var Wrapper
 ): J2kStatus {.raises: [].} =
@@ -297,8 +323,9 @@ proc unwrap*(
   ## - `j2NotJpeg2000`: `data` begins neither like a codestream nor like a JP2 file.
   ## - `j2CutData`: the data ends before the codestream begins, or is empty.
   ## - `j2BadBox`: a box that is needed has a wrong length or stands in the wrong place.
-  ## - `j2UnsupportedFeature`: the file names no compatibility with JP2. `wrapper.form` is
-  ##   `ffJpx` if it names JPX.
+  ## - `j2UnsupportedFeature`: the file names no compatibility with JP2. `wrapper.brand` is
+  ##   its brand and `wrapper.form` is `ffJpx` if it names JPX. The header boxes are read
+  ##   as in a JP2 file, as far as they can be.
   ##
   ## On failure `wrapper` keeps what was read before it, without a codestream.
   wrapper = default(Wrapper)
