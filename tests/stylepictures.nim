@@ -80,8 +80,10 @@ proc bandBlocks(p: Picture, r: int, band: SubBand, s: var Stream): BandBlocks =
   doAssert initBandQuant(p.tc.style, r, band, p.precision, quant, feature) == j2Ok
   if grid.size.count > 0:
     let size = grid.size
-    doAssert initTree(size.columns, size.rows, s.budget, result.inclusion) == j2Ok
-    doAssert initTree(size.columns, size.rows, s.budget, result.zeroPlanes) == j2Ok
+    var never: Questions # Asks nobody.
+    doAssert initTree(size.columns, size.rows, s.budget, never, result.inclusion) == j2Ok
+    doAssert initTree(size.columns, size.rows, s.budget, never, result.zeroPlanes) ==
+      j2Ok
     for i in 0 ..< size.count:
       var b = PictureBlock(lengthBits: 3)
       doAssert codeBlockRect(grid, i, b.bounds) == j2Ok
@@ -228,7 +230,15 @@ proc readByLibrary(p: Picture, s: var Stream): TileBlocks =
     scratch: PacketScratch
     feature: J2kFeature
   doAssert readPackets(
-    s.data, Span(len: s.data.len), [p.tc], s.budget, scratch, result, s.next, feature
+    s.data,
+    Span(len: s.data.len),
+    [p.tc],
+    nil,
+    s.budget,
+    scratch,
+    result,
+    s.next,
+    feature,
   ) == j2Ok, $feature
 
 func misread(spec: BlockSpec, shift: int): BlockSpec =

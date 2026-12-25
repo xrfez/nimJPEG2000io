@@ -1,12 +1,13 @@
 ## Checks what `decodeJ2k` leaves behind when it ends early, or with a fault: the whole output or
 ## nothing, in two buffers of other contents. `decode` of decoding.nim checks that for every call.
 ## Seen to fail with each of these taken out alone: that a tile with a fault is still rebuilt and
-## that the fault is told; each of the three places that ask `stop`, and that nothing goes on after
-## it; the check of the buffer before the decode; that a limit or a stop comes in place of a fault
-## and takes its marker away; and that `written` follows the pixels and not the status.
+## that the fault is told; each of the three places that ask `stop`, that `readPackets` is given
+## it, and that nothing goes on after it; the check of the buffer before the decode; that a limit
+## or a stop comes in place of a fault and takes its marker away; and that `written` follows the
+## pixels and not the status.
 ## `wrongSymbols` was seen to fail with a wrong symbol that ended the tile, and with one not told.
 
-import std/[assertions, sequtils]
+import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
 import decoding, refpics
 
@@ -197,6 +198,51 @@ proc stops() =
       doAssert got.asked == n, "asked again after it said true"
     doAssert decodeUntil(whole.asked + 1).r.ok
 
+func walkingTrees(layers: int): seq[byte] =
+  ## A grey picture of 4096 by 4096 in blocks of 4 by 4, one precinct and no wavelet level. The
+  ## one byte of each packet brings no block, but has the tag trees walked for all of them.
+  let packets = "\xC0" & "\x80".repeat(layers - 1)
+  toBytes(
+    "\xFF\x4F\xFF\x51" & be(41, 2) & be(0, 2) & be(4096, 4) & be(4096, 4) & be(0, 8) &
+      be(4096, 4) & be(4096, 4) & be(0, 8) & be(1, 2) & Grey8 &
+      "\xFF\x52\x00\x0C\x00\x00" & be(layers, 2) & "\x00\x00\x00\x00\x00\x01" &
+      "\xFF\x5C\x00\x04\x40\x40" & "\xFF\x90\x00\x0A\x00\x00" & be(14 + packets.len, 4) &
+      "\x00\x01\xFF\x93" & packets & "\xFF\xD9"
+  )
+
+proc stopsInThePackets() =
+  ## 281 bytes that take many seconds: `stop` is asked once for each 2^20 units of work. The
+  ## limit ends the decode that nobody stops, after 8 questions.
+  let
+    data = walkingTrees(200)
+    small = fixture("grey53size2x2.jp2")
+    wanted = small.decode.pixels
+  doAssert data.len == 281, $data.len
+  var decoder: J2kDecoder
+
+  proc decodeUntil(last: int): tuple[status: J2kStatus, asked: int] =
+    var
+      asked = 0
+      dst = newSeqWith(64, 0xA5'u8)
+    let
+      options = J2kOptions(
+        region: J2kRect(width: 8, height: 8),
+        maxWork: 17 shl 19,
+        stop: proc(): bool {.gcsafe, raises: [].} =
+          inc asked
+          asked == last,
+      )
+      r = decoder.decodeJ2k(data, dst, options)
+    doAssert peekJ2k(data, options).ok and outputSize(r.info, options) == dst.len
+    doAssert r.written == 0 and dst == newSeqWith(64, 0xA5'u8)
+    (r.status, asked)
+
+  let whole = decodeUntil(0)
+  doAssert whole.status == j2LimitReached and whole.asked in 7 .. 9, $whole
+  for n in [1, 2, whole.asked - 1]:
+    doAssert decodeUntil(n) == (j2Stopped, n), "Question " & $n
+    doAssert decoder.decode(small).pixels == wanted, "after a stop at " & $n
+
 proc workLimits() =
   ## From the least that a peek accepts upward, one by one or in steps.
   for (name, step) in [
@@ -342,6 +388,7 @@ proc main*() =
   wrongSymbols()
   questions()
   stops()
+  stopsInThePackets()
   workLimits()
   memoryLimits()
   whatEndsItIsTold()

@@ -468,8 +468,8 @@ proc read(reader: var Reader, tile: Tile): tuple[status: J2kStatus, past: int64]
   var feature: J2kFeature
   result.past = -1
   result.status = readPackets(
-    tile.data, tile.span, tile.components, reader.budget, reader.scratch, reader.blocks,
-    result.past, feature,
+    tile.data, tile.span, tile.components, nil, reader.budget, reader.scratch,
+    reader.blocks, result.past, feature,
   )
 
 func withoutBytes(precincts: seq[LayeredPrecinct]): seq[LayeredPrecinct] =

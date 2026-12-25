@@ -154,15 +154,9 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     dst = newSeq[byte](picture.format.totalBytes)
     past = 0'i64
     feature: J2kFeature
+  let span = picture.index.parts[0].data
   doAssert readPackets(
-    picture.data,
-    picture.index.parts[0].data,
-    components,
-    budget,
-    packets,
-    blocks,
-    past,
-    feature,
+    picture.data, span, components, nil, budget, packets, blocks, past, feature
   ) == j2Ok
   for tile in blocks.list:
     let style = components[tile.component].style
@@ -425,16 +419,11 @@ proc precinctMemory(picture: Picture, length: int64): int64 =
     blocks: TileBlocks
     past = 0'i64
     feature: J2kFeature
-  let status = readPackets(
-    picture.data,
-    Span(offset: picture.index.parts[0].data.offset, len: length),
-    components,
-    budget,
-    packets,
-    blocks,
-    past,
-    feature,
-  )
+  let
+    span = Span(offset: picture.index.parts[0].data.offset, len: length)
+    status = readPackets(
+      picture.data, span, components, nil, budget, packets, blocks, past, feature
+    )
   doAssert status in {j2Ok, j2CutData}, $status
   let before = budget.freeMemory
   doAssert packets.release(budget) == j2Ok
@@ -710,14 +699,9 @@ proc fromPackets(picture: Picture, passes: int): seq[byte] =
   result = newSeq[byte](picture.format.totalBytes)
   doAssert work.start(picture.canvas, picture.styles, picture.plan, 0, budget, feature) ==
     j2Ok
+  let span = picture.index.parts[0].data
   doAssert readPackets(
-    picture.data,
-    picture.index.parts[0].data,
-    work.components,
-    budget,
-    work.packets,
-    work.blocks,
-    past,
+    picture.data, span, work.components, nil, budget, work.packets, work.blocks, past,
     feature,
   ) == j2Ok
   work.blocks.list[10].spec.passes = typeof(BlockSpec().passes)(passes)

@@ -10,7 +10,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `rawbits.nim` reads the stuffed bits of one bounded raw segment, which bypasses the arithmetic coder (T.800 D.6).
 - `types.nim` defines the public options, image information, outcomes, and
   messages, plus byte spans.
-- `budget.nim` checks count arithmetic and enforces limits on live bytes, work, and output samples.
+- `budget.nim` checks count arithmetic, enforces limits on live bytes, work, and output samples, and asks the
+  caller's `stop` in step with the work.
 - `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes.
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
@@ -73,7 +74,7 @@ be decoded. Each module exports the set of the features it refuses.
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs the tile:
 1. `packets.nim` with `order.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
-   bytes lie.
+   bytes lie. `stop` is asked on the way, once for each 2^20 units of work.
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
    `quant.nim` writes the samples to the block's place in the plane of its component.

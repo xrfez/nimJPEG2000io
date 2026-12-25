@@ -1,4 +1,5 @@
-## Resource accounting and checked arithmetic for nonnegative counts.
+## Resource accounting, checked arithmetic for nonnegative counts, and when the caller is asked
+## whether to stop.
 
 import ./types
 
@@ -11,6 +12,19 @@ type
 
   Budget* = object ## Per-operation limits and usage. A default budget has zero limits.
     limits, used: array[Cost, int64]
+
+  StopAsked* = proc(): bool {.gcsafe, raises: [].}
+    ## `J2kOptions.stop`: true ends the decode. Nil never does.
+
+  Questions* = object
+    ## Asks a `StopAsked` in step with the work that is done, from `initQuestions` on.
+    stop: StopAsked
+    ahead: int64 ## What `finished` has not heard of yet of the work that was postponed.
+    asked: int64
+      ## The work at which the last question was due. The largest number when `stop` is nil: no
+      ## work is that much later.
+
+const WorkPerQuestion* = 1'i64 shl 20 ## Work units from one question to the next.
 
 proc initBudget*(
     memoryBytes, workUnits, outputSamples: int64, budget: var Budget
@@ -39,6 +53,48 @@ proc releaseMemory*(budget: var Budget, n: int64): J2kStatus {.raises: [].} =
   else:
     budget.used[costMemory] -= n
     result = j2Ok
+
+proc ask*(stop: StopAsked): J2kStatus {.raises: [].} =
+  ## Asks once, and returns `j2Stopped` when the answer is true. Nil is not asked.
+  if stop != nil and stop(): j2Stopped else: j2Ok
+
+func initQuestions*(stop: StopAsked, budget: Budget): Questions {.raises: [].} =
+  ## The first question comes `WorkPerQuestion` units after what the budget has charged by now.
+  Questions(
+    stop: stop,
+    asked:
+      if stop == nil:
+        high(int64)
+      else:
+        budget.used[costWork],
+  )
+
+proc askWhenDue*(
+    questions: var Questions, budget: Budget, ahead = 0'i64
+): J2kStatus {.inline, raises: [].} =
+  ## Asks when another `WorkPerQuestion` units are done: all that is charged but the last
+  ## `ahead`. One call asks one question, so call it at least that often. After `j2Stopped` do
+  ## not call it again.
+  if budget.used[costWork] - ahead - questions.asked < WorkPerQuestion:
+    result = j2Ok
+  else:
+    questions.asked += WorkPerQuestion
+    result = ask(questions.stop)
+
+proc askNow*(questions: Questions): J2kStatus {.raises: [].} =
+  ## Asks a question between two of those that are due, for long steps that charge no work.
+  ask(questions.stop)
+
+proc postpone*(questions: var Questions, work: int64) {.inline, raises: [].} =
+  ## Tells that the last `work` units charged are still to be done. `finished` tells when they are.
+  questions.ahead = work
+
+proc finished*(
+    questions: var Questions, budget: Budget, work: int64
+): J2kStatus {.raises: [].} =
+  ## Tells that so many of the postponed units are done, and asks when a question is due.
+  questions.ahead -= work
+  result = questions.askWhenDue(budget, questions.ahead)
 
 func checkedAdd*(a, b: int64, value: var int64): J2kStatus {.raises: [].} =
   ## Adds two nonnegative counts. Returns a limit status on overflow.

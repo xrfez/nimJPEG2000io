@@ -2,7 +2,10 @@
 
 import ./[budget, source, types]
 
-const MaxLevels = 64 # An int64 axis reaches one in at most 63 ceil-halvings.
+const
+  MaxLevels = 64 # An int64 axis reaches one in at most 63 ceil-halvings.
+  RowsAtOnce = 16 # Rows of nodes made between two looks at whether a question is due.
+  NodesAtOnce = 1 shl 14 # Nodes cleared between two.
 
 type
   Bits* = object
@@ -141,7 +144,15 @@ func treeNodes*(width, height: int64, nodes: var int64): J2kStatus {.raises: [].
     if result == j2Ok:
       nodes = count
 
-proc linkParents(nodes: var openArray[Node], levels: openArray[Level], depth: int) =
+proc fill(
+    nodes: var openArray[Node],
+    levels: openArray[Level],
+    depth: int,
+    budget: Budget,
+    questions: var Questions,
+): J2kStatus {.inline.} =
+  ## Writes every node, level by level: nothing is known of it but its parent.
+  result = j2Ok
   for level in 0 ..< depth - 1:
     let
       child = levels[level]
@@ -150,14 +161,21 @@ proc linkParents(nodes: var openArray[Node], levels: openArray[Level], depth: in
     for y in 0 ..< child.height:
       let row = parent.start + (y div 2) * parent.width
       for x in 0 ..< child.width:
-        nodes[index].parent = row + x div 2
+        nodes[index] = Node(parent: row + x div 2)
         inc index
+      if y mod RowsAtOnce == RowsAtOnce - 1:
+        result = questions.finished(budget, RowsAtOnce * child.width)
+        if result != j2Ok:
+          return
+  nodes[^1] = Node()
 
 proc initTree*(
-    width, height: int64, budget: var Budget, tree: var Tree
+    width, height: int64, budget: var Budget, questions: var Questions, tree: var Tree
 ): J2kStatus {.raises: [].} =
   ## Allocates a tree with positive dimensions after reserving memory for its `treeNodes`.
-  ## The tree must be empty. A refused request preserves the tree and budget.
+  ## The tree must be empty. A refused or stopped request preserves the tree and budget.
+  ## Charges no work. Tells `questions`, on the way through a large tree, that a unit for each
+  ## node is finished.
   if width <= 0 or height <= 0 or tree.nodes.len != 0:
     result = j2InvalidRequest
   else:
@@ -169,17 +187,40 @@ proc initTree*(
     if result == j2Ok:
       result = budget.charge(costMemory, count * NodeBytes)
       if result == j2Ok:
-        tree = Tree(
-          nodes: newSeq[Node](int(count)), leaves: int(width * height), depth: depth
-        )
-        linkParents(tree.nodes, levels, depth)
+        var nodes = newSeqUninit[Node](int(count)) # `fill` writes them all.
+        result = fill(nodes, levels, depth, budget, questions)
+        if result == j2Ok:
+          tree = Tree(nodes: move(nodes), leaves: int(width * height), depth: depth)
+        else:
+          discard budget.releaseMemory(count * NodeBytes) # Charged just above.
 
-proc clear*(tree: var Tree) {.raises: [].} =
-  ## Forgets all decoded values while retaining the shape, storage, and reservation.
-  ## Charges no work.
-  for node in tree.nodes.mitems:
+proc clear(nodes: var openArray[Node]) {.inline.} =
+  for node in nodes.mitems:
     node.lower = 0
     node.known = false
+
+proc clearInPieces(
+    nodes: var openArray[Node], budget: Budget, questions: var Questions
+): J2kStatus =
+  var first = 0
+  result = j2Ok
+  while result == j2Ok and first < nodes.len:
+    let past = min(first + NodesAtOnce, nodes.len)
+    clear(nodes.toOpenArray(first, past - 1))
+    result = questions.finished(budget, past - first)
+    first = past
+
+proc clear*(
+    tree: var Tree, budget: Budget, questions: var Questions
+): J2kStatus {.inline, raises: [].} =
+  ## Forgets all decoded values while retaining the shape, storage, and reservation.
+  ## Charges no work, and tells `questions` as `initTree` does. After a stop some of the values
+  ## are still there: clear the tree again before it is read.
+  if tree.nodes.len <= NodesAtOnce:
+    clear(tree.nodes)
+    result = j2Ok
+  else:
+    result = clearInPieces(tree.nodes, budget, questions)
 
 proc raiseRoot*(tree: var Tree, least: int) {.raises: [].} =
   ## Tells a tree that no value in it is below `least`, for a caller who has read the zero bits

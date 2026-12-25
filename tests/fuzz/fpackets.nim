@@ -222,7 +222,7 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
         past = -1'i64
         counted = 0'i64
       let status =
-        readPackets(data, span, components, budget, scratch, blocks, past, feature)
+        readPackets(data, span, components, nil, budget, scratch, blocks, past, feature)
       if past >= 0:
         doAssert past >= span.offset and past <= span.offset + span.len
       else:

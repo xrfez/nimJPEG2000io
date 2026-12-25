@@ -203,8 +203,8 @@ proc read(reader: var Reader, tile: Tile): Outcome =
   var feature: J2kFeature
   result.past = -1
   result.status = readPackets(
-    tile.data, tile.span, tile.components, reader.budget, reader.scratch, reader.blocks,
-    result.past, feature,
+    tile.data, tile.span, tile.components, nil, reader.budget, reader.scratch,
+    reader.blocks, result.past, feature,
   )
   for kept in reader.blocks.list:
     var piece = Piece(
@@ -381,6 +381,7 @@ proc testPictures() =
           [],
           Span(),
           components,
+          nil,
           reader.budget,
           reader.scratch,
           reader.blocks,

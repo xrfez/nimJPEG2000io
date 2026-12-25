@@ -37,9 +37,10 @@ proc fuzz(data: openArray[byte]) =
       b: Budget
       bits: Bits
       tree: Tree
+      never: Questions # Asks nobody.
     discard initBudget(int64(data[2]) * 128, int64(data[3]) * 8, 0, b)
     discard initBits(data, span, bits)
-    discard initTree(width, height, b, tree)
+    discard initTree(width, height, b, never, tree)
     for step in 0 ..< steps:
       let
         i = Options + 3 * step
@@ -70,12 +71,12 @@ proc fuzz(data: openArray[byte]) =
         if readValue(bits, tree, data, a, n, b, value) == j2Ok:
           doAssert value >= 0 and value < n
       of 5:
-        clear(tree)
+        discard clear(tree, b, never)
       of 6:
         discard initBits(data, Span(offset: offset + int64(a), len: int64(n)), bits)
       else:
         discard releaseTree(tree, b)
-        discard initTree(int64(a), int64(n), b, tree)
+        discard initTree(int64(a), int64(n), b, never, tree)
 
 proc testOneInput(
     data: ptr UncheckedArray[byte], size: csize_t

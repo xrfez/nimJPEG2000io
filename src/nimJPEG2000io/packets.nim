@@ -19,6 +19,13 @@ const
     # The largest Lblock taken, a bound of this module: T.800 sets none, but no file needs a
     # length of more bits. The lengths in one packet, at most 164 a block, each of up to 7 bits
     # more, then add up within int64.
+  StatesAtOnce = 1 shl 12
+    # Block states set between two looks at whether a question is due.
+  PrecinctsPerQuestion = 1 shl 16
+    # States of precincts made from one question to the next, in a tile with very many.
+  BlocksPerQuestion = 1 shl 16
+    # Blocks that the body of one packet brings from one question to the next. The headers
+    # of the tile have then cost more than `WorkPerQuestion`, so a smaller one asks nothing here.
 
 type
   TileBlocks* = object
@@ -30,6 +37,10 @@ type
     spans*: BlockSpans ## The bytes of all blocks of `list`.
     capacity: int
       ## The entries of `list` that are charged: the blocks the request wants.
+
+  Hand = object ## What the reading of any packet has at hand.
+    runs: Runs
+    questions: Questions ## Without a callback between two calls of `readPackets`.
 
   PacketScratch* = object
     ## The states of the precincts: tag trees and block states. Keep one owner for the budgeted
@@ -44,7 +55,7 @@ type
     precinct: PrecinctState ## The precinct at hand of a tile with one layer.
     precincts: seq[PrecinctState]
       ## Of a tile with several layers, as `Walk.starts` tells.
-    runs: Runs
+    hand: Hand
 
   Walk = object ## The packets to read, in order.
     order: Progression
@@ -108,37 +119,64 @@ proc start(
     state.known = false
     state.absent = 0
 
-proc build(state: var BandState, part: BandShape, budget: var Budget): J2kStatus =
-  ## Makes the storage of a band that has none.
+proc build(
+    state: var BandState, part: BandShape, budget: var Budget, questions: var Questions
+): J2kStatus =
+  ## Makes the storage of a band that has none. The caller fills the block states.
   let size = part.blocks.size
-  result = initTree(size.columns, size.rows, budget, state.inclusion)
+  result = initTree(size.columns, size.rows, budget, questions, state.inclusion)
   if result == j2Ok:
-    result = initTree(size.columns, size.rows, budget, state.zeroPlanes)
+    result = initTree(size.columns, size.rows, budget, questions, state.zeroPlanes)
   if result == j2Ok:
     result = budget.charge(costMemory, size.count * sizeof(BlockState))
   if result == j2Ok:
-    state.blocks = newSeq[BlockState](int(size.count))
+    state.blocks = newSeqUninit[BlockState](int(size.count))
     state.size = size
     state.charged = part.bytes
   else:
     discard state.release(budget)
 
-proc prepare(state: var BandState, part: BandShape, budget: var Budget): J2kStatus =
+proc forget(blocks: var openArray[BlockState]) {.inline.} =
+  ## Sets the states to what they are before the first packet.
+  for entry in blocks.mitems:
+    entry = BlockState(lengthBits: FirstLengthBits)
+
+proc forgetInPieces(
+    blocks: var openArray[BlockState], budget: Budget, questions: var Questions
+): J2kStatus =
+  ## The same for a large band, with a question when one is due.
+  var first = 0
+  result = j2Ok
+  while result == j2Ok and first < blocks.len:
+    let past = min(first + StatesAtOnce, blocks.len)
+    forget(blocks.toOpenArray(first, past - 1))
+    result = questions.finished(budget, past - first)
+    first = past
+
+proc prepare(
+    state: var BandState, part: BandShape, budget: var Budget, questions: var Questions
+): J2kStatus =
   ## Makes trees and blocks ready for the first packet of a precinct that includes some block
   ## of the band. Charges one work unit for each node and block: every one is written, whether
   ## the storage is new or used again.
-  result = budget.charge(costWork, part.nodes + part.blocks.size.count)
+  let work = part.nodes + part.blocks.size.count
+  result = budget.charge(costWork, work)
   if result == j2Ok:
+    questions.postpone(work)
     if state.size == part.blocks.size:
-      clear(state.inclusion)
-      clear(state.zeroPlanes)
+      result = state.inclusion.clear(budget, questions)
+      if result == j2Ok:
+        result = state.zeroPlanes.clear(budget, questions)
     else:
-      result = state.build(part, budget)
+      result = state.build(part, budget, questions)
+  if result == j2Ok:
+    if state.blocks.len <= StatesAtOnce:
+      forget(state.blocks)
+    else:
+      result = state.blocks.forgetInPieces(budget, questions)
   if result == j2Ok:
     if state.absent > 0:
       state.inclusion.raiseRoot(state.absent)
-    for entry in state.blocks.mitems:
-      entry = BlockState(lengthBits: FirstLengthBits)
     state.known = true
 
 proc readPasses(
@@ -261,7 +299,7 @@ proc readBand(
     part: BandShape,
     layer: int,
     state: var BandState,
-    runs: var Runs,
+    hand: var Hand,
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
@@ -272,13 +310,15 @@ proc readBand(
   if not state.known:
     result = bits.readRoot(data, layer, budget, state)
     if result == j2Ok and state.included:
-      result = state.prepare(part, budget)
+      result = state.prepare(part, budget, hand.questions)
   if result == j2Ok and state.included:
     for leaf, entry in state.blocks.mpairs:
       result = bits.readBlock(
         data, style, leaf, layer, part.planes, state.inclusion, state.zeroPlanes, entry,
-        runs, budget, feature,
+        hand.runs, budget, feature,
       )
+      if result == j2Ok:
+        result = hand.questions.askWhenDue(budget)
       if result != j2Ok:
         return
 
@@ -289,7 +329,7 @@ proc readBlocks(
     data: openArray[byte],
     style: Style,
     layer: int,
-    runs: var Runs,
+    hand: var Hand,
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
@@ -302,7 +342,7 @@ proc readBlocks(
   for i in 0 ..< shape.count:
     if result == j2Ok and shape.bands[i].blocks.size.count > 0:
       result = bits.readBand(
-        data, style, shape.bands[i], layer, precinct.bands[i], runs, budget, feature
+        data, style, shape.bands[i], layer, precinct.bands[i], hand, budget, feature
       )
     else:
       precinct.bands[i].included = false
@@ -365,6 +405,7 @@ proc readBody(
     shape: PrecinctShape,
     cursor: var Cursor,
     key: PacketKey,
+    questions: Questions,
     budget: var Budget,
     blocks: var TileBlocks,
     feature: var J2kFeature,
@@ -372,6 +413,7 @@ proc readBody(
   ## Steps over the body of a packet and keeps the blocks that are wanted. Where the data end
   ## inside a block, the bytes that are there are kept, and the blocks after it are left out.
   ## The passes of the packet then count among those before the next one.
+  var brought = 0
   result = j2Ok
   for i in 0 ..< shape.count:
     if precinct.bands[i].included:
@@ -386,8 +428,11 @@ proc readBody(
             result = blocks.keep(key, part, leaf, entry, bytes, budget, feature)
           entry.before += entry.passes # At most `MaxPasses`, as `readBlock` checks.
           entry.passes = 0
+          inc brought
           if result == j2Ok:
             result = taken
+          if result == j2Ok and brought mod BlocksPerQuestion == 0:
+            result = questions.askNow()
           if result != j2Ok:
             return
 
@@ -398,7 +443,7 @@ proc readPacket(
     key: PacketKey,
     budget: var Budget,
     precinct: var PrecinctState,
-    runs: var Runs,
+    hand: var Hand,
     blocks: var TileBlocks,
     past: var int64,
     feature: var J2kFeature,
@@ -416,7 +461,7 @@ proc readPacket(
     result = tc.measure(int(key.resolution), key.precinct, shape, feature)
     if result == j2Ok:
       result = precinct.readBlocks(
-        shape, bits, data, tc.style, int(key.layer), runs, budget, feature
+        shape, bits, data, tc.style, int(key.layer), hand, budget, feature
       )
   if result == j2Ok:
     result = bits.finish(data, budget, body)
@@ -424,7 +469,8 @@ proc readPacket(
     var cursor: Cursor
     result = initCursor(data, body, span.offset + span.len - body, cursor)
     if result == j2Ok and filled:
-      result = precinct.readBody(shape, cursor, key, budget, blocks, feature)
+      result =
+        precinct.readBody(shape, cursor, key, hand.questions, budget, blocks, feature)
     if result == j2Ok:
       past = cursor.position
 
@@ -509,6 +555,7 @@ proc walkPackets(
     past: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
+  ## Reads one packet after the other. A question that is due is asked between two of them.
   var
     walk: Walk
     key: PacketKey
@@ -525,11 +572,13 @@ proc walkPackets(
         key,
         budget,
         scratch.stateOf(walk, key, components.len),
-        scratch.runs,
+        scratch.hand,
         blocks,
         past,
         feature,
       )
+      if result == j2Ok:
+        result = scratch.hand.questions.askWhenDue(budget)
 
 func charged(blocks: TileBlocks): int64 =
   ## All that `release` gives back.
@@ -546,6 +595,30 @@ proc release*(blocks: var TileBlocks, budget: var Budget): J2kStatus {.raises: [
     result = budget.releaseMemory(int64(blocks.capacity) * sizeof(TileBlock))
   if result == j2Ok:
     blocks = TileBlocks()
+
+proc build(
+    precincts: var seq[PrecinctState],
+    count: int64,
+    budget: var Budget,
+    questions: Questions,
+): J2kStatus =
+  ## Makes a state for each precinct of a tile with several layers. Charges a unit of work each,
+  ## because all are zeroed, however few packets there are. When these units alone are due a
+  ## question, one is asked after every `PrecinctsPerQuestion`: a state takes much longer than
+  ## its unit tells.
+  result = budget.charge(costWork, count)
+  if result == j2Ok:
+    result = budget.charge(costMemory, count * sizeof(PrecinctState))
+  if result == j2Ok:
+    precincts = newSeqOfCap[PrecinctState](int(count))
+    while result == j2Ok and precincts.len < count:
+      let more = min(count - precincts.len, PrecinctsPerQuestion)
+      precincts.setLen(precincts.len + int(more))
+      if count >= WorkPerQuestion:
+        result = questions.askNow()
+    if result != j2Ok:
+      precincts = @[]
+      discard budget.releaseMemory(count * sizeof(PrecinctState)) # Charged just above.
 
 proc fit(
     scratch: var PacketScratch,
@@ -573,17 +646,13 @@ proc fit(
       blocks.list = newSeqOfCap[TileBlock](wanted)
       blocks.capacity = wanted
   if result == j2Ok and several:
-    # A unit each, because all are zeroed, however few packets there are.
-    result = budget.charge(costWork, counts.precincts)
-    if result == j2Ok:
-      result = budget.charge(costMemory, counts.precincts * sizeof(PrecinctState))
-    if result == j2Ok:
-      scratch.precincts = newSeq[PrecinctState](int(counts.precincts))
+    result = scratch.precincts.build(counts.precincts, budget, scratch.hand.questions)
 
 proc readPackets*(
     data: openArray[byte],
     span: Span,
     components: openArray[TileComponent],
+    stop: StopAsked,
     budget: var Budget,
     scratch: var PacketScratch,
     blocks: var TileBlocks,
@@ -596,6 +665,13 @@ proc readPackets*(
   ## The last layer is read up to the highest resolution that a component wants. With one layer
   ## a reduced size therefore costs what the smaller picture does. The layers before the last are
   ## read whole, because in LRCP order the packets of all resolutions lie between two layers.
+  ##
+  ## `stop` is asked, unless it is nil, each time that `WorkPerQuestion` more units of work are
+  ## done: between two packets, and inside one that has many blocks. It is asked more often while
+  ## a packet brings the bytes of more than 65,536 blocks and while the states of 2^20 precincts
+  ## or more are made, which take longer than their work tells. It is not asked again after it
+  ## said true, and not kept after the call. Reading that takes less work asks nothing.
+  ##
   ## `past` is the offset after the last packet that was read as a whole. It is not the end of
   ## the tile when packets were left unread: the length of the tile-part gives that. The bytes
   ## from `past` on are not looked at after a success, so data that ends there or later is
@@ -635,11 +711,15 @@ proc readPackets*(
   ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` and
   ##   `initProgression` do, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;
+  ## - `j2Stopped` when `stop` said true. A stop in the header of a packet keeps nothing of that
+  ##   packet, and one in its body the blocks before it. `scratch` and `blocks` can be used
+  ##   again or released as after any other failure;
   ## - `j2InvalidRequest` as `packetMemory` does, for a span with a negative offset or
   ##   length, and for a budget that has less charged than the storage holds.
   var
     counts: PacketCounts
     cursor: Cursor
+  scratch.hand.questions = initQuestions(stop, budget)
   blocks.list.setLen(0)
   blocks.spans.clear()
   result = initCursor(data, span.offset, span.len, cursor)
@@ -654,3 +734,4 @@ proc readPackets*(
       result =
         walkPackets(data, span, components, budget, scratch, blocks, past, feature)
       discard budget.releaseMemory(counts.table) # Charged just above.
+  scratch.hand.questions = Questions() # The callback is not kept beyond the call.
