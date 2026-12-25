@@ -39,10 +39,13 @@ colour picture. A sample of up to 8 bits takes one byte, a deeper one two, the l
 not converted: `info.colourSpaces` tells what they mean.
 
 `written` is the size of the whole output, or 0 when the buffer was not touched. A file that is cut or damaged
-is decoded as far as its bytes go: `picture.ok` is then false and `picture.written` is not 0.
+is decoded as far as its bytes go: `picture.ok` is then false and `picture.written` is not 0. A file that ends
+behind the header of its tile gives one flat tone, with the status `j2CutData`.
 
-To decode many pictures or regions of one size, keep a `J2kDecoder` and give it to each call,
-`decoder.decodeJ2k(data, pixels, options)`: it uses its memory again.
+A `J2kDecoder` given to each call, `decoder.decodeJ2k(data, pixels, options)`, uses its memory again. It pays only
+in a program built with `-d:useMalloc` that decodes many pictures or regions of one size (up to 14 % of the time
+for 2048 x 2048); with Nim's own allocator no gain was measured. Between two calls it holds up to 19 bytes for
+each sample of the last picture, more for a small region.
 
 `peek.ok` is false for a file that is damaged or cut, or uses something this library does not decode. Then
 `peek.describe` says why, for example "This decoder does not support images with multiple tiles.", and

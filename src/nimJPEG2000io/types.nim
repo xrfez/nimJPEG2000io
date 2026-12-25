@@ -126,6 +126,11 @@ type
       ## decode ends with `j2Stopped`, decodes no more and does not call it again. It is not
       ## called after the pixels are written, so a whole picture is never `j2Stopped`. A peek
       ## never calls it.
+      ##
+      ## It is not called while the headers and the packets are read, before the first
+      ## code-block. That took about 10 ms for pictures of 2048 by 2048 in code-blocks of 64 by
+      ## 64. It takes about half a second for each million code-blocks, and 0.2 seconds for the
+      ## most components a file can have. `maxWork` bounds it.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
       ## A negative value is an invalid request. Judged from the headers: a picture past it is
@@ -264,9 +269,10 @@ type
     written*: int
       ## Bytes of `dst` that the call set: 0, and `dst` is as it was, or the whole output
       ## (`outputSize`), and none of those bytes is older than the call. No status changes that.
-      ## A picture that is cut or damaged is written with what its bytes gave.
-      ## Always 0 for a peek, for a refusal, for a stop and for a limit, and when no part of the
-      ## picture could be read. Bytes of `dst` past the output never change.
+      ## A picture that is cut or damaged is written with what its bytes gave. When only the
+      ## header of its tile was there, that is one flat tone, with j2CutData.
+      ## Always 0 for a peek, for a refusal, for a stop and for a limit, and when the header of
+      ## the tile could not be read. Bytes of `dst` past the output never change.
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.

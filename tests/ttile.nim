@@ -22,7 +22,8 @@
 ## with the first bytes of the file in place of all.
 ## `wrongSymbol` was seen to fail with a wrong symbol that ended the tile, with the planes above it
 ## not restored, and with the status not told.
-## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane.
+## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane, and
+## `onlyPlanesAreHeld` with the rows of the output kept.
 
 import std/[assertions, importutils, math, sets]
 import
@@ -776,6 +777,36 @@ proc onlyWhatFitsIsKept() =
   work.start(whole)
   doAssert work.samples == @[0, 0, 0], "planes of the other wavelet"
 
+proc onlyPlanesAreHeld() =
+  ## What a workspace holds beside its planes after a tile is no memory at all, also where the
+  ## rows of the output are as wide as the picture and the tile was cut.
+  privateAccess(Workspace)
+  let whole = opened("rgb53mct.jp2")
+  var cut = whole
+  cut.index.parts[0].data.len = cut.index.parts[0].data.len div 2
+  var
+    dst = newSeq[byte](whole.format.totalBytes)
+    emitted: bool
+    budget = budgetOf()
+    feature: J2kFeature
+
+  proc run(work: var Workspace, picture: Picture) =
+    discard work.decodeTile(
+      picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
+      picture.format, picture.channels, 0, nil, budget, dst, emitted, feature,
+    )
+    doAssert emitted
+
+  for picture in [whole, cut]:
+    let before = getOccupiedMem()
+    var work: Workspace
+    work.run(picture)
+    when not defined(useMalloc): # That counts nothing.
+      doAssert getOccupiedMem() > before + 3 * 61 * 43 * sizeof(int64)
+    work.whole = @[]
+    doAssert getOccupiedMem() == before,
+      $(getOccupiedMem() - before) & " bytes beside the planes"
+
 proc main*() =
   sumIsWhatIsHeld()
   sumOfOtherDepths()
@@ -795,6 +826,7 @@ proc main*() =
   wrongSymbol()
   faultsAndEnds()
   onlyWhatFitsIsKept()
+  onlyPlanesAreHeld()
 
 when isMainModule:
   main()

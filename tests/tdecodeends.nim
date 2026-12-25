@@ -253,6 +253,9 @@ proc whatEndsItIsTold() =
       peekJ2k(data, J2kOptions(maxWork: limit)).ok
   )
   doAssert cut.decode(J2kOptions(maxWork: work)).r.status == j2LimitReached
+  # Behind the header of the tile nothing is known: the middle of the range.
+  let tone = Example.toBytes[0 ..< Example.len - 18].decode
+  doAssert tone.r.status == j2CutData and tone.pixels == newSeqWith(9, 128'u8)
   # Bytes behind the tile-part are damage that costs no pixel.
   var junk = Example.toBytes
   junk[^1] = 0

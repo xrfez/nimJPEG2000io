@@ -26,10 +26,14 @@ const
 
 type
   J2kDecoder* = object
-    ## Keeps the memory of the samples from one decode to the next, for pictures or regions of one
-    ## size: 8 to 19 bytes for each sample of the last picture, which no limit counts between two
-    ## calls. Assign `J2kDecoder()` to give it back. It can be moved, not copied, and serves one
-    ## call at a time.
+    ## Keeps the memory of the samples from one decode to the next. That pays only for a program
+    ## built with `-d:useMalloc` that decodes many pictures or regions of one size: up to 14 % of
+    ## the time of a picture of 2048 by 2048. With Nim's own allocator no gain was measured, and
+    ## the call without a decoder does as well.
+    ##
+    ## Between two calls it holds 8 to 19 bytes for each sample of the last picture, more for a
+    ## small region, and no limit counts them. Assign `J2kDecoder()` to give them back. It can be
+    ## moved, not copied, and serves one call at a time.
     work: Workspace
 
   Prepared = object
@@ -263,6 +267,8 @@ proc decodeJ2k*(
   ## `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and
   ## `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage
   ## keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known.
+  ## Of a file cut behind the header of its tile that is the whole picture: one flat tone, with
+  ## `j2CutData`.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
   ## finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A
