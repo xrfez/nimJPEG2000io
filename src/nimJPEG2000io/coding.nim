@@ -16,18 +16,21 @@ type
     extHt ## High-throughput blocks (T.814), by CAP.
 
   Wavelet* = enum
+    ## The transformations of T.800 Table A.20, in the standard's order of their numbers.
     wave97
     wave53
     wavePart2
 
   Quantiser* = enum
+    ## The quantisation styles of T.800 Table A.28, in the standard's order of their numbers.
     quantNone
     quantDerived
     quantExpounded
     quantPart2
 
   ComponentTransform* = enum
-    ## COD signals one of the first three. `Style.transform` replaces `ctPart1` by the transform
+    ## COD signals one of the first three, numbered in the standard's order (T.800 Table
+    ## A.17). `Style.transform` replaces `ctPart1` by the transform
     ## that goes with the component's wavelet, and keeps it only beside `wavePart2`.
     ctNone
     ctPart1
@@ -36,6 +39,7 @@ type
     ctIrreversible
 
   BlockCoder* = enum
+    ## The block coder, from the bits T.814 assigns in the style of T.800 Table A.19.
     blockMq
     blockHt
     blockHtMixed
@@ -50,16 +54,17 @@ type
     flagSegmentation
 
   ProgressionOrder* = enum
+    ## The orders of T.800 Table A.16, in the standard's order of their numbers.
     progLrcp
     progRlcp
     progRpcl
     progPcrl
     progCprl
 
-  Precinct* = object
+  Precinct* = object ## The precinct size of one resolution (T.800 Table A.21).
     x*, y*: uint8 ## Width and height exponents.
 
-  Step* = object
+  Step* = object ## One sub-band's step (T.800 Tables A.29 and A.30).
     exponent*: int16 ## Derived exponents can be negative (T.800 E-5).
     mantissa*: uint16 ## The unsigned 11-bit mantissa, zero for reversible steps.
 
@@ -79,7 +84,7 @@ type
     transform*: ComponentTransform ## As signalled, for all components.
     transformId*: uint8 ## The signalled transform byte.
 
-  Cod* = object
+  Cod* = object ## The parameters of a COD marker segment (T.800 Table A.12).
     scod*: uint8 ## Raw Scod, including bits assigned by extended capabilities.
     packets*: PacketStyle
     coding*: CodingParams
@@ -140,7 +145,7 @@ proc openSegment(
       else:
         result = budget.charge(costWork, span.len)
 
-proc readPackets(
+proc readPacketStyle(
     cursor: var Cursor,
     data: openArray[byte],
     flags: uint8,
@@ -164,7 +169,7 @@ proc readPackets(
       layers: layers,
       sop: (flags and 2) != 0,
       eph: (flags and 4) != 0,
-      transform: ComponentTransform(min(transform, 2)),
+      transform: ComponentTransform(min(transform, uint8(ctPart2))),
       transformId: transform,
     )
     result = j2Ok
@@ -226,7 +231,7 @@ proc readCoding(
       blockWidth: x,
       blockHeight: y,
       blockFlags: toFlags(flags),
-      wavelet: Wavelet(min(wavelet, 2)),
+      wavelet: Wavelet(min(wavelet, uint8(wavePart2))),
       waveletId: wavelet,
     )
     if extHt in extensions and (flags and 0x40) != 0:
@@ -242,6 +247,9 @@ proc readCod*(
 ): J2kStatus {.raises: [].} =
   ## Reads Lcod and its parameters into a main or first tile-part header. `span` starts after
   ## the marker code and ends with the segment.
+  ## Returns `j2CutData` when `span` or Lcod passes the end of the bytes given,
+  ## `j2LimitReached` when the budget lacks the work, and `j2BadHeader` for an illegal value or
+  ## length.
   ## A failed read leaves the header unchanged. The caller tracks marker placement and uniqueness.
   var cursor: Cursor
   result = openSegment(data, span, budget, cursor)
@@ -254,7 +262,7 @@ proc readCod*(
       var flags: uint8
       discard cursor.readU8(data, flags)
       cod.scod = flags
-      result = readPackets(cursor, data, flags, extensions, cod.packets)
+      result = readPacketStyle(cursor, data, flags, extensions, cod.packets)
       if result == j2Ok:
         result = readCoding(cursor, data, (flags and 1) != 0, extensions, cod.coding)
         if result == j2Ok:
@@ -296,6 +304,9 @@ proc readQcd*(
 ): J2kStatus {.raises: [].} =
   ## Reads Lqcd and its parameters independently of COD. `span` starts after the marker code and
   ## ends with the segment.
+  ## Returns `j2CutData` when `span` or Lqcd passes the end of the bytes given,
+  ## `j2LimitReached` when the budget lacks the work, and `j2BadHeader` for an illegal value or
+  ## length.
   ## A failed read leaves the header unchanged. The caller tracks marker placement and uniqueness.
   var cursor: Cursor
   result = openSegment(data, span, budget, cursor)
@@ -419,7 +430,8 @@ proc resolve*(
   ## Resolves coding and quantisation, each on its own, in the order tile component, tile
   ## default, main component, main default.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than
-  ## sub-bands, or when a Part 1 wavelet has a quantiser meant for the other one.
+  ## sub-bands, or when a Part 1 wavelet has a quantiser meant for the other one, and
+  ## `j2LimitReached` when the budget lacks the work.
   ## Leaves `style` unchanged on failure.
   if not (styles.main.hasCod and styles.main.hasQuant):
     # T.800 A.6.1 and A.6.4: exactly one of each, even if every tile overrides it.
