@@ -9,7 +9,8 @@
 ## check of a palette or a source has a case in testHostile or testExtremes, and each refusal one in
 ## testRefusals. An index row left out of the count, or charged where there is none, fails
 ## testScratch. Sources not charged, or charged after they are walked, fail testSourceCharges, a
-## second list made to compare a format fails testFormatMismatch.
+## second list made to compare a format fails testFormatMismatch, and `fits` without its own
+## judgement of a depth or an entry's size fails testPaletteDepths.
 
 import std/assertions
 import
@@ -732,9 +733,24 @@ proc testFormatMismatch() =
   when declared(getMaxMem):
     doAssert getMaxMem() == peak, "The comparison allocated"
 
+proc testPaletteDepths() =
+  # `lookUpRow` reads columns of 1 to 16 bits, and `fits` says so for any number.
+  let palette = Palette(entries: 1, entryBytes: 8)
+  for depth in [low(int64), -1, 0, 17, 38, high(int64) - 6, high(int64)]:
+    doAssert not ChannelSource(column: 0, depth: depth).fits(palette), $depth
+  for depth in [1'i64, 8, 9, 16]:
+    doAssert ChannelSource(column: 0, depth: depth).fits(palette), $depth
+  for offset in [low(int64), -1, 7, high(int64)]:
+    doAssert not ChannelSource(column: 0, offset: offset, depth: 16).fits(palette)
+  for entryBytes in [low(int64), -1, 0, 1]:
+    doAssert not ChannelSource(column: 0, depth: 16).fits(
+      Palette(entries: 1, entryBytes: entryBytes)
+    ), $entryBytes
+
 proc main*() =
   testSourceCharges()
   testFormatMismatch()
+  testPaletteDepths()
   testByHand()
   testColumns()
   testIndexRange()

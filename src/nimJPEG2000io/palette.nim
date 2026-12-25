@@ -4,8 +4,9 @@
 import std/endians
 import ./[channels, types]
 
-const IndexBytes* = sizeof(uint16)
-  ## Bytes of an index in a row of them, the low one first.
+const
+  IndexBytes* = sizeof(uint16) ## Bytes of an index in a row of them, the low one first.
+  MaxLookedUp = 16 ## Bits of the deepest column that `lookUpRow` reads.
 
 func valueBytes(source: ChannelSource): int64 =
   ## The whole bytes that a value of a column takes. Only for a depth of 1 to 38.
@@ -22,9 +23,13 @@ func fits*(palette: Palette, dataLen: int): bool {.raises: [].} =
       palette.entries <= values.len div palette.entryBytes
 
 func fits*(source: ChannelSource, palette: Palette): bool {.raises: [].} =
-  ## Tells whether the column that `source` names lies inside each entry. Its depth has to be
-  ## one that `pixelFormat` accepts.
-  source.offset >= 0 and source.offset <= palette.entryBytes - source.valueBytes
+  ## Tells whether `lookUpRow` can read the column that `source` names: a depth of 1 to 16,
+  ## and all its bytes inside each entry. Any numbers can be asked about.
+  if source.depth < 1 or source.depth > MaxLookedUp or palette.entryBytes < 0:
+    result = false
+  else:
+    result =
+      source.offset >= 0 and source.offset <= palette.entryBytes - source.valueBytes
 
 proc lookUp(
     Stored: typedesc,
@@ -72,8 +77,9 @@ proc lookUpRow*(
   ## `step` bytes from the start of `bytes`: little-endian, in one byte for a depth up to 8
   ## and in two up to 16, extended by its sign or by zeros. `values` are those of the palette.
   ##
-  ## Nothing is checked: `fits` has accepted the palette and the source, the depth is at most
-  ## 16, every index is below the number of entries, and `bytes` has room for all.
+  ## The second half of a pair, and it checks nothing itself. Call it only when both `fits`
+  ## have accepted the palette and the source, with `values` the bytes that the palette's span
+  ## names, every index below the number of entries, and `bytes` with room for all.
   if source.depth <= 8:
     lookUp(byte, indices, values, entryBytes, source, bytes, step)
   else:

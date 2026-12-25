@@ -19,8 +19,7 @@ type
   RowScratch* = object
     ## The rows `emit` works in, used again for every row and tile: for two to four channels
     ## of one width a row of bytes each, or for a palette one row of indices, and for a
-    ## component transform three rows of samples. Keep one
-    ## owner.
+    ## component transform three rows of samples. Keep one owner.
     bytes: seq[byte] ## Channels to be packed, or palette indices: no picture needs both.
     whole: seq[int64] ## Transformed rows of the reversible transform.
     real: seq[float64] ## Transformed rows of the irreversible one.
@@ -68,16 +67,16 @@ func scratchBytes*(
   ## of eight-byte samples, which hold the transformed values. Negative counts return
   ## `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave `bytes`
   ## unchanged.
-  var column = 0'i64 # Bytes for one sample of each row.
+  var perSample = 0'i64 # Bytes of all rows together for one sample of each.
   result = j2Ok
   if sources.usesPalette:
-    column = IndexBytes
+    perSample = IndexBytes
   elif packsApart(channels, sources):
-    result = checkedMul(int64(channels.len), channels[0].bytes, column)
+    result = checkedMul(int64(channels.len), channels[0].bytes, perSample)
   if result == j2Ok and transform != ctNone:
-    result = checkedAdd(column, 3 * sizeof(int64), column)
+    result = checkedAdd(perSample, 3 * sizeof(int64), perSample)
   if result == j2Ok:
-    result = checkedMul(width, column, bytes)
+    result = checkedMul(width, perSample, bytes)
 
 proc release*(scratch: var RowScratch, budget: var Budget): J2kStatus {.raises: [].} =
   ## Returns the memory charge to the budget that `emit` charged. The storage stays for an
