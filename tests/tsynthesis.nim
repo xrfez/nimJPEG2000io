@@ -7,7 +7,8 @@
 ## bandsLeftOut or wildStorage. Laying out over a charge that is still held, keeping the places on
 ## a failure, or losing a charge that another budget could not take back fails otherBudget or
 ## failuresLeaveNoPlaces. A count that differs from the one charged fails counts. Clearing only storage used again fails wildStorage. Not clearing
-## the window of a refused level fails overflow.
+## the window of a refused level fails overflow. Using held storage of another size again fails
+## heldStorage.
 
 import std/[assertions, math]
 import nimJPEG2000io/[budget, grid, lift53, lift97, synthesis, types]
@@ -437,7 +438,8 @@ proc checkWildStorage[T]() =
           var fresh: WaveScratch[T]
           doAssert fresh.layOut(p.tc, 3, resolution, window, budget) == j2Ok
           let count = fresh.samples.len
-          # Enough is used again. Too little is freed, and the new storage can be the same.
+          # Exactly enough is used again. Any other size is freed, and the new storage can be
+          # the same.
           for held in [count + 5, count, count - 1, count - 2]:
             let part = fromWild(max(held, 0), p, resolution, window, (r, band))
             let message =
@@ -519,10 +521,44 @@ block memory:
   doAssert scratch.release(budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "given back twice"
 
-  # Storage kept from before that is over a tighter limit is dropped, not the request refused.
+  # Storage of another size is dropped, so that it does not count against a tighter limit.
   doAssert initBudget(3 * 8, 3, 0, budget) == j2Ok
   doAssert scratch.layOut(rect(0, 0, 3, 1), 0, 0, Everything, budget) == j2Ok
   doAssert scratch.samples.len == 3, "storage over the limit kept"
+
+block heldStorage:
+  # What is charged is the count, whatever the scratch held before.
+  const
+    Limit = 1'i64 shl 23
+    Bytes = 9472'i64 * 8 # 64 x 64 at 3 levels
+  var scratch: WaveScratch[int64]
+  var budget: Budget
+  doAssert initBudget(Limit, Limit, 0, budget) == j2Ok
+  doAssert scratch.layOut(rect(0, 0, 512, 512), 3, 3, Everything, budget) == j2Ok
+  doAssert scratch.release(budget) == j2Ok
+  let small = rect(0, 0, 64, 64)
+  doAssert scratch.layOut(small, 3, 3, Everything, budget) == j2Ok
+  doAssert budget.charge(costMemory, Limit - Bytes) == j2Ok, "held storage charged"
+  doAssert budget.charge(costMemory, 1) == j2LimitReached, "memory not charged"
+  doAssert budget.releaseMemory(Limit - Bytes) == j2Ok
+  doAssert scratch.release(budget) == j2Ok
+  # The next tile of this size allocates nothing.
+  let storage = addr scratch.samples[0]
+  doAssert scratch.layOut(small, 3, 3, Everything, budget) == j2Ok
+  doAssert storage == addr scratch.samples[0], "storage not used again"
+  doAssert scratch.release(budget) == j2Ok
+  # A refusal keeps storage of the count, and leaves none of another size behind.
+  var none: Budget
+  doAssert initBudget(0, Limit, 0, none) == j2Ok
+  doAssert scratch.layOut(small, 3, 3, Everything, none) == j2LimitReached
+  doAssert scratch.samples.len == 9472, "storage of the count dropped"
+  doAssert scratch.layOut(rect(0, 0, 8, 8), 0, 0, Everything, none) == j2LimitReached
+  doAssert scratch.samples.len == 0, "storage of another size kept"
+  doAssert scratch.layOut(small, 3, 3, Everything, budget) == j2Ok
+  doAssert scratch.release(budget) == j2Ok
+  doAssert scratch.layOut(small, 3, 3, rect(4, 4, 4, 9), budget) == j2Ok
+  doAssert budget.charge(costMemory, Limit) == j2Ok, "an empty window charged"
+  doAssert scratch.samples.len == 0, "storage kept for an empty window"
 
 func isForgotten[T](scratch: WaveScratch[T]): bool =
   scratch.place(0, 0) == Place() and scratch.place(1, 0) == Place() and

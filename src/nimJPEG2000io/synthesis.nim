@@ -70,8 +70,9 @@ proc release*[T: Sample](
   ## Forgets the places and returns the memory charge. `budget` must be the one that `layOut`
   ## charged: one that holds less returns `j2InvalidRequest` and the scratch keeps its charge,
   ## but one that holds as much for something else cannot be told apart.
-  ## The storage stays for the next `layOut`, which charges it again. Without a charge there is
-  ## nothing to return.
+  ## The storage stays, counted by no budget, for the next `layOut`: that one uses it again if it
+  ## needs exactly as many samples, and else drops it. Without a charge there is nothing to
+  ## return.
   scratch.forgetPlaces()
   result = budget.releaseMemory(scratch.charged)
   if result == j2Ok:
@@ -124,22 +125,19 @@ proc clear[T: Sample](samples: var openArray[T]) =
 proc reserve[T: Sample](
     scratch: var WaveScratch[T], count: int64, budget: var Budget
 ): J2kStatus =
-  ## Provides storage for `count` samples, whose values are arbitrary.
-  let held = int64(scratch.samples.len) * sizeof(T)
-  if count <= int64(scratch.samples.len) and budget.charge(costMemory, held) == j2Ok:
-    scratch.charged = held
-    result = j2Ok
-  else:
+  ## Provides storage for exactly `count` samples, whose values are arbitrary, and charges it.
+  if int64(scratch.samples.len) != count:
     # Drop the old storage first, so that the two are never live together.
     scratch.samples = @[]
-    var bytes: int64
-    result = checkedMul(count, sizeof(T), bytes)
-    if result == j2Ok and bytes > int64(high(int)):
-      result = j2LimitReached
-    if result == j2Ok:
-      result = budget.charge(costMemory, bytes)
-    if result == j2Ok:
-      scratch.charged = bytes
+  var bytes: int64
+  result = checkedMul(count, sizeof(T), bytes)
+  if result == j2Ok and bytes > int64(high(int)):
+    result = j2LimitReached
+  if result == j2Ok:
+    result = budget.charge(costMemory, bytes)
+  if result == j2Ok:
+    scratch.charged = bytes
+    if int64(scratch.samples.len) != count:
       scratch.samples = newSeqUninit[T](int(count))
 
 func placeIn(level: Level, window: Rect, column, row: int): Place =
@@ -224,9 +222,9 @@ func sampleCount*[T: Sample](
     window: Rect,
     count: var int64,
 ): J2kStatus {.raises: [].} =
-  ## Counts the samples, of 8 bytes each, that `layOut` allocates for the same arguments. Lets a
-  ## caller add up what is live together, and compare it with a limit, before anything is
-  ## allocated. `layOut` also charges one work unit for each.
+  ## Counts the samples, of 8 bytes each, that `layOut` holds and charges for the same
+  ## arguments. Lets a caller add up what is live together, and compare it with a limit, before
+  ## anything is allocated. `layOut` also charges one work unit for each.
   ## A window without decomposition levels takes its own samples once, one with many levels
   ## about 7/3 of them. The margins add to that, which shows only in a small window.
   ## A failure is one that `layOut` returns too, and leaves `count` unchanged.
@@ -246,9 +244,10 @@ proc layOut*[T: Sample](
 ): J2kStatus {.raises: [].} =
   ## Prepares to rebuild `window`, given in the coordinates of `resolution` and clipped to it.
   ## `tc` holds the tile-component's bounds and `levels` its number of decomposition levels.
-  ## Every coefficient starts at zero. Before allocating, charges one work unit a sample of
-  ## `sampleCount` and the bytes of the storage: larger storage kept from before is used again
-  ## and charged whole, or dropped if the budget has no room for it.
+  ## Every coefficient starts at zero. Before allocating, charges one work unit and 8 bytes a
+  ## sample of `sampleCount`, whatever the scratch held before: nothing for an empty window.
+  ## Storage kept from before is used again if it holds exactly that many samples, and else is
+  ## dropped before the new one is made.
   ## A scratch that still holds a charge returns `j2InvalidRequest`: call `release` first, with
   ## the budget that was charged. So do reversed windows and invalid resolutions.
   ## A failure leaves no places.
