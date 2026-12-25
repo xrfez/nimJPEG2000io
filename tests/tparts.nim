@@ -11,9 +11,9 @@
 ## with `partsOf` stopping after the first part.
 ## `referencePictures` was also seen to fail, with the name of the file, with a readable picture
 ## refused by hand in markers.nim or parts.nim, by a name of the set, by another or by none
-## (j2fUnspecified); with POC let through in parts.nim; with a picture that is read put into the
-## table; and with a walk that ends at a refused part. A picture taken from the manifest is missed
-## by the count, or by its name when the table has it.
+## (j2fUnspecified); with POC or PPT let through in parts.nim, RGN or PPM in markers.nim; with a
+## picture that is read put into the table; and with a walk that ends at a refused part. A
+## picture taken from the manifest is missed by the count, or by its name when the table has it.
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
@@ -25,10 +25,22 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 84
+  PicturesRead = 104
+    ## Among them are those of several layers, of SOP and EPH and of the styles of code-blocks:
+    ## no marker segment here refuses these, the packets and the coding passes do.
   RefusedPictures = {
     "rgb53poc2.j2k": j2fPoc,
     "rgb53poc3.j2k": j2fPoc,
+    "rgb53pocmain.j2k": j2fPoc,
+    "grey53ppt.j2k": j2fPpt,
+    "grey53pptsplit.j2k": j2fPpt,
+    "grey53pptparts.j2k": j2fPpt,
+    "grey53pptsop.j2k": j2fPpt,
+    "grey53ppm.j2k": j2fPpm,
+    "grey53roiwholecomponent.j2k": j2fRgn,
+    "grey53roi.j2k": j2fRgn,
+    "grey53roitile.j2k": j2fRgn,
+    "rgb53roi.j2k": j2fRgn,
   } ## The pictures that are not read yet, each with the feature that refuses it.
 
   # T.800 J.10.

@@ -17,10 +17,12 @@
 ## file, and with the style of the first component resolved for each in layout.nim.
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
-## that is read today refused in checkStyle; several layers let through there; a picture refused
-## by another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile
-## of a picture left out. A picture taken from the manifest was missed by the count, or by its
-## name when a table has it.
+## that is read today refused in checkStyle; several layers, SOP or EPH let through there; BYPASS
+## or TERMALL let through in `severalLengths`, or RESET refused in segments.nim; RGN, PPM or PPT
+## let through before the packets, where the last two are then refused for their layers; a
+## picture refused by another feature, or by a name outside the sets or by none
+## (j2fUnspecified); the last tile of a picture left out. A picture taken from the manifest was
+## missed by the count, or by its name when a table has it.
 
 import std/[assertions, strutils]
 import
@@ -32,7 +34,9 @@ import refpics
 
 const
   Ample = 1'i64 shl 40
-  PicturesRead = 62
+  PicturesRead = 71
+    ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
+    ## nothing in a packet.
   SeveralTiles = {
     "rgb53thin.jp2": 9,
     "rgb53tiles.jp2": 4,
@@ -45,13 +49,30 @@ const
     j2fMultipleLayers: @[
       "rgb53layers.jp2", "rgb53lrcp.jp2", "rgb53rlcp.jp2", "rgb53rpcl.jp2",
       "rgb53pcrl.jp2", "rgb53cprl.jp2", "rgb97layers.jp2", "rgb97lrcp.jp2",
-      "rgb97rlcp.jp2", "rgb97rpcl.jp2", "rgb97pcrl.jp2", "rgb97cprl.jp2", "rgb53tpl.j2k", "mixed53.j2k", "mixed53sub.j2k",
+      "rgb97rlcp.jp2", "rgb97rpcl.jp2", "rgb97pcrl.jp2", "rgb97cprl.jp2",
+      "rgb53tpl.j2k", "grey53sopeph.j2k", "grey53sopephtiles.j2k", "mixed53.j2k",
+      "mixed53sub.j2k",
     ],
     j2fRlcp: @["rgb53tpr.j2k", "rgb53tpturns.j2k"],
     j2fCprl: @["rgb53tpc.j2k"],
-    j2fSubsampling:
-      @["rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k"],
-    j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k"],
+    j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
+    j2fBypass: @[
+      "grey53bypass.j2k", "grey53bypass64.j2k", "grey53bypasstermall.j2k",
+      "grey53allstyles.j2k", "grey53allstyles64.j2k", "grey53bypasslayers.j2k",
+    ],
+    j2fTermAll: @[
+      "grey53termall.j2k", "grey53resettermall.j2k", "grey53termallcausal.j2k",
+      "grey53termallpterm.j2k", "grey53termalllayers.j2k",
+    ],
+    j2fSop: @["grey53sop.j2k"],
+    j2fEph: @["grey53eph.j2k"],
+    j2fPpt:
+      @["grey53ppt.j2k", "grey53pptsplit.j2k", "grey53pptparts.j2k", "grey53pptsop.j2k"],
+    j2fPpm: @["grey53ppm.j2k"],
+    j2fRgn: @[
+      "grey53roiwholecomponent.j2k", "grey53roi.j2k", "grey53roitile.j2k",
+      "rgb53roi.j2k",
+    ],
   } ## The pictures that are not read yet, by the feature that refuses them.
   # The whole codestream of T.800 J.10.
   Example = [
