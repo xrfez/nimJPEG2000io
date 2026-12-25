@@ -29,19 +29,19 @@ const Refused = {
   "grey97offset": j2fMultipleTiles,
   "rgb53lrcp": j2fMultipleTiles,
   "rgb97lrcp": j2fMultipleTiles,
-  "rgb53rlcp": j2fMultipleTiles,
-  "rgb97rlcp": j2fMultipleTiles,
-  "rgb53rpcl": j2fMultipleTiles,
-  "rgb97rpcl": j2fMultipleTiles,
-  "rgb53pcrl": j2fMultipleTiles,
-  "rgb97pcrl": j2fMultipleTiles,
-  "rgb53cprl": j2fMultipleTiles,
-  "rgb97cprl": j2fMultipleTiles,
-  "rgb53tpr": j2fMultipleTiles,
+  "rgb53rlcp": j2fRlcp,
+  "rgb97rlcp": j2fRlcp,
+  "rgb53rpcl": j2fRpcl,
+  "rgb97rpcl": j2fRpcl,
+  "rgb53pcrl": j2fPcrl,
+  "rgb97pcrl": j2fPcrl,
+  "rgb53cprl": j2fCprl,
+  "rgb97cprl": j2fCprl,
+  "rgb53tpr": j2fRlcp,
   "rgb53tpl": j2fMultipleTiles,
-  "rgb53tpc": j2fMultipleTiles,
-  "rgb53tpturns": j2fMultipleTiles,
-  "rgb53poc2": j2fMultipleTiles,
+  "rgb53tpc": j2fCprl,
+  "rgb53tpturns": j2fRlcp,
+  "rgb53poc2": j2fPoc,
   "rgb53poc3": j2fPoc,
   "rgb53pocmain": j2fPoc,
   "grey53bypass": j2fBypass,
@@ -58,14 +58,14 @@ const Refused = {
   "grey53sop": j2fSop,
   "grey53eph": j2fEph,
   "grey53sopeph": j2fSop,
-  "grey53sopephtiles": j2fMultipleTiles,
-  "grey53ppm": j2fMultipleTiles,
-  "grey53ppt": j2fMultipleTiles,
+  "grey53sopephtiles": j2fSop,
+  "grey53ppm": j2fPpm,
+  "grey53ppt": j2fPpt,
   "grey53pptsplit": j2fPpt,
-  "grey53pptparts": j2fMultipleTiles,
-  "grey53pptsop": j2fMultipleTiles,
+  "grey53pptparts": j2fPpt,
+  "grey53pptsop": j2fPpt,
   "grey53roi": j2fRgn,
-  "grey53roitile": j2fMultipleTiles,
+  "grey53roitile": j2fRgn,
   "grey53roiwholecomponent": j2fRgn,
   "rgb53roi": j2fRgn,
 }.toTable
@@ -242,7 +242,7 @@ proc moreThanTheLevels() =
   let most = peekJ2k(data, J2kOptions(reduce: 2))
   doAssert most.feature == j2fMultipleTiles and most.info.output.width == 15
   let past = peekJ2k(data, J2kOptions(reduce: 3))
-  doAssert past.feature == j2fMultipleTiles, "the picture is refused all the same"
+  doAssert past.status == j2InvalidRequest, "the request comes before the tiles"
   doAssert past.info.output == J2kRect() and past.info.pixelStride == 1
   for r in references():
     if r.reduction == 0:
@@ -263,6 +263,17 @@ proc moreThanTheLevels() =
   deeper.expect(j2Ok, options = J2kOptions(reduce: 1))
   let r = deeper.expect(j2InvalidRequest, options = J2kOptions(reduce: 2))
   doAssert r.info.output == J2kRect() and r.info.mainLevels == 1
+  # One with a level less is not valid either, and has no output, which the headers of the
+  # picture alone do not tell.
+  let flat =
+    "\xFF\x52\x00\x0C\x00\x00\x00\x01\x00\x00\x04\x04\x00\x01" &
+    "\xFF\x5C\x00\x04\x40\x40"
+  let lower =
+    Example[0 ..< SotAt + 6] & be(0x1E + flat.len, 4) &
+    Example[SotAt + 10 ..< SotAt + 12] & flat & Example[SotAt + 12 .. ^1]
+  let none = lower.expect(j2InvalidRequest, options = J2kOptions(reduce: 1))
+  doAssert none.info.output == J2kRect() and none.info.mainLevels == 1
+  doAssert lower.peek.info.output.height == 9
 
 proc regions() =
   let data = reference("rgb53.jp2", 0).fileBytes

@@ -13,6 +13,7 @@ import
     [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile]
 import decoding except file, stream
 import peeking, refpics
+from packetstreams import limitsOf
 
 proc listsAndTile(data: string, memory: int64): J2kStatus =
   ## Whether `memory` holds what a decode has when its tile starts: the lists of the headers,
@@ -46,12 +47,14 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     canvas.components.len * sizeof(J2kComponent) +
       channels.sources.len * sizeof(J2kOutputChannel) + colours * sizeof(J2kColourSpace),
   )
-  step plan(canvas, styles, J2kOptions(), budget, request, feature)
+  step plan(canvas, J2kOptions(), limitsOf(), request)
   step pixelFormat(
     request.output, canvas.components, channels.sources, request.pixelSpacing, budget,
     format,
   )
-  step checkTiles(canvas, styles, request, format, channels, budget, feature)
+  step checkTiles(
+    canvas, styles, index, request, format, channels, j2Ok, budget, feature
+  )
 
 proc hugeClaims() =
   # In little memory, so nothing is made for the samples or components a file only claims.

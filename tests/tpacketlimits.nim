@@ -34,9 +34,7 @@ proc planned(
     budget = budgetOf()
     plan: Plan
     feature: J2kFeature
-  # Several tiles are refused, but the plan is made, and answers for each of them.
-  doAssert plan(canvas, styles, options, limitsOf(options), budget, plan, feature) ==
-    j2Ok or feature == j2fMultipleTiles
+  doAssert plan(canvas, options, limitsOf(options), plan) == j2Ok
   for c in 0 ..< canvas.components.len:
     var tc: TileComponent
     doAssert plan.tileComponent(canvas, styles, tile, c, budget, tc, feature) == j2Ok

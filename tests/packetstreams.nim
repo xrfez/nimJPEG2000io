@@ -67,10 +67,7 @@ proc planned*(
     budget = budgetOf()
     plan: Plan
     feature: J2kFeature
-  var status = plan(canvas, styles, options, limitsOf(options), budget, plan, feature)
-  # Several tiles are refused, but the plan is made, and answers for each of them.
-  if status == j2UnsupportedFeature and feature == j2fMultipleTiles:
-    status = j2Ok
+  var status = plan(canvas, options, limitsOf(options), plan)
   for c in 0 ..< canvas.components.len:
     if status == j2Ok:
       var tc: TileComponent

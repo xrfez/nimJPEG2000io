@@ -179,7 +179,7 @@ Limit used when maxWork is zero: 2^32 decoding work units, 64 for each sample of
 ```nim fragment
 J2kOptions = object
   reduce*: int ## Highest resolution levels to skip. Each step halves width and height.
-               ## The bound is mainLevels unless a tile or component has fewer.
+               ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
                ## Zero keeps the full resolution. A negative value, or one above the bound, is an
                ## invalid request.
   region*: J2kRect ## Full-resolution rectangle relative to the image origin. All zero selects
@@ -371,8 +371,9 @@ J2kInfo = object
                              ## The entries are in no fixed order: `index` tells which channel each one is about.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
-                   ## by 2^reduce, each bound rounded up. All zero for a request that is not valid. When the
-                   ## picture is refused, a reduction is judged by mainLevels alone.
+                   ## by 2^reduce, each bound rounded up. All zero for a request that is not valid, also
+                   ## when only a tile shows it, by fewer levels than `reduce`. When something else refuses the
+                   ## picture, a reduction is judged by mainLevels alone.
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order, with the depth and sign of the component
                                          ## or palette column it comes from. Told also for a picture that is refused.
   pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed.

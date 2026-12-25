@@ -18,6 +18,8 @@
 - `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
 - Pictures whose tile is split into several tile-parts decode. When a part is missing, damaged or out of
   order, the picture is made from the parts before it.
+- A picture of several tiles is still refused, but `j2fMultipleTiles` is now told last: a peek first names what
+  else is in the way in any tile that the request touches, such as the packet order.
 - `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
 
 ## 0.1.0 - 2026-12-25

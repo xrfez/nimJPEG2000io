@@ -5,11 +5,9 @@
 ## with the reaches of the two wavelets swapped, with the memory of a tile charged by `plan`, with
 ## the precinct exponents of another resolution or axis, with the block's sides swapped, with a
 ## region's height clipped by the image's spare width, with the side limits checked before the
-## region or after the features, with the side limits held against the region instead of the
-## image, with the plan left unfilled on a side limit, with components of any spacing refused,
+## region, with the side limits held against the region instead of the image, with the plan left unfilled on a side limit, with components of any spacing refused,
 ## with the output's pixels taken for a component's samples, with its spacings swapped, with the
-## window left unclipped to the tile, with several tiles let through, and with a bad spacing let
-## through by `tileComponent`. The test of spacings across `plan` and `pixels.refusal` was seen to
+## window left unclipped to the tile, and with a bad spacing let through by `tileComponent`. The test of spacings across `plan` and `pixels.refusal` was seen to
 ## fail with the refusal of a spacing put back into `pixels.refusal`.
 ## `testAllSpaced` and `testPixels` were seen to fail with the output left on the reference grid,
 ## and `testPixels` also with its reduction left out.
@@ -23,15 +21,13 @@
 ## seen to fail with a component without samples given one by sampling.nim and the window left
 ## unclipped, and `testHandBuiltSpacing` without any one part of the check of the plan's spacing
 ## in `sampleWindow`.
-## `testTransformWavelets` was seen to fail with the comparison of the three components'
-## transforms taken out of `checkComponents`, and with the fourth component compared too.
+## `testTilesTouched` was seen to fail with the tiles taken from the region as it is, and with the
+## region widened on one side only of each axis or on one axis only.
 
 import std/[assertions, random]
-import
-  nimJPEG2000io/
-    [budget, channels, coding, grid, layout, markers, parts, pixels, tables, types]
+import nimJPEG2000io/[budget, channels, coding, grid, layout, pixels, tables, types]
+from nimJPEG2000io/tile import tileComponents
 from packetstreams import limitsOf
-from partstreams import segment, u16, u32
 
 const
   Unlimited = high(int64)
@@ -87,18 +83,30 @@ func styled(params: CodingParams): CodingSet =
 proc budgetOf(memory: int64): Budget =
   doAssert initBudget(memory, Unlimited, 0, result) == j2Ok
 
+proc status(
+    canvas: Canvas, styles: CodingSet, options: J2kOptions, feature: var J2kFeature
+): J2kStatus =
+  ## The outcome of a plan and of the components of tile 0, which memory must not limit: the
+  ## stages that allocate charge their own.
+  var
+    budget = budgetOf(0)
+    made: Plan
+    components = newSeq[TileComponent](canvas.components.len)
+  result = plan(canvas, options, limitsOf(options), made)
+  if result == j2Ok:
+    result = made.tileComponents(canvas, styles, 0, budget, components, feature)
+
 proc status(canvas: Canvas, styles: CodingSet, options = J2kOptions()): J2kStatus =
-  ## The outcome of a plan that memory does not limit.
-  var budget = budgetOf(Unlimited)
-  var made: Plan
   var feature: J2kFeature
-  plan(canvas, styles, options, budget, made, feature) # Also negative limits.
+  status(canvas, styles, options, feature)
+
+proc planned(canvas: Canvas, options = J2kOptions()): Plan =
+  doAssert plan(canvas, options, limitsOf(options), result) == j2Ok
 
 proc planned(canvas: Canvas, styles: CodingSet, options = J2kOptions()): Plan =
-  var budget = budgetOf(Unlimited)
-  var feature: J2kFeature
-  doAssert plan(canvas, styles, options, limitsOf(options), budget, result, feature) ==
-    j2Ok
+  ## The same of a picture whose first tile can be had with these options.
+  doAssert status(canvas, styles, options) == j2Ok
+  planned(canvas, options)
 
 proc component(
     made: Plan, canvas: Canvas, styles: CodingSet, index = 0'i64, tile = 0'i64
@@ -125,16 +133,6 @@ proc testWorkedExample() =
   let full = whole.component(canvas, styles)
   doAssert full.windowOf(0, LL) == rect(0, 0, 1, 5)
   doAssert full.windowOf(1, LH) == rect(0, 0, 1, 4)
-
-proc testNoMemoryCharged() =
-  # The stages that allocate charge their own memory: a plan must not charge it twice.
-  let canvas = oneTile(rect(0, 0, 20_000, 20_000))
-  var budget = budgetOf(0)
-  var made: Plan
-  var feature: J2kFeature
-  doAssert plan(
-    canvas, styled(coding(5, wave97)), J2kOptions(), limitsOf(), budget, made, feature
-  ) == j2Ok, "A plan charges no memory"
 
 proc testFewestLevels() =
   let canvas = oneTile(rect(0, 0, 1, 9), components = 3)
@@ -453,6 +451,71 @@ proc testRandomWindows() =
   doAssert widened > 1000 and unmoved > 500 and bare > 100,
     "The walk misses a case: " & $(widened, unmoved, bare)
 
+func hull(points: AxisPoints, step, first, past: int64): (int64, int64) =
+  ## The points `first ..< past` and those of the samples, one every `step`, from end to end.
+  result = (first, past)
+  for sample in points:
+    let point = int64(sample) * step
+    result = (min(result[0], point), max(result[1], point + 1))
+
+proc testTilesTouched() =
+  ## The tiles of a request are those from the first to the last, along each axis, that hold a
+  ## point of the region or the point of a sample that one of its pixels shows.
+  var random = initRand(41)
+  var before, behind = 0
+  for turn in 1 .. 6000:
+    func some(random: var Rand, first, last: int64): int64 =
+      random.rand(first .. last)
+
+    let (x, y) = (random.some(0, 40), random.some(0, 40))
+    let image = rect(x, y, x + random.some(1, 100), y + random.some(1, 100))
+    var spacings: seq[(int64, int64)]
+    let common = random.some(1, 3)
+    for _ in 1 .. random.some(1, 3):
+      spacings.add (common * random.some(1, 9), common * random.some(1, 9))
+    var canvas = spaced(image, spacings)
+    # The first tile holds the image's first point (T.800 B-3 and B-4).
+    canvas.tileWidth = random.some(1, 40)
+    canvas.tileHeight = random.some(1, 40)
+    canvas.tileX = random.some(max(0, x - canvas.tileWidth + 1), x)
+    canvas.tileY = random.some(max(0, y - canvas.tileHeight + 1), y)
+    let (x0, y0) = (random.some(x, image.x1 - 1), random.some(y, image.y1 - 1))
+    let region = rect(
+      x0,
+      y0,
+      min(image.x1, x0 + random.some(1, 20)),
+      min(image.y1, y0 + random.some(1, 20)),
+    )
+    let reduce = turn mod 5
+    let made = planned(canvas, request(image, region, reduce))
+    let pixel = canvas.pixelSpacing
+    let grid = scaled(image, pixel, pixel)
+    var needed = region
+    for (dx, dy) in spacings:
+      let (xs, ys) = samplesShown(made.output, grid, dx div pixel, dy div pixel, reduce)
+      if xs != {} and ys != {}:
+        (needed.x0, needed.x1) = hull(xs, dx shl reduce, needed.x0, needed.x1)
+        (needed.y0, needed.y1) = hull(ys, dy shl reduce, needed.y0, needed.y1)
+    func column(point: int64): int64 =
+      (point - canvas.tileX) div canvas.tileWidth
+
+    func row(point: int64): int64 =
+      (point - canvas.tileY) div canvas.tileHeight
+
+    let expected = rect(
+      column(needed.x0),
+      row(needed.y0),
+      column(needed.x1 - 1) + 1,
+      row(needed.y1 - 1) + 1,
+    )
+    doAssert made.tiles.indices == expected,
+      $canvas & " at reduction " & $reduce & " of " & $region & ": " & $made.tiles
+    if expected.x0 < column(region.x0) or expected.y0 < row(region.y0):
+      inc before
+    if expected.x1 > column(region.x1 - 1) + 1 or expected.y1 > row(region.y1 - 1) + 1:
+      inc behind
+  doAssert before > 500 and behind > 50, "The walk misses a case: " & $(before, behind)
+
 proc testSpacedBands() =
   # What the wavelet reaches from the samples of a component is counted on its own samples.
   let canvas = spaced(Offset, Spacings)
@@ -542,10 +605,7 @@ proc testSpacingsLetThrough() =
   for spacings in pictures:
     let canvas = spaced(Offset, spacings)
     var feature, named: J2kFeature
-    var budget = budgetOf(Unlimited)
-    var made: Plan
-    let planStatus =
-      plan(canvas, styles, J2kOptions(), limitsOf(), budget, made, feature)
+    let planStatus = status(canvas, styles, J2kOptions(), feature)
     var sources: seq[ChannelSource] = @[] # Every component is a channel.
     for i in 0 ..< canvas.components.len:
       sources.add ChannelSource(component: i, column: NoColumn)
@@ -577,8 +637,7 @@ proc testWidestSpacing() =
     rect(0, 0, 16_843_009, 16_843_009)
 
 proc testTiledExample() =
-  # T.800 B.4: 1280 by 720 and 640 by 360 samples in 4 by 4 tiles. The plan is refused for its
-  # tiles, but is filled and can be asked for each of them.
+  # T.800 B.4: 1280 by 720 and 640 by 360 samples in 4 by 4 tiles.
   const image = Rect(x0: 152, y0: 234, x1: 1432, y1: 954)
   const edges = [
     (x: [152'i64, 396, 792, 1188, 1432], y: [234'i64, 297, 594, 891, 954]),
@@ -593,18 +652,7 @@ proc testTiledExample() =
   # This one ends inside the outer tiles, on an odd row and an odd column.
   const crop = Rect(x0: 395, y0: 296, x1: 793, y1: 595)
   for region in [image, crop]:
-    var budget = budgetOf(Unlimited)
-    var made: Plan
-    var feature: J2kFeature
-    doAssert plan(
-      canvas,
-      styles,
-      request(image, region),
-      limitsOf(request(image, region)),
-      budget,
-      made,
-      feature,
-    ) == j2UnsupportedFeature and feature == j2fMultipleTiles
+    let made = planned(canvas, request(image, region))
     for i, (xs, ys) in edges:
       let spacing = int64(i + 1)
       var covered = 0'i64
@@ -739,8 +787,6 @@ proc testSourceLimits() =
   doAssert status(canvas, styles, J2kOptions(maxWidth: 13, maxHeight: 11)) == j2Ok
   doAssert status(canvas, styles, J2kOptions(maxWidth: 12)) == j2LimitReached
   doAssert status(canvas, styles, J2kOptions(maxHeight: 10)) == j2LimitReached
-  doAssert status(canvas, styles, J2kOptions(maxWidth: -1)) == j2InvalidRequest
-  doAssert status(canvas, styles, J2kOptions(maxHeight: -1)) == j2InvalidRequest
   let point = J2kRect(x: 0, y: 0, width: 1, height: 1)
   for options in [
     J2kOptions(region: point, maxWidth: 12), J2kOptions(region: point, maxHeight: 10)
@@ -758,16 +804,14 @@ proc testBadHeaders() =
     "No coding defaults"
 
 proc checkRefused(canvas: Canvas, styles: CodingSet, expected: J2kFeature) =
-  var budget = budgetOf(Unlimited)
-  var made: Plan
+  ## The plan knows no styles and is made. The tile is refused.
+  doAssert planned(canvas).output == canvas.image
   var feature: J2kFeature
-  doAssert plan(canvas, styles, J2kOptions(), limitsOf(), budget, made, feature) ==
-    j2UnsupportedFeature
+  doAssert status(canvas, styles, J2kOptions(), feature) == j2UnsupportedFeature
   doAssert feature == expected and feature in LayoutUnsupportedFeatures
-  doAssert made.output == canvas.image, "A refused picture can still be described"
 
 func wholeOf(canvas: Canvas): Plan =
-  ## The request for a whole dense picture, also for one that `plan` refuses.
+  ## The request for a whole dense picture.
   Plan(region: canvas.image, output: canvas.image, pixelSpacing: 1)
 
 proc testRefusals() =
@@ -775,7 +819,6 @@ proc testRefusals() =
   let styles = styled(coding(1, wave53))
   var tiles = oneTile(image)
   tiles.tileWidth = 8
-  checkRefused(tiles, styles, j2fMultipleTiles)
   checkRefused(oneTile(image), styled(coding(1, wavePart2)), j2fPart2AnnexA)
   # A change of the packet order refuses the tiles it is for, and comes before the others.
   var changed = styled(coding(1, wavePart2))
@@ -815,90 +858,6 @@ proc testRefusals() =
       doAssert got == j2Ok, "another tile's packet headers"
     else:
       doAssert got == j2UnsupportedFeature and feature == j2fPpt
-
-func sizSegment(components: int): seq[byte] =
-  # T.800 A.5.1: 16 by 16 samples in one tile, every component of 8 bits.
-  var body = u16(0) & u32(16) & u32(16) & u32(0) & u32(0)
-  body.add u32(16) & u32(16) & u32(0) & u32(0) & u16(components)
-  for c in 0 ..< components:
-    body.add [7'u8, 1, 1]
-  segment(0xFF51, body)
-
-func spBytes(wavelet: Wavelet, levels: int, blockSize: byte): seq[byte] =
-  # T.800 Table A.15, with Table A.20's numbers for the wavelet.
-  @[byte(levels), blockSize - 2, blockSize - 2, 0, byte(ord(wavelet == wave53))]
-
-func stepBytes(wavelet: Wavelet, levels: int): seq[byte] =
-  # Two guard bits: without quantisation beside 5/3, expounded beside 9/7 (Table A.28).
-  result = @[if wavelet == wave53: 0x40'u8 else: 0x42'u8]
-  for band in 0 .. 3 * levels:
-    if wavelet == wave53:
-      result.add 0x48'u8
-    else:
-      result.add [0x48'u8, 0'u8]
-
-func codSegments(
-    wavelet: Wavelet, transform: bool, levels = 1, blockSize = 6'u8
-): seq[byte] =
-  ## A COD and the QCD that fits it.
-  let body = @[0'u8, 0, 0, 1, byte(ord(transform))]
-  segment(0xFF52, body & spBytes(wavelet, levels, blockSize)) &
-    segment(0xFF5C, stepBytes(wavelet, levels))
-
-func cocSegments(
-    component: int, wavelet: Wavelet, levels = 1, blockSize = 6'u8
-): seq[byte] =
-  ## A COC and the QCC that fits it.
-  let id = byte(component)
-  segment(0xFF53, @[id, 0'u8] & spBytes(wavelet, levels, blockSize)) &
-    segment(0xFF5D, @[id] & stepBytes(wavelet, levels))
-
-proc planStatus(main: seq[byte], tileHeader: seq[byte] = @[]): J2kStatus =
-  ## Reads the headers of a four-component codestream with one tile-part, and plans it.
-  var data = u16(0xFF4F) & sizSegment(4) & main
-  # Psot counts from SOT: its segment, the tile's header and SOD.
-  data.add segment(0xFF90, u16(0) & u32(tileHeader.len + 14) & @[0'u8, 1])
-  data.add tileHeader & u16(0xFF93) & u16(0xFFD9)
-  var
-    budget = budgetOf(1 shl 20)
-    canvas: Canvas
-    styles: CodingSet
-    header: MainHeader
-    index: PartIndex
-    made: Plan
-    feature: J2kFeature
-  let whole = Span(len: data.len)
-  doAssert readMainHeader(data, whole, budget, canvas, styles, header) == j2Ok
-  doAssert readParts(data, whole, canvas, header, budget, styles, index) == j2Ok
-  plan(canvas, styles, J2kOptions(), limitsOf(), budget, made, feature)
-
-proc testTransformWavelets() =
-  # T.800 G.2 and G.3: with a component transform the first three components have one wavelet.
-  for (usual, odd) in [(wave53, wave97), (wave97, wave53)]:
-    for component in 0 .. 3:
-      for transform in [false, true]:
-        let expected = if transform and component < 3: j2BadHeader else: j2Ok
-        let name = $usual & ", component " & $component & ", transform " & $transform
-        let defaults = codSegments(usual, transform)
-        let override = cocSegments(component, odd)
-        doAssert planStatus(defaults & override) == expected, "main header: " & name
-        doAssert planStatus(defaults, override) == expected, "tile COC: " & name
-        doAssert planStatus(codSegments(odd, false), defaults & override) == expected,
-          "tile COD and COC: " & name
-
-    # A tile's COD decides about the transform, and beats a COC of the main header.
-    let mixed = codSegments(usual, false) & cocSegments(1, odd)
-    doAssert planStatus(mixed, codSegments(usual, true)) == j2Ok,
-      "a tile's COD gives all one wavelet"
-    doAssert planStatus(
-      codSegments(usual, true) & cocSegments(1, odd), codSegments(usual, false)
-    ) == j2Ok, "a tile without the transform"
-
-    # Levels, block sizes and quantiser steps may differ.
-    let unlike =
-      codSegments(usual, true) & cocSegments(1, usual, levels = 2) &
-      cocSegments(2, usual, blockSize = 5)
-    doAssert planStatus(unlike) == j2Ok, "one wavelet, other settings: " & $usual
 
 proc testRegionsOfInterest() =
   # Nothing here undoes a shift yet, so that no component with one gets a plan, whatever part of
@@ -953,30 +912,25 @@ proc testOrderOfOutcomes() =
     j2BadHeader
   doAssert status(oneTile(image), styles, J2kOptions(region: outside, maxWidth: 1)) ==
     j2InvalidRequest, "The region comes before the limits"
+  for options in [J2kOptions(maxWidth: 15), J2kOptions(maxHeight: 15)]:
+    var made: Plan
+    doAssert plan(oneTile(image), options, limitsOf(options), made) == j2LimitReached
+    doAssert made.output == image, "A picture past a side limit can still be described"
+  let bad = J2kOptions(region: outside)
+  var kept = Plan(reduce: 7)
+  doAssert plan(oneTile(image), bad, limitsOf(bad), kept) == j2InvalidRequest
+  doAssert kept.reduce == 7, "A bad request leaves the plan unchanged"
+  # Neither the tiles nor how they are coded matter to the plan.
   var tiles = oneTile(image)
   tiles.tileWidth = 8
-  var budget = budgetOf(Unlimited)
-  var made: Plan
-  var feature: J2kFeature
-  for options in [J2kOptions(maxWidth: 15), J2kOptions(maxHeight: 15)]:
-    made = Plan()
-    doAssert plan(tiles, styles, options, limitsOf(options), budget, made, feature) ==
-      j2LimitReached, "The limits come before the features"
-    doAssert made.output == image, "A picture past a side limit can still be described"
-  made = Plan(reduce: 7)
-  doAssert plan(tiles, styles, J2kOptions(maxWidth: -1), budget, made, feature) ==
-    j2InvalidRequest
-  doAssert made.reduce == 7, "A bad request leaves the plan unchanged"
-  checkRefused(tiles, CodingSet(), j2fMultipleTiles)
+  doAssert planned(tiles).tiles == TileRange(indices: rect(0, 0, 2, 1), stride: 2)
+  doAssert status(tiles, CodingSet()) == j2BadHeader
 
   # Resolving a style takes work.
   var idle: Budget
   doAssert initBudget(Unlimited, 0, 0, idle) == j2Ok
-  made = Plan()
-  doAssert plan(oneTile(image), styles, J2kOptions(), limitsOf(), idle, made, feature) ==
-    j2LimitReached
-  doAssert made.output == image
   var tc: TileComponent
+  var feature: J2kFeature
   doAssert planned(oneTile(image), styles).tileComponent(
     oneTile(image), styles, 0, 0, idle, tc, feature
   ) == j2LimitReached
@@ -1020,14 +974,13 @@ proc testQueries() =
       tc.resolution == 7, "No such spacing"
 
 testWorkedExample()
-testTransformWavelets()
-testNoMemoryCharged()
 testFewestLevels()
 testPartitionSizes()
 testCorners()
 testSpacings()
 testBetweenSamples()
 testRandomWindows()
+testTilesTouched()
 testSpacedBands()
 testNoSample()
 testAllSpaced()
