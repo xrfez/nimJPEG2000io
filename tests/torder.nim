@@ -4,7 +4,8 @@
 ## clipping of bounds, the case of bounds without an entry, the end after a layer without packets
 ## and its reset, the start and end of the component bounds, the links over empty entries, and
 ## the refusal of a negative count. With `initProgression` writing its links into the caller's
-## own table, the block on that table fails.
+## own table, the block on that table fails. It also fails when `next` sets `done` only at the
+## end, or writes `key` there.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, order, types]
@@ -213,6 +214,23 @@ block refusedWork:
     if found.len == 3:
       doAssert next(progression, none, packet, done) == j2Ok
   doAssert found == @[key(0, 0, 0, 0), key(0, 2, 0, 0), key(0, 2, 0, 1)]
+
+block outputs:
+  # Each packet clears `done`, and the call that finds none leaves `key` as it was.
+  let precincts = [1'i64, 1]
+  var
+    progression = start(precincts, 1, 1)
+    budget = workBudget(Ample)
+    packet: PacketKey
+    done: bool
+  for r in 0'i64 .. 1:
+    done = true
+    doAssert next(progression, budget, packet, done) == j2Ok
+    doAssert not done and packet == key(0, r, 0, 0)
+  let untouched = key(9, 9, 9, 9)
+  packet = untouched
+  doAssert next(progression, budget, packet, done) == j2Ok
+  doAssert done and packet == untouched
 
 block refusedStart:
   let precincts = @[1'i64, 0, 0, 1]

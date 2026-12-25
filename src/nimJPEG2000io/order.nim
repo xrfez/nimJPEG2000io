@@ -30,7 +30,8 @@ const
   OrderFeatures: array[ProgressionOrder, J2kFeature] =
     [j2fUnspecified, j2fRlcp, j2fRpcl, j2fPcrl, j2fCprl]
   OrderUnsupportedFeatures* = {j2fRlcp, j2fRpcl, j2fPcrl, j2fCprl}
-    ## The packet orders that `initProgression` refuses.
+    ## The packet orders that `initProgression` refuses. RPCL, PCRL and CPRL walk positions
+    ## (T.800 B.12.1.3 to B.12.1.5), so they will need the tile's geometry at the start.
 
 func clip(extent: Extent, size: int64): Extent =
   let first = clamp(extent.first, 0, size)
@@ -39,6 +40,8 @@ func clip(extent: Extent, size: int64): Extent =
 func startWithin*(progression: var Progression, bounds: PacketBounds) {.raises: [].} =
   ## Starts again at the first packet within `bounds`, whatever the bounds were before.
   ## What lies outside the tile has no packets. Packets given before are given again.
+  ## A progression order change (T.800 B.12.2) is more than new bounds: it also names an order
+  ## and starts each precinct at its own next layer.
   var clipped = PacketBounds(
     layers: clip(bounds.layers, progression.layers),
     resolutions: clip(bounds.resolutions, progression.rows),
