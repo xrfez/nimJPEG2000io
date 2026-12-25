@@ -341,8 +341,9 @@ proc decodePass[C: Coder](
     band: SubBand,
     kind, plane: int,
 ) {.inline.} =
-  ## Decodes the block's pass number `pass`. The first plane has a cleanup pass only, each other
-  ## one all three (T.800 D.3), so it begins with significance propagation.
+  ## Decodes one pass. `kind` is the pass's number in the block modulo three: the first plane has
+  ## a cleanup pass only, each other one all three (T.800 D.3), so it begins with significance
+  ## propagation.
   case kind
   of 0:
     when C is Mq: # No cleanup pass is raw (T.800 D.6).
