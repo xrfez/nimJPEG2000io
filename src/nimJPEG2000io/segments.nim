@@ -99,6 +99,11 @@ func maxPasses*(planes: int): int {.raises: [].} =
   else:
     3 * planes - 2
 
+func planesOf*(passes: int): int {.inline, raises: [].} =
+  ## How many coded bit-planes end with one of a block's first `passes` passes: those that have
+  ## their cleanup pass. The inverse of `maxPasses`.
+  (passes + 2) div 3
+
 proc initBlock*(
     width, height: int64,
     band: SubBand,

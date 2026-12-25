@@ -17,6 +17,8 @@
 ## significance or its signs) and without the symbols read, `causal_contexts_end_at_the_stripe`
 ## without that line emptied, and `wrong_segmentation_symbols` with the plane kept, one plane
 ## more or less dropped, a sign left on a coefficient that became zero, or `j2Ok` returned.
+## `pictures_through_the_packets` fails as `pictures_of_each_style` does, and when `readPackets`
+## leaves a byte out of a block.
 
 import std/[assertions, bitops, random, sequtils]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
@@ -640,6 +642,15 @@ block pictures_of_other_depths:
   var tally: Tally
   for name in ["grey53.jp2", "grey16bit53.jp2"]:
     checkPicture(name, tally)
+  doAssert tally.blocks > 0
+
+block pictures_through_the_packets:
+  # The styles of one segment a block, on the path of a decode: `readPackets`, then `join`.
+  var tally: Tally
+  for name in [
+    "grey53reset", "grey53causal", "grey53causal64", "grey53segsym", "grey53pterm"
+  ]:
+    checkPicture(name & ".j2k", tally, byLibrary = true)
   doAssert tally.blocks > 0
 
 func allStyles(): seq[Style] =

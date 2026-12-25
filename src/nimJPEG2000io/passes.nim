@@ -36,6 +36,8 @@ const
   FlagBytes* = MaxFlagWords * sizeof(uint32)
     ## The memory `decodeBlock` charges for one `BlockScratch`, for a caller that adds up what
     ## a decode holds before it starts.
+  SoundSymbol = 0b1010
+    ## The segmentation symbol. Any other says that bits of its plane went wrong (T.800 D.5).
 
 type
   BlockScratch* = object
@@ -257,7 +259,7 @@ proc countKnown(
   ## plane without its cleanup pass reached only some coefficients.
   # The last pass was: 1 cleanup, 2 significance propagation, 0 refinement (passes mod 3)
   let
-    whole = uint16(zeroPlanes + (passes + 2) div 3)
+    whole = uint16(zeroPlanes + planesOf(passes))
     propagated = passes mod 3 == 2
     refinedToo = passes > 0 and passes mod 3 == 0
   for column in area.columns:
@@ -355,13 +357,12 @@ proc decodePass[C: Coder](
   else:
     coder.refineMagnitude(scratch.flags, coeff.magnitude, area, plane)
 
-proc endsSoundly(mq: var Mq): bool =
-  ## Reads the segmentation symbol after a cleanup pass. It is 1010, unless bits of the plane
-  ## went wrong (T.800 D.5).
-  var symbol = 0
+proc readSymbol(mq: var Mq): int =
+  ## Decodes the four bits that follow a cleanup pass in a style with segmentation symbols
+  ## (T.800 D.5).
+  result = 0
   for _ in 0 ..< 4:
-    symbol = 2 * symbol + int(mq.decision(UniformContext))
-  result = symbol == 0b1010
+    result = 2 * result + int(mq.decision(UniformContext))
 
 proc decodePasses(
     data: openArray[byte],
@@ -405,8 +406,9 @@ proc decodePasses(
       else:
         mq.decodePass(scratch, coeff, area, spec.band, kind, plane)
       if betweenPasses != {}:
-        if flagSegmentation in flags and kind == 0 and not mq.endsSoundly():
-          return maxPasses(top - plane) # Those of the planes above this one.
+        if flagSegmentation in flags and kind == 0:
+          if mq.readSymbol() != SoundSymbol:
+            return maxPasses(top - plane) # Those of the planes above this one.
         if flagReset in flags:
           mq.resetContexts()
         if flagCausal in flags:
@@ -481,6 +483,6 @@ proc decodeBlock*(
     if result == j2Ok:
       let sound = decodePasses(data, joined, flags, scratch, coeff, spec, passes)
       if sound < passes:
-        coeff.dropPlanes(spec.planes - spec.zeroPlanes - (sound + 2) div 3)
+        coeff.dropPlanes(spec.planes - spec.zeroPlanes - planesOf(sound))
         result = j2DamagedData
       scratch.flags.countKnown(coeff.known, initArea(spec), spec.zeroPlanes, sound)

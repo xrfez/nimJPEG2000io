@@ -1,13 +1,14 @@
-## Decodes the reference pictures whose code-blocks have several codeword segments, with a small
-## packet reader of its own: `readPackets` refuses them. It takes one unsigned grey component
-## of the 5/3 wavelet in one tile and one tile-part, with one precinct a resolution, packets in
-## the order of layers and resolutions, and no markers among them.
+## Decodes reference pictures of one unsigned grey component of the 5/3 wavelet, in one tile and
+## one tile-part, down to their samples. The packets are read by a small reader of its own, which
+## takes every style of code-block, also those of several codeword segments and layers that
+## `readPackets` refuses, or by `readPackets` itself. The reader of its own wants one precinct a
+## resolution, packets in the order of layers and resolutions, and no markers among them.
 
 import std/[assertions, bitops]
 import
   nimJPEG2000io/[
-    budget, coding, grid, jp2, layout, markers, packetbits, parts, passes, quant,
-    segments, synthesis, tables, types,
+    budget, coding, grid, jp2, layout, markers, packetbits, packets, parts, passes,
+    quant, segments, synthesis, tables, types,
   ]
 import refpics
 
@@ -15,7 +16,6 @@ type
   PictureBlock = object
     spec: BlockSpec
     bounds: Rect
-    resolution: int
     lengthBits: int ## Lblock (T.800 B.10.7.1).
 
   BandBlocks = object ## The blocks of one band, which are those of its one precinct.
@@ -36,7 +36,6 @@ type
   Picture = object
     tc: TileComponent
     canvas: Canvas
-    resolutions: seq[seq[BandBlocks]]
 
   Tally* = object ## What the pictures hold, so that a test can tell what it has seen.
     blocks*: int
@@ -81,7 +80,7 @@ proc bandBlocks(p: Picture, r: int, band: SubBand, s: var Stream): BandBlocks =
     doAssert initTree(size.columns, size.rows, s.budget, result.inclusion) == j2Ok
     doAssert initTree(size.columns, size.rows, s.budget, result.zeroPlanes) == j2Ok
     for i in 0 ..< size.count:
-      var b = PictureBlock(resolution: r, lengthBits: 3)
+      var b = PictureBlock(lengthBits: 3)
       doAssert codeBlockRect(grid, i, b.bounds) == j2Ok
       let (width, height) = (b.bounds.x1 - b.bounds.x0, b.bounds.y1 - b.bounds.y0)
       doAssert initBlock(width, height, band, quant.planes, b.spec, feature) == j2Ok
@@ -171,7 +170,36 @@ proc open(r: Reference, s: var Stream): Picture =
   let packets = index.parts[0].data
   s.data = file[int(packets.offset) ..< int(packets.offset + packets.len)]
 
-proc samplesOf(p: Picture, s: var Stream, tally: var Tally): seq[int64] =
+proc readOwn(p: Picture, s: var Stream, tally: var Tally): TileBlocks =
+  ## Reads the packets with the reader of this file. The spans lie in `s.data`.
+  let style = p.tc.style
+  var resolutions: seq[seq[BandBlocks]]
+  for r in 0 .. int(style.coding.levels):
+    var bands: seq[BandBlocks]
+    for band in (if r == 0: @[LL] else: @[HL, LH, HH]):
+      bands.add p.bandBlocks(r, band, s)
+    resolutions.add bands
+  for layer in 0 ..< int(style.packets.layers):
+    for bands in resolutions.mitems:
+      s.readPacket(bands, layer, style, tally)
+  for r, bands in resolutions:
+    for band in bands:
+      for b in band.blocks:
+        result.list.add TileBlock(spec: b.spec, resolution: r, bounds: b.bounds)
+  result.spans = s.spans
+
+proc readByLibrary(p: Picture, s: var Stream): TileBlocks =
+  ## Reads the packets as a decode does. The spans lie in `s.data`.
+  var
+    scratch: PacketScratch
+    feature: J2kFeature
+  doAssert readPackets(
+    s.data, Span(len: s.data.len), [p.tc], s.budget, scratch, result, s.next, feature
+  ) == j2Ok, $feature
+
+proc samplesOf(
+    p: Picture, blocks: TileBlocks, s: var Stream, tally: var Tally
+): seq[int64] =
   ## Decodes every block, undoes the wavelet, and shifts the level (T.800 G.1.2).
   var
     waves: WaveScratch[int64]
@@ -184,24 +212,25 @@ proc samplesOf(p: Picture, s: var Stream, tally: var Tally): seq[int64] =
   doAssert waves.layOut(
     p.tc.bounds, int(style.coding.levels), p.tc.resolution, p.tc.window, s.budget
   ) == j2Ok
-  for r, bands in p.resolutions:
-    for i, band in bands:
-      let place = waves.place(r, i)
-      for b in band.blocks:
-        doAssert initBandQuant(style, r, b.spec.band, p.precision, quant, feature) ==
-          j2Ok
-        doAssert s.spans.join(b.spec, style, s.data, joined, s.budget) == j2Ok
-        doAssert decodeBlock(
-          b.spec, style, s.data, joined, scratch, coeff, s.budget, feature
-        ) == j2Ok, $feature
-        let target =
-          BandPlace(window: place.window, offset: place.offset, stride: place.stride)
-        doAssert coeff.restore(b.bounds, quant, target, waves.samples) == j2Ok
-        if b.spec.passes > 0:
-          inc tally.blocks
-          tally.heights.incl uint8(b.spec.height)
-        for pass in 10 ..< b.spec.passes:
-          tally.rawPasses += int(pass mod 3 != 0)
+  for b in blocks.list:
+    let
+      band = b.spec.band
+      place = waves.place(b.resolution, max(ord(band) - 1, 0))
+        # HL is the first beside LL.
+      target =
+        BandPlace(window: place.window, offset: place.offset, stride: place.stride)
+    doAssert initBandQuant(style, b.resolution, band, p.precision, quant, feature) ==
+      j2Ok
+    doAssert blocks.spans.join(b.spec, style, s.data, joined, s.budget) == j2Ok
+    doAssert decodeBlock(
+      b.spec, style, s.data, joined, scratch, coeff, s.budget, feature
+    ) == j2Ok, $feature
+    doAssert coeff.restore(b.bounds, quant, target, waves.samples) == j2Ok
+    if b.spec.passes > 0:
+      inc tally.blocks
+      tally.heights.incl uint8(b.spec.height)
+    for pass in 10 ..< b.spec.passes:
+      tally.rawPasses += int(pass mod 3 != 0)
   doAssert waves.reconstruct() == j2Ok
   let
     place = waves.rebuilt
@@ -210,25 +239,21 @@ proc samplesOf(p: Picture, s: var Stream, tally: var Tally): seq[int64] =
     for x in 0 ..< int(place.window.x1 - place.window.x0):
       result.add waves.samples[place.offset + y * place.stride + x] + shift
 
-proc checkPicture*(name: string, tally: var Tally) =
+proc checkPicture*(name: string, tally: var Tally, byLibrary = false) =
   ## The picture `name` of the fixtures decodes to its reference samples. Adds what it holds to
-  ## `tally`.
+  ## `tally`. `byLibrary` has `readPackets` read its packets.
   let r = reference(name, 0)
   var
     s: Stream
     p = r.open(s)
-  let style = p.tc.style
-  for res in 0 .. int(style.coding.levels):
-    var bands: seq[BandBlocks]
-    for band in (if res == 0: @[LL] else: @[HL, LH, HH]):
-      bands.add p.bandBlocks(res, band, s)
-    p.resolutions.add bands
-  for layer in 0 ..< int(style.packets.layers):
-    for bands in p.resolutions.mitems:
-      s.readPacket(bands, layer, style, tally)
+  let blocks =
+    if byLibrary:
+      p.readByLibrary(s)
+    else:
+      p.readOwn(s, tally)
   doAssert s.next == s.data.len, name & ": the packets end where the tile does"
   var got: seq[byte]
-  for value in p.samplesOf(s, tally):
+  for value in p.samplesOf(blocks, s, tally):
     got.add byte(value and 0xFF)
     if r.bits == 16:
       got.add byte((value shr 8) and 0xFF)
