@@ -60,9 +60,10 @@ The words for the parts of a file (tile, quality layer, precinct, packet order, 
 
 ## What is refused
 
-Several tiles or tile-parts; the other packet orders and changes of the order; subsampled components; palettes; opacity channels; channels in another order than the codestream's; regions of
-interest; packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL; samples of
-more than 16 bits; High-throughput (Part 15); the extensions of Part 2.
+Several tiles or tile-parts; the other packet orders and changes of the order; subsampled components;
+palettes; opacity channels; channels in another order than the codestream's; regions of interest; packed
+packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL; samples of more than 16 bits;
+High-throughput (Part 15); the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 

@@ -42,8 +42,8 @@ The buffer holds only what you asked for, laid out as in [Decode a picture](deco
 neighbouring regions fit together, so take them from `info.output` and do not compute them.
 
 `mainLevels` is how often the file lets you halve the picture: 5 for this one, so `reduce` 5 gives 2 by 2
-pixels. A file with 0 levels, such as `grey53level0.jp2`, gives its full size only. For a smaller picture of
-such a file, scale it yourself.
+pixels. A file with 0 levels gives its full size only. For a smaller picture of such a file, scale it
+yourself.
 
 ## What can go wrong
 

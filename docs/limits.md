@@ -5,7 +5,7 @@
 | It does not | Do this instead |
 |---|---|
 | write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
-| decode every JPEG 2000 file: the [README](../README.md#what-is-refused) lists what is refused | Decode that file with another program, such as OpenJPEG's `opj_decompress`. If you make the files yourself, `opj_compress` without options writes one tile, one layer and the packet order this library reads. |
+| decode every JPEG 2000 file: the [README](../README.md#what-is-refused) lists what is refused | Decode that file with another program, such as OpenJPEG's `opj_decompress`. If you make the files yourself, `opj_compress` without options writes one tile and the packet order this library reads. |
 | convert colours (sYCC, a colour profile) to sRGB | Read `info.colourSpaces` and convert the samples yourself. |
 | read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
 | give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
@@ -19,8 +19,8 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 
 ## Words of the file
 
-- **Tile**: a part of the picture coded on its own, with its own data. This library reads one tile.
-- **Quality layer**: a part of the coded data that adds detail to the picture. This library reads one layer.
+- **Tile**: a part of the picture coded on its own, with its own data. This library reads pictures of one tile.
+- **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
 - **Precinct**: a rectangle of one resolution level, whose packets are kept together. Any size is read.
 - **Packet order**: the order in which the packets follow each other in the file. This library reads LRCP only.
 - **Code-block**: a small square of one band of the picture, coded on its own.
