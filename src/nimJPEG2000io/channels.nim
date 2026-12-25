@@ -482,9 +482,12 @@ proc readChannels*(
   ##   opacity, to two channels, or both sorts of opacity to one colour (T.800 I.5.3.6). A
   ##   JPX file may do so (T.801 M.11.7.5): it is complete in `channels`, and refused, where
   ##   that is not built, by the name of the feature.
+  ## - `j2CutData`: what else is `j2BadBox`, in a JPX file (form `j2wJpx`) that ends too
+  ##   early (`wrapper.cut`): the lost bytes may have held the box that is missing, or one in
+  ##   place of the box that is wrong.
   ## - `j2LimitReached`: `budget` refuses a list.
   ##
-  ## On the last two `channels` keeps what was read before. `feature` changes only when a
+  ## On the last three `channels` keeps what was read before. `feature` changes only when a
   ## feature is refused.
   channels = Channels()
   result = j2Ok
@@ -530,3 +533,5 @@ proc readChannels*(
       )
   if result == j2Ok:
     result = checkBuilt(channels, canvas.components.len, feature)
+  elif result == j2BadBox and wrapper.cut and wrapper.form == j2wJpx:
+    result = j2CutData

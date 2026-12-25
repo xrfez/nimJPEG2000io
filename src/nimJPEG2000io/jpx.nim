@@ -36,12 +36,11 @@ const
   FormatLen = 4 # Of pxfm for each channel: its number and its format.
   IntegerFormat = 0'u16 # T.801 Table M.35bis.
 
-func setsChannels*(kind: uint32): bool =
-  ## Whether a box of this type says which channels the picture has, and what they hold.
-  kind in [PaletteBox, ComponentMapBox, ChannelDefinitionsBox, OpacityBox]
-
 func setsLook(kind: uint32): bool =
-  kind.setsChannels or kind in [ColourGroupBox, ColourBox]
+  kind in [
+    PaletteBox, ComponentMapBox, ChannelDefinitionsBox, OpacityBox, ColourGroupBox,
+    ColourBox,
+  ]
 
 func replaces*(kind, header: uint32): bool =
   ## Whether a box of this type, in a header box of type `header` (jpch or jplh), stands in
@@ -52,8 +51,8 @@ func replaces*(kind, header: uint32): bool =
     kind in [ColourGroupBox, ChannelDefinitionsBox, OpacityBox, ResolutionBox]
 
 func referredKind*(data: openArray[byte], content: Span): uint32 =
-  ## The type of the box that a cref box stands for (T.801 M.11.4), or 0 if `content`, which
-  ## may be cut, is too short to tell.
+  ## The type of the box that a cref box stands for (T.801 M.11.4), or 0 if `content` is
+  ## too short to tell.
   result = 0
   var reader: Cursor
   if initCursor(data, content.offset, content.len, reader) == j2Ok:
@@ -132,30 +131,26 @@ proc readOpacity*(
 proc judge*(
     data: openArray[byte], box: Box, budget: var Budget, plain: var bool
 ): J2kStatus {.raises: [].} =
-  ## Judges a box of the first jplh or jpch that does not stand in place of one of jp2h's. Sets
-  ## `plain` to false if it makes the first picture one that a JP2 file could not hold, and
-  ## otherwise leaves it as it is:
+  ## Judges a whole box of the first jplh or jpch that does not stand in place of one of
+  ## jp2h's. Sets `plain` to false if it makes the first picture one that a JP2 file could not
+  ## hold, and otherwise leaves it as it is:
   ##
   ## - colours, a palette, a component mapping, channel definitions or opacity in the header
-  ##   that is not the place for them (T.801 M.11.6 and M.11.7), whole or cut;
+  ##   that is not the place for them (T.801 M.11.6 and M.11.7);
   ## - a layer that is not made of the first codestream alone;
   ## - samples that are not integers;
   ## - a cross-reference that stands for a box that could change the picture.
   ##
   ## Costs one unit of work for each channel of a pixel format box.
   ##
-  ## - `j2Ok`: judged. A box that is cut is passed over if nothing in it could have made the
-  ##   picture another: it is not a creg or pxfm box, and not a cref box whose type is lost.
-  ## - `j2CutData`: the end of the file cuts a box that could, or one that runs to the end of
-  ##   the file is too short for its fields.
+  ## - `j2Ok`: judged.
+  ## - `j2CutData`: runs to the end of the file, and is too short for its fields.
   ## - `j2BadBox`: too short for its fields.
   ## - `j2LimitReached`: `budget` refuses the channels.
   result = j2Ok
   if box.kind.setsLook:
     plain = false
-  elif box.missing > 0 and box.kind in [RegistrationBox, PixelFormatBox]:
-    result = j2CutData
-  elif box.missing == 0 or box.kind == CrossReferenceBox:
+  else:
     case box.kind
     of RegistrationBox:
       result = readRegistration(data, box.content, plain)
@@ -166,7 +161,4 @@ proc judge*(
     else:
       discard
         # A label, metadata, or what the other header or the codestream says itself.
-    if result == j2BadBox and box.missing > 0:
-      result = j2CutData
-    else:
-      result = result.ofShortBox(box)
+    result = result.ofShortBox(box)
