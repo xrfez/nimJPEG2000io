@@ -12,7 +12,8 @@
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
 ##
 ## The pictures: a feature that refuses pictures read today (put into checkStyle by hand)
-## misses the count; a refusal by a name outside the sets fails as such.
+## misses the count; a refusal by a name outside the sets, or by none (j2fUnspecified), fails
+## as such, and so does a picture that gives no tile and is not refused.
 
 import std/[assertions, strutils]
 import
@@ -42,7 +43,7 @@ type
     data: seq[byte]
     span: Span
 
-  Opening = object ## The tiles of a file, or the feature that refuses it by name.
+  Opening = object ## The tiles of a file, or the features that refuse it by name.
     tiles: seq[Tile]
     refused: set[J2kFeature]
 
@@ -124,7 +125,8 @@ proc tilesOf(file: openArray[byte], options = J2kOptions()): Opening =
   doAssert unwrap(file, budget, wrapper) == j2Ok
   let main = readMainHeader(file, wrapper.codestream, budget, canvas, styles, header)
   if main == j2UnsupportedFeature:
-    doAssert header.feature in MarkersUnsupportedFeatures, $header.feature
+    doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
+      $header.feature
     result.refused.incl header.feature
   else:
     doAssert main == j2Ok, $main
@@ -639,13 +641,15 @@ proc testPictures() =
           doAssert got.past == stream.span.offset + stream.span.len,
             name & " to its end"
           inc read
+      # A file without a tile would be counted neither as read nor as refused.
+      doAssert read > 0 or features != {}, r.file & ": no tile read"
       whole += read
       if features != {}:
         inc refused
   doAssert whole >= 88, $whole & " tiles read, " & $refused & " pictures refused"
 
 proc testTileInTwoParts() =
-  # No picture with several parts to a tile is read yet, so the worked example is cut in two.
+  # The worked example cut in two, so that joining parts needs no picture that may be refused.
   let
     whole = opened(Example)
     first = int(whole.span.offset)

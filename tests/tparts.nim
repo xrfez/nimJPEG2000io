@@ -8,7 +8,8 @@
 ## `reusedRecords` was seen to fail without the refusal of a charged index, `alternatingTiles`
 ## with `partsOf` stopping after the first part.
 ## `referencePictures` was also seen to fail with readable pictures refused by hand in markers.nim
-## or parts.nim: by a name of the set it misses the count, by another the name.
+## or parts.nim: by a name of the set it misses the count, by another, or by none
+## (j2fUnspecified), the name.
 
 import std/[assertions, bitops, sequtils, sets]
 import nimJPEG2000io/[budget, coding, grid, jp2, markers, parts, types]
@@ -669,7 +670,7 @@ block referencePictures:
       let main = readMainHeader(data, stream, budget, canvas, styles, header)
       # A picture that needs a feature not built yet is refused by the name of that feature.
       if main == j2UnsupportedFeature:
-        doAssert header.feature in MarkersUnsupportedFeatures,
+        doAssert header.feature in MarkersUnsupportedFeatures - {j2fUnspecified},
           r.file & ": " & $header.feature
         inc refused
       else:
