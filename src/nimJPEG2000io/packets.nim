@@ -21,7 +21,8 @@ const
 type
   TileBlock* = object ## A code-block that a packet includes and the request needs.
     spec*: BlockSpec ## Its spans are in the `spans` of the same `TileBlocks`.
-    component*, resolution*: int
+    component*: int ## Index in the tile's components.
+    resolution*: int ## Resolution level r (T.800 B.5).
     bounds*: Rect ## In the coordinates of its band, `spec.band`.
 
   TileBlocks* = object
@@ -29,7 +30,7 @@ type
     ## all of them are zero. Keep one owner for the budgeted storage and use it for every tile.
     list*: seq[TileBlock]
       ## In the order of the packets, so the blocks of a band are together.
-    spans*: BlockSpans
+    spans*: BlockSpans ## The bytes of all blocks of `list`.
     capacity: int
       ## The entries of `list` that are charged: the blocks the request wants.
 
@@ -537,7 +538,7 @@ proc startWalk(
   if result == j2Ok:
     let packets = components[0].style.packets
     result = initProgression(
-      packets.progression, move(table), levels, packets.layers, budget, walk, feature
+      packets.progression, table, levels, packets.layers, budget, walk, feature
     )
   if result == j2Ok:
     walk.startWithin(
@@ -637,11 +638,11 @@ proc readPackets*(
   ## once a precinct for each tree node.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
-  ## - `j2CutData` when the span ends before the last packet to be read does. A block whose bytes are cut
-  ##   is kept with the bytes that are there, and so are the blocks before it in the packet;
+  ## - `j2CutData` when the span ends before the last packet to be read does. A block whose
+  ##   bytes are cut is kept with the bytes that are there, and so are the blocks before it in the packet;
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
-  ##   empty bit-planes or passes than the band has, a length of more than 48 bits before those
-  ##   for the passes. Nothing of that packet is kept;
+  ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
+  ##   this module: T.800 sets none (B.10.7.1). Nothing of that packet is kept;
   ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` and
   ##   `initProgression` do, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;

@@ -6,7 +6,9 @@
 ## blocks; the bounds on Lblock, on empty bit-planes and on passes; the comparison of shapes;
 ## the cut of a body, the rest of a cut block, the end of a block with no bytes left, the choice
 ## of wanted blocks, the body of an empty packet; the emptying of the list and of the spans; and
-## the highest wanted resolution taken from one component alone. `packetMemory` was also left
+## the highest wanted resolution taken from one component alone. So did: a block's inclusion
+## asked of the wrong layer, every packet read with the first component's geometry or checked
+## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
 
 import std/[assertions, strutils]
@@ -349,14 +351,58 @@ proc testUnequalLevels() =
     low = packed("1 1 1 0 0 001") & body(1)
     high = packed("1 1 1 0 0 001 1 1 0 0 001 1 1 0 0 001") & body(3)
   var stream = tile(low & low & high, levels = 1, components = 2)
-  let other = tile(@[], levels = 0, components = 2)
+  let other = tile(@[], levels = 0, components = 2, planes = 20)
   stream.components[1] = other.components[1]
   let got = stream.read()
   doAssert got.status == j2Ok and got.past == stream.data.len
-  var places: seq[(int, int, SubBand)]
-  for piece in got.blocks.pieces:
-    places.add (piece.component, piece.resolution, piece.band)
-  doAssert places == @[(0, 0, LL), (1, 0, LL), (0, 1, HL), (0, 1, LH), (0, 1, HH)]
+  var places: seq[(int, int, SubBand, Rect, int)]
+  for p in got.blocks.pieces:
+    places.add (p.component, p.resolution, p.band, p.bounds, p.planes)
+  let small = rect(0, 0, 4, 4)
+  doAssert places ==
+    @[
+      (0, 0, LL, small, 37),
+      (1, 0, LL, rect(0, 0, 8, 8), 20),
+      (0, 1, HL, small, 37),
+      (0, 1, LH, small, 37),
+      (0, 1, HH, small, 37),
+    ]
+
+proc testBlockAfterOneLeftOut() =
+  # Two blocks, of which the packet leaves out the first (T.800 B.10.4). The second has 5 of
+  # 10 planes empty, 13 passes and 200 bytes.
+  let
+    header = packed("1 101 0010001 111100111 110 11001000")
+    got = tile(header & body(200), width = 128, height = 64, planes = 10).read()
+  doAssert header == @[0xD2'u8, 0x3E, 0x7D, 0x90]
+  doAssert got.status == j2Ok and got.past == 204
+  doAssert got.blocks.pieces ==
+    @[
+      Piece(
+        planes: 10,
+        zeroPlanes: 5,
+        passes: 13,
+        bounds: rect(64, 0, 128, 64),
+        spans: @[span(4, 200)],
+      )
+    ]
+
+proc testBandExponents() =
+  # HL, LH and HH of one resolution have exponents of their own (T.800 E-2), and so their own
+  # planes. Each block has all but one of them empty.
+  var header = "1"
+  for planes in [10, 14, 18]:
+    header.add "1" & repeat('0', planes - 1) & "1 0 0 001"
+  let data = @[0x00'u8] & packed(header) & body(3)
+  var stream = tile(data, levels = 1)
+  for i, exponent in [4, 8, 12]:
+    stream.components[0].style.quant.steps[i + 1].exponent = int16(exponent)
+  let got = stream.read()
+  doAssert got.status == j2Ok and got.past == data.len
+  var bands: seq[(SubBand, int, int)]
+  for p in got.blocks.pieces:
+    bands.add (p.band, p.planes, p.zeroPlanes)
+  doAssert bands == @[(HL, 10, 9), (LH, 14, 13), (HH, 18, 17)]
 
 const
   # The first packet of T.800 Table B.5: 3 by 2 blocks, of which it includes the first two.
@@ -442,9 +488,11 @@ proc testDamageKeepsWhatCame() =
 proc testRefusals() =
   let sound = opened(Example)
 
-  proc refused(change: proc(style: var Style)): J2kFeature =
+  proc refused(change: proc(style: var Style), component = 1): J2kFeature =
+    # A second component, so that the last one's style is looked at too.
     var stream = sound
-    change(stream.components[0].style)
+    stream.components.add stream.components[0]
+    change(stream.components[component].style)
     let got = stream.read()
     doAssert got.status == j2UnsupportedFeature
     doAssert got.blocks.list.len == 0, "A refusal comes before any packet"
@@ -488,9 +536,11 @@ proc testRefusals() =
     proc(s: var Style) =
       s.coding.blockCoder = blockHt
   ) == j2fHighThroughput
+  # The order of the tile's packets is taken from the first component.
   doAssert refused(
     proc(s: var Style) =
-      s.packets.progression = progRlcp
+      s.packets.progression = progRlcp,
+    component = 0,
   ) == j2fRlcp
 
   # Small precincts are no reason to refuse while each resolution has one.
@@ -599,6 +649,8 @@ testLengths()
 testEmptyPackets()
 testNoBlocks()
 testUnequalLevels()
+testBlockAfterOneLeftOut()
+testBandExponents()
 testPlannedBlocks()
 testCutInTheBody()
 testDamageKeepsWhatCame()

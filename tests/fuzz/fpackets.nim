@@ -146,8 +146,13 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
     let
       components = componentsOf(data.toOpenArray(0, Prefix - 1))
       there = int64(data.len - Prefix)
-      # Mostly the whole rest of the input, at times less or more than there is.
-      span = Span(offset: Prefix, len: there + min(int64(data[12]) - 0xF0, 0) mod 16)
+      # Mostly the whole rest of the input, at times up to 8 bytes less or 7 more.
+      past =
+        if data[12] >= 0xF0:
+          int64(data[12]) - 0xF8
+        else:
+          0
+      span = Span(offset: Prefix, len: there + past)
       memory =
         if data[13] < 0x40:
           int64(data[13]) * 256
