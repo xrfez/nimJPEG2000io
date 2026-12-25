@@ -1,6 +1,8 @@
 ## Reads whole main headers, every prefix of one, and headers changed one field at a time.
 ## Seen to fail without markers.nim, and with each check of markers.nim taken out alone, but for
 ## one: that a refused name is in the exported set shows only once a name is taken out of it.
+## Also seen to fail with the refusal of the markers of Part 2 taken out, and with it made to
+## depend on Rsiz.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, markers, source, types]
@@ -298,9 +300,9 @@ block missingAndTwice:
 
 block passedOver:
   var extra: seq[byte]
-  # COM, CRG, TLM, PLM, PRF, then codes T.800 reserves, among them those of T.81 and T.801.
+  # COM, CRG, TLM, PLM, PRF, then codes T.800 reserves, among them one of T.81.
   for code in [
-    0xFF64, 0xFF63, 0xFF55, 0xFF57, 0xFF56, 0xFF01, 0xFF2F, 0xFF40, 0xFF6F, 0xFF74,
+    0xFF64, 0xFF63, 0xFF55, 0xFF57, 0xFF56, 0xFF01, 0xFF2F, 0xFF40, 0xFF6F, 0xFF7A,
     0xFFD8, 0xFFFE,
   ]:
     extra.add segment(code, @[0'u8, 0xFF, 0x90])
@@ -392,6 +394,23 @@ block partTwo:
     discard refused(part2 & Cod & extra & Qcd & Sot, feature, code, "Part 2 marker")
     let two = extra & segment(0xFF70, @[0'u8]) & segment(0xFF53, @[0'u8])
     discard refused(part2 & two & Cod & Qcd & Sot, feature, code, "first Part 2 marker")
+  # Rsiz may leave Part 2 unsaid: the marker alone changes what the samples mean.
+  for (code, feature) in {
+    0xFF5A: j2fPart2AnnexA,
+    0xFF5B: j2fPart2AnnexA,
+    0xFF70: j2fPart2AnnexB,
+    0xFF71: j2fPart2AnnexE,
+    0xFF72: j2fPart2AnnexF,
+    0xFF73: j2fPart2AnnexF,
+    0xFF74: j2fPart2AnnexJ,
+    0xFF75: j2fPart2AnnexJ,
+    0xFF76: j2fPart2AnnexK,
+    0xFF77: j2fPart2AnnexJ,
+    0xFF78: j2fPart2AnnexJ,
+    0xFF79: j2fPart2AnnexH,
+  }:
+    let extra = segment(code, @[0'u8, 0])
+    discard refused(Soc & Siz & extra & Cod & Qcd & Sot, feature, code, "unannounced")
   # A wavelet of its own is legal there, and nothing after the refusal is called damaged.
   var kernel = Cod
   kernel[13] = 2

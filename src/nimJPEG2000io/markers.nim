@@ -25,6 +25,23 @@ const
   MarkerSod* = 0xFF93'u16
   MarkerEoc* = 0xFFD9'u16
 
+  # The marker segments of Part 2 and what each one is for. T.801 was not at hand: the codes,
+  # names and annexes are from memory.
+  Part2Markers = [
+    (code: 0xFF5A'u16, name: "QPD", feature: j2fPart2AnnexA),
+    (code: 0xFF5B'u16, name: "QPC", feature: j2fPart2AnnexA),
+    (code: 0xFF70'u16, name: "DCO", feature: j2fPart2AnnexB),
+    (code: 0xFF71'u16, name: "VMS", feature: j2fPart2AnnexE),
+    (code: 0xFF72'u16, name: "DFS", feature: j2fPart2AnnexF),
+    (code: 0xFF73'u16, name: "ADS", feature: j2fPart2AnnexF),
+    (code: 0xFF74'u16, name: "MCT", feature: j2fPart2AnnexJ),
+    (code: 0xFF75'u16, name: "MCC", feature: j2fPart2AnnexJ),
+    (code: 0xFF76'u16, name: "NLT", feature: j2fPart2AnnexK),
+    (code: 0xFF77'u16, name: "MCO", feature: j2fPart2AnnexJ),
+    (code: 0xFF78'u16, name: "CBD", feature: j2fPart2AnnexJ),
+    (code: 0xFF79'u16, name: "ATK", feature: j2fPart2AnnexH),
+  ]
+
   Part2MarkerFeatures = {
     j2fPart2AnnexB, j2fPart2AnnexE, j2fPart2AnnexF, j2fPart2AnnexH, j2fPart2AnnexJ,
     j2fPart2AnnexK,
@@ -36,7 +53,8 @@ const
       j2fUnspecified,
     } + Part2MarkerFeatures
     ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
-    ## Part 2 as Rsiz signals it, `j2fUnspecified` for a capability of a part unknown here.
+    ## Part 2 as Rsiz signals it and for its quantisation markers, `j2fUnspecified` for a
+    ## capability of a part unknown here. A marker of Part 2 is refused whatever Rsiz says.
 
   # T.800 Table A.10, note 1.
   RsizPart2 = 0x8000'u16
@@ -125,7 +143,8 @@ proc advance(
     header.marker = segment.marker
 
 proc refuse(header: var MainHeader, feature: J2kFeature, marker: uint16) =
-  # The first refusal names the stream, but a Part 2 marker says more than Rsiz did.
+  # The first refusal names the stream, but a marker with an annex of its own says more than
+  # the general name of Part 2.
   let sharper = header.feature == j2fPart2AnnexA and feature in Part2MarkerFeatures
   if feature in MarkersUnsupportedFeatures and (not header.refused or sharper):
     header.refused = true
@@ -247,30 +266,6 @@ proc readCap(
           header.extensions.incl extHt
           header.refuse(j2fHighThroughput, MarkerCap)
 
-func part2Feature(marker: uint16): J2kFeature =
-  ## The annex of T.801 that describes a marker, or Annex A for one that has no other.
-  case marker
-  of 0xFF70:
-    j2fPart2AnnexB
-  # DCO
-  of 0xFF71:
-    j2fPart2AnnexE
-  # VMS
-  of 0xFF72, 0xFF73:
-    j2fPart2AnnexF
-  # DFS, ADS
-  of 0xFF74, 0xFF75, 0xFF77, 0xFF78:
-    j2fPart2AnnexJ
-  # MCT, MCC, MCO, CBD
-  of 0xFF76:
-    j2fPart2AnnexK
-  # NLT
-  of 0xFF79:
-    j2fPart2AnnexH
-  # ATK
-  else:
-    j2fPart2AnnexA
-
 proc collect(
     data: openArray[byte],
     segment: Segment,
@@ -308,12 +303,12 @@ proc collect(
       MarkerEoc:
     # T.800 Table A.2: not in a main header, or not a second time.
     result = j2BadHeader
-  of 0xFF70 .. 0xFF79:
-    # Reserved in T.800, and so passed over unless the file signals Part 2.
-    if extPart2 in header.extensions:
-      header.refuse(part2Feature(segment.marker), segment.marker)
   else:
-    discard # COM, CRG, TLM, PLM, PRF and reserved ones change no sample (T.800 A.1).
+    # Those of Part 2 are only reserved in T.800, but they change what the samples mean.
+    for known in Part2Markers:
+      if known.code == segment.marker:
+        header.refuse(known.feature, segment.marker)
+    # COM, CRG, TLM, PLM, PRF and other reserved ones are passed over (T.800 A.1).
 
 func checkComplete(styles: CodingHeader, header: MainHeader): J2kStatus =
   # T.800 Table A.2, and Table A.10 for a CAP that Rsiz announces.
