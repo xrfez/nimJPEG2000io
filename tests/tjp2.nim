@@ -1,11 +1,12 @@
-## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail
-## here: the comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of the wrapper, the
-## place and length of ftyp, its charge, its version kept out of the brands, a cut list, the refusal of
-## JPX alone and its name, the place and length of ihdr, the lengths of a colour box, which
-## colour box counts, one record a box type, a cut child left out, the ends of a whole and of a
-## cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag. Also the
-## brand word, the walk of a file of another brand, its limit and its dropped codestream. With the
-## check for the end of the file removed the walk never ends, so this file runs out of time.
+## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail here: the
+## comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of
+## the wrapper, the place and length of ftyp, its charge, its version kept out of the brands, a cut
+## list, the refusal of JPX alone and its name, the place and length of ihdr, the lengths of a
+## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
+## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
+## Also the brand word, the walk of a file of another brand, its limit and its dropped codestream.
+## With the check for the end of the file removed the walk never ends, so this file runs out of
+## time.
 
 import std/[assertions, os, strutils]
 import nimJPEG2000io/[budget, jp2, types]
