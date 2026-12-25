@@ -8,10 +8,17 @@ import ./[mqencoder, rawencoder]
 const SoundSymbol* = 0b1010 ## The segmentation symbol of T.800 D.5.
 
 type
+  PlaneSet* = set[range[0 .. 291]]
+    ## The bit-planes in which a magnitude has a one, 0 the lowest. With a region of interest
+    ## there are up to 37 + 255.
+
   Source* = object ## A block to encode: signed coefficients, row by row.
     width*, height*: int
     band*: SubBand
     values*: seq[int64]
+    planeSets*: seq[PlaneSet]
+      ## When not empty, the magnitudes, which an int64 cannot hold. `values` then gives the
+      ## signs alone.
 
   Encoded* = object
     segments*: seq[seq[byte]]
@@ -69,7 +76,10 @@ func label(enc: BlockEncoder, x, y: int): int =
   enc.neighbours(x, y).context(enc.source.band)
 
 func bitAt(enc: BlockEncoder, i, plane: int): bool =
-  ((abs(enc.source.values[i]) shr plane) and 1) == 1
+  if enc.source.planeSets.len > 0:
+    plane in enc.source.planeSets[i]
+  else:
+    ((abs(enc.source.values[i]) shr plane) and 1) == 1
 
 proc code(enc: var BlockEncoder, context: int, bit: bool) =
   if enc.isRaw:

@@ -1,8 +1,9 @@
-## Decodes reference pictures of one unsigned grey component of the 5/3 wavelet, in one tile and
-## one tile-part, down to their samples. The packets are read by a small reader of its own, which
-## takes every style of code-block, also those of several codeword segments and layers that
-## `readPackets` refuses, or by `readPackets` itself. The reader of its own wants one precinct a
-## resolution, packets in the order of layers and resolutions, and no markers among them.
+## Decodes reference pictures of one unsigned grey component of the 5/3 wavelet, with one tile-part
+## a tile, down to their samples. The packets are read by a small reader of its own, which takes
+## several tiles, regions of interest and every style of code-block, also those of several codeword
+## segments and layers that `readPackets` refuses, or by `readPackets` itself. The reader of its
+## own wants one precinct a resolution, packets in the order of layers and resolutions, and no
+## markers among them.
 
 import std/[assertions, bitops]
 import
@@ -33,13 +34,15 @@ type
     next: int64 ## Where the next packet begins.
     spans: BlockSpans
 
-  Picture = object
+  Picture = object ## One tile of it.
     tc: TileComponent
     canvas: Canvas
+    shift: int ## Of the region of interest that RGN gives the tile, zero without one.
 
   Tally* = object ## What the pictures hold, so that a test can tell what it has seen.
     blocks*: int
     rawPasses*, segmentsOfTwoPackets*: int
+    regions*: int ## Tiles with a region of interest.
     heights*: set[uint8]
 
 proc bit(s: var Stream): bool =
@@ -83,7 +86,8 @@ proc bandBlocks(p: Picture, r: int, band: SubBand, s: var Stream): BandBlocks =
       var b = PictureBlock(lengthBits: 3)
       doAssert codeBlockRect(grid, i, b.bounds) == j2Ok
       let (width, height) = (b.bounds.x1 - b.bounds.x0, b.bounds.y1 - b.bounds.y0)
-      doAssert initBlock(width, height, band, quant.planes, b.spec, feature) == j2Ok
+      doAssert initBlock(width, height, band, quant.planes, b.spec, feature, p.shift) ==
+        j2Ok
       result.blocks.add b
 
 proc readBlock(
@@ -103,8 +107,9 @@ proc readBlock(
     included = s.bit()
   if included:
     if isNew:
-      doAssert s.bits.readValue(band.zeroPlanes, s.data, leaf, 38, s.budget, zeroPlanes) ==
-        j2Ok
+      doAssert s.bits.readValue(
+        band.zeroPlanes, s.data, leaf, 293, s.budget, zeroPlanes
+      ) == j2Ok # A limit that no band reaches: `setZeroPlanes` knows how many it has.
       doAssert band.blocks[leaf].spec.setZeroPlanes(zeroPlanes) == j2Ok
     let passes = s.passCount()
     while s.bit():
@@ -145,30 +150,59 @@ proc readPacket(
       ) == j2Ok
       s.next += piece.len
 
-proc open(r: Reference, s: var Stream): Picture =
-  ## Reads the headers of the file and leaves `s` at the first packet.
+proc forgetRegions(styles: var CodingSet) =
+  ## Takes the shifts out: the layout refuses a component that has one.
+  for item in styles.main.regions.mitems:
+    item.region = Region()
+  for tile in styles.tiles.mitems:
+    for item in tile.header.regions.mitems:
+      item.region = Region()
+
+proc open(r: Reference): seq[tuple[picture: Picture, stream: Stream]] =
+  ## Reads the headers of the file. Each stream is at the first packet of its tile.
   let file = r.fileBytes
   var
+    budget: Budget
     wrapper: Wrapper
+    canvas: Canvas
     styles: CodingSet
     header: MainHeader
     index: PartIndex
-    plan: Plan
     feature: J2kFeature
-  doAssert initBudget(high(int64), high(int64), 0, s.budget) == j2Ok
-  doAssert unwrap(file, s.budget, wrapper) == j2Ok
-  doAssert readMainHeader(
-    file, wrapper.codestream, s.budget, result.canvas, styles, header
-  ) == j2Ok
-  doAssert readParts(
-    file, wrapper.codestream, result.canvas, header, s.budget, styles, index
-  ) == j2Ok
-  doAssert index.parts.len == 1
-  doAssert plan(result.canvas, styles, J2kOptions(), s.budget, plan, feature) == j2Ok
-  doAssert plan.tileComponent(result.canvas, styles, 0, 0, s.budget, result.tc, feature) ==
+  doAssert initBudget(high(int64), high(int64), 0, budget) == j2Ok
+  doAssert unwrap(file, budget, wrapper) == j2Ok
+  doAssert readMainHeader(file, wrapper.codestream, budget, canvas, styles, header) ==
     j2Ok
-  let packets = index.parts[0].data
-  s.data = file[int(packets.offset) ..< int(packets.offset + packets.len)]
+  doAssert readParts(file, wrapper.codestream, canvas, header, budget, styles, index) ==
+    j2Ok
+  var unshifted = styles
+  unshifted.forgetRegions()
+  for part in index.parts:
+    var
+      style: Style
+      picture = Picture(canvas: canvas)
+    doAssert part.next == 0, "one part a tile"
+    doAssert resolve(styles, part.tile, 0, budget, style) == j2Ok
+    picture.shift = int(style.region.shift)
+    # `plan` refuses several tiles, so the request is written here: the whole picture.
+    doAssert tileComponent(
+      Plan(region: canvas.image),
+      canvas,
+      unshifted,
+      int64(part.tile),
+      0,
+      budget,
+      picture.tc,
+      feature,
+    ) == j2Ok
+    let packets = part.data
+    result.add (
+      picture,
+      Stream(
+        budget: budget,
+        data: file[int(packets.offset) ..< int(packets.offset + packets.len)],
+      ),
+    )
 
 proc readOwn(p: Picture, s: var Stream, tally: var Tally): TileBlocks =
   ## Reads the packets with the reader of this file. The spans lie in `s.data`.
@@ -197,10 +231,17 @@ proc readByLibrary(p: Picture, s: var Stream): TileBlocks =
     s.data, Span(len: s.data.len), [p.tc], s.budget, scratch, result, s.next, feature
   ) == j2Ok, $feature
 
+func misread(spec: BlockSpec, shift: int): BlockSpec =
+  ## The block as a decoder with another shift takes it.
+  result = spec
+  result.shift = uint8(shift)
+  result.zeroPlanes = min(result.zeroPlanes, result.planes + int16(shift))
+
 proc samplesOf(
-    p: Picture, blocks: TileBlocks, s: var Stream, tally: var Tally
+    p: Picture, blocks: TileBlocks, s: var Stream, tally: var Tally, shift: int
 ): seq[int64] =
-  ## Decodes every block, undoes the wavelet, and shifts the level (T.800 G.1.2).
+  ## Decodes every block with the region's `shift`, undoes the wavelet, and shifts the level
+  ## (T.800 G.1.2).
   var
     waves: WaveScratch[int64]
     joined: BlockBytes
@@ -223,7 +264,7 @@ proc samplesOf(
       j2Ok
     doAssert blocks.spans.join(b.spec, style, s.data, joined, s.budget) == j2Ok
     doAssert decodeBlock(
-      b.spec, style, s.data, joined, scratch, coeff, s.budget, feature
+      b.spec.misread(shift), style, s.data, joined, scratch, coeff, s.budget, feature
     ) == j2Ok, $feature
     doAssert coeff.restore(b.bounds, quant, target, waves.samples) == j2Ok
     if b.spec.passes > 0:
@@ -234,28 +275,49 @@ proc samplesOf(
   doAssert waves.reconstruct() == j2Ok
   let
     place = waves.rebuilt
-    shift = 1'i64 shl (p.precision - 1)
+    level = 1'i64 shl (p.precision - 1)
   for y in 0 ..< int(place.window.y1 - place.window.y0):
     for x in 0 ..< int(place.window.x1 - place.window.x0):
-      result.add waves.samples[place.offset + y * place.stride + x] + shift
+      result.add waves.samples[place.offset + y * place.stride + x] + level
+
+proc decodePicture(
+    r: Reference, tally: var Tally, byLibrary: bool, shiftError: int
+): seq[byte] =
+  ## The samples of all tiles, as the reference stores them.
+  let size = r.bits div 8
+  result = newSeq[byte](r.width * r.height * size)
+  for (p, stream) in r.open:
+    var s = stream
+    let blocks =
+      if byLibrary:
+        p.readByLibrary(s)
+      else:
+        p.readOwn(s, tally)
+    doAssert s.next == s.data.len, r.file & ": the packets end where the tile does"
+    let
+      samples = p.samplesOf(blocks, s, tally, max(p.shift + shiftError, 0))
+      (image, tile) = (p.canvas.image, p.tc.bounds)
+      width = int(tile.x1 - tile.x0)
+    for i, value in samples:
+      let
+        x = int(tile.x0 - image.x0) + i mod width
+        y = int(tile.y0 - image.y0) + i div width
+      for k in 0 ..< size:
+        result[(y * r.width + x) * size + k] = byte((value shr (8 * k)) and 0xFF)
+    if p.shift > 0:
+      inc tally.regions
 
 proc checkPicture*(name: string, tally: var Tally, byLibrary = false) =
   ## The picture `name` of the fixtures decodes to its reference samples. Adds what it holds to
   ## `tally`. `byLibrary` has `readPackets` read its packets.
-  let r = reference(name, 0)
-  var
-    s: Stream
-    p = r.open(s)
-  let blocks =
-    if byLibrary:
-      p.readByLibrary(s)
-    else:
-      p.readOwn(s, tally)
-  doAssert s.next == s.data.len, name & ": the packets end where the tile does"
-  var got: seq[byte]
-  for value in p.samplesOf(blocks, s, tally):
-    got.add byte(value and 0xFF)
-    if r.bits == 16:
-      got.add byte((value shr 8) and 0xFF)
-  let verdict = sameSamples(got, r)
+  let
+    r = reference(name, 0)
+    verdict = sameSamples(r.decodePicture(tally, byLibrary, 0), r)
   doAssert verdict.same, verdict.why
+
+proc differsWithShift*(name: string, shiftError: int): bool =
+  ## Whether the picture `name` comes out wrong when the shift of its region of interest is taken
+  ## as `shiftError` more, but never below zero.
+  let r = reference(name, 0)
+  var tally: Tally
+  result = not sameSamples(r.decodePicture(tally, false, shiftError), r).same

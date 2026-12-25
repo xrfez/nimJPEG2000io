@@ -17,6 +17,12 @@
 ## significance or its signs) and without the symbols read, `causal_contexts_end_at_the_stripe`
 ## without that line emptied, and `wrong_segmentation_symbols` with the plane kept, one plane
 ## more or less dropped, a sign left on a coefficient that became zero, or `j2Ok` returned.
+## For regions of interest: `regions_after_each_pass`, `regions_in_larger_blocks`,
+## `regions_with_another_shift`, `wrong_symbols_in_regions` and `pictures_with_regions` fail
+## without the shift in the passes. The first of them also fails with the magnitudes not settled
+## after the first planes or at the end, or settled twice, with later bits added to a settled one,
+## with a plane between the two windows kept, and with any step of `realign` or its sign taken
+## out. `specs_that_are_no_blocks` fails with any condition of `isBlock` taken out alone.
 ## `pictures_through_the_packets` fails as `pictures_of_each_style` does, and when `readPackets`
 ## leaves a byte out of a block.
 
@@ -725,6 +731,305 @@ block wrong_segmentation_symbols:
                   spec
             doAssert status == (if damaged: j2DamagedData else: j2Ok), name
             bench.check(source, kept, encoded, name)
+
+# Regions of interest (T.800 Annex H).
+
+type
+  Place = enum
+    ## Where a coefficient has its one-bits.
+    nowhere
+    inRegion ## Shifted up, in the first planes.
+    inBackground ## In the planes behind the first s. The two overlap for a small s.
+    inBoth ## No encoder does this. The first planes win.
+    between ## Only where neither value has its bits: none for a small s.
+    everywhere
+
+  Realigned = tuple[magnitude: int64, known: int] ## A coefficient after T.800 H.1.
+
+func planeSet(magnitude: int64, shift: int): PlaneSet =
+  for bit in 0 ..< 37:
+    if ((magnitude shr bit) and 1) == 1:
+      result.incl bit + shift
+
+proc makeRegion(
+    rng: var Rand, width, height, planes, shift: int, band: SubBand, places: set[Place]
+): Source =
+  ## Coefficients of every kind in `places`, in a random order, of all sizes.
+  result = Source(width: width, height: height, band: band)
+  let kinds = places.toSeq
+  for i in 0 ..< width * height:
+    let
+      place =
+        if i < kinds.len:
+          kinds[i]
+        else:
+          rng.sample(kinds)
+      most = (1'i64 shl planes) - 1
+      own = rng.rand(1'i64 .. most) shr rng.rand(planes - 1)
+      other = max(rng.rand(1'i64 .. most) shr rng.rand(planes - 1), 1)
+    var bits: PlaneSet
+    if place in {inRegion, inBoth, everywhere}:
+      bits = bits + planeSet(other, shift)
+    if place in {inBackground, inBoth, everywhere}:
+      bits = bits + planeSet(max(own, 1), 0)
+    if place in {between, everywhere}:
+      for plane in planes ..< shift:
+        if rng.rand(3) == 0:
+          bits.incl plane
+    result.planeSets.add bits
+    result.values.add (if rng.rand(1) == 1: -1 else: 1)
+  # The top plane is used, so that every plane is coded.
+  if inRegion in places:
+    result.planeSets[ord(inRegion)].incl planes + shift - 1
+
+func realigned(bits: PlaneSet, decoded, planes, shift: int): Realigned =
+  ## T.800 H.1 word for word, with MSB 1 the highest of all planes. `decoded` is Nb.
+  func msb(i: int): int64 =
+    int64(i <= decoded and (planes + shift - i) in bits)
+
+  var first = 0'i64
+  for i in 1 .. planes:
+    first = 2 * first + msb(i)
+  if decoded < planes: # Step 2.
+    result = (first, decoded)
+  elif first != 0: # Step 3.
+    result = (first, planes)
+  else: # Step 4, H-1 and H-2.
+    var rest = 0'i64
+    for i in 1 .. planes:
+      rest = 2 * rest + msb(i + shift)
+    result = (rest, max(0, decoded - shift))
+
+proc regionSpec(source: Source, planes, shift, coded, passes: int): BlockSpec =
+  var feature: J2kFeature
+  doAssert initBlock(
+    source.width, source.height, source.band, planes, result, feature, shift
+  ) == j2Ok
+  doAssert result.setZeroPlanes(planes + shift - coded) == j2Ok
+  result.passes = int16(passes)
+
+func codedPlanes(source: Source): int =
+  ## Down from the highest one-bit of any coefficient.
+  for bits in source.planeSets:
+    for plane in bits:
+      result = max(result, plane + 1)
+
+proc checkRegion(
+    coeff: Coeff, source: Source, known: seq[uint16], spec: BlockSpec, name: string
+) =
+  for i, bits in source.planeSets:
+    let expected =
+      realigned(bits, int(known[i]) + spec.zeroPlanes, spec.planes, int(spec.shift))
+    doAssert (coeff.magnitude[i], int(coeff.known[i])) == expected,
+      name & ", coefficient " & $i & ": " & $(coeff.magnitude[i], coeff.known[i]) &
+        " for " & $expected
+    doAssert coeff.negative[i] == (source.values[i] < 0 and expected.magnitude != 0),
+      name & ", sign " & $i
+
+proc decodeAfter(
+    bench: var Bench, source: Source, encoded: Encoded, spec: BlockSpec, style: Style
+): J2kStatus =
+  if severalSegments(style.coding.blockFlags):
+    # In packets as large as they can be.
+    let cuts = countup(MaxPacketPasses, int(spec.passes), MaxPacketPasses).toSeq
+    bench.decodeSegments(spec, encoded.segments, style, cuts)
+  else:
+    bench.decode(spec, encoded.bytes, style)
+
+func regions(): seq[tuple[planes, shift: int]] =
+  ## A shift of one, of as many planes as the band has, one less, and up to the most there is.
+  for planes in [1, 11, 37]:
+    for shift in [1, planes - 1, planes, 37, 64, 128, 255]:
+      if shift > 0 and (planes, shift) notin result:
+        result.add (planes, shift)
+
+const AllPlaces = {nowhere .. everywhere}
+
+block regions_after_each_pass:
+  # From no pass to all of them, against the rule on whole numbers. Every style has its turn.
+  let styles = allStyles()
+  var
+    rng = initRand(18)
+    bench = initBench()
+    turn = 0
+  for (planes, shift) in regions():
+    # Between the two windows there are planes only when the shift is more than the band has.
+    let odd =
+      if shift > planes:
+        {nowhere, between}
+      else:
+        {nowhere, inBoth}
+    for places in [AllPlaces, {nowhere, inBackground}, {inRegion}, odd]:
+      let
+        style = styles[turn * 27 mod 64] # Mixes the flags; every one comes once in 64.
+        source = rng.makeRegion(3, 5, planes, shift, Bands[turn mod 4], places)
+        coded = source.codedPlanes
+        encoded = source.encode(coded, style)
+        blockName =
+          "planes " & $planes & ", shift " & $shift & " " & $style.coding.blockFlags &
+          " " & $places & ", passes "
+      inc turn
+      doAssert coded > 0
+      for passes in 0 .. maxPasses(coded):
+        let
+          spec = source.regionSpec(planes, shift, coded, passes)
+          name = blockName & $passes
+        doAssert bench.decodeAfter(source, encoded, spec, style) == j2Ok, name
+        bench.coeff.checkRegion(source, encoded.known[passes], spec, name)
+  doAssert turn >= 64
+
+block regions_in_every_style:
+  # With enough planes for raw passes, and with windows that overlap and that do not.
+  var
+    rng = initRand(22)
+    bench = initBench()
+  for (planes, shift) in [(11, 4), (11, 37)]:
+    let
+      source = rng.makeRegion(5, 9, planes, shift, HL, AllPlaces)
+      coded = source.codedPlanes
+    for style in allStyles():
+      let encoded = source.encode(coded, style)
+      for passes in [maxPasses(planes) - 1, maxPasses(coded) - 1, maxPasses(coded)]:
+        let spec = source.regionSpec(planes, shift, coded, passes)
+        doAssert bench.decodeAfter(source, encoded, spec, style) == j2Ok
+        bench.coeff.checkRegion(source, encoded.known[passes], spec, $style)
+
+block regions_in_larger_blocks:
+  # Several stripes and columns, and the largest block.
+  var
+    rng = initRand(19)
+    bench = initBench()
+  for (width, height, planes, shift) in [
+    (17, 9, 11, 11), (5, 11, 11, 4), (64, 64, 9, 10), (4096, 1, 8, 12), (9, 13, 37, 255)
+  ]:
+    for style in [Style(), EachPass, Bypass]:
+      let
+        source = rng.makeRegion(width, height, planes, shift, HL, AllPlaces)
+        coded = source.codedPlanes
+        encoded = source.encode(coded, style)
+      for passes in [maxPasses(planes), maxPasses(planes) + 2, maxPasses(coded)]:
+        let spec = source.regionSpec(planes, shift, coded, passes)
+        doAssert bench.decodeAfter(source, encoded, spec, style) == j2Ok
+        bench.coeff.checkRegion(source, encoded.known[passes], spec, $style)
+
+block regions_with_another_shift:
+  # The shift matters: without it, or with one more or less, other coefficients come out.
+  var
+    rng = initRand(20)
+    bench = initBench()
+  for (planes, shift) in regions():
+    let
+      source =
+        rng.makeRegion(3, 5, planes, shift, LH, {nowhere, inRegion, inBackground})
+      coded = source.codedPlanes
+      encoded = source.encode(coded)
+    var
+      spec = source.regionSpec(planes, shift, coded, maxPasses(coded))
+      right: seq[int64]
+    doAssert bench.decode(spec, encoded.bytes) == j2Ok
+    right = bench.coeff.values
+    for other in [0, shift - 1, shift + 1]:
+      if other <= MaxShift:
+        spec.shift = uint8(other)
+        spec.zeroPlanes = int16(max(planes + other - coded, 0))
+        doAssert bench.decode(spec, encoded.bytes) == j2Ok
+        doAssert bench.coeff.values != right, $planes & ", " & $shift & ": " & $other
+
+block regions_without_planes_of_the_band:
+  # Mb can be zero (T.800 E-2). The shift still brings planes, of which nothing is kept.
+  var bench = initBench()
+  let
+    source = Source(
+      width: 2,
+      height: 1,
+      values: @[-1'i64, 1],
+      planeSets: @[{range[0 .. 291](0), 3}, {}],
+    )
+    encoded = source.encode(4)
+  for passes in 0 .. 10:
+    doAssert bench.decode(source.regionSpec(0, 4, 4, passes), encoded.bytes) == j2Ok
+    doAssert bench.coeff.values == @[0'i64, 0]
+    doAssert bench.coeff.known[0 .. 1] == @[0'u16, 0] and not bench.coeff.negative[0]
+
+block wrong_symbols_in_regions:
+  # The planes above the wrong one are kept, wherever the two windows of bits begin and end.
+  var
+    rng = initRand(21)
+    bench = initBench()
+  let styles = allStyles().filterIt(flagSegmentation in it.coding.blockFlags)
+  for (planes, shift) in [(4, 2), (4, 4), (3, 7), (1, 1)]:
+    let
+      source = rng.makeRegion(5, 6, planes, shift, HH, AllPlaces)
+      coded = source.codedPlanes
+    for style in styles:
+      for plane in 1 .. coded:
+        let
+          encoded = source.encode(coded, style, WrongSymbol(plane: plane, symbol: 5))
+          spec = source.regionSpec(planes, shift, coded, maxPasses(coded))
+          name = $(planes, shift) & " plane " & $plane & " " & $style.coding.blockFlags
+        doAssert bench.decodeAfter(source, encoded, spec, style) == j2DamagedData, name
+        bench.coeff.checkRegion(source, encoded.known[maxPasses(plane - 1)], spec, name)
+
+block pictures_with_regions:
+  # Of one shift for the picture, of others for single tiles, and over the whole component.
+  var tally: Tally
+  for name in ["grey53roi", "grey53roitile", "grey53roiwholecomponent"]:
+    checkPicture(name & ".j2k", tally)
+  doAssert tally.regions == 6 and tally.blocks > 0
+  # Where all is region, nothing is left to be told from it, so the third has no wrong shift.
+  for name in ["grey53roi", "grey53roitile"]:
+    for shiftError in [-MaxShift, -1, 1]:
+      doAssert differsWithShift(name & ".j2k", shiftError), name & " " & $shiftError
+
+block specs_that_are_no_blocks:
+  # Written by hand, as `initBlock` makes none of them. Nothing is decoded or allocated.
+  let
+    good = Source(width: 4, height: 4).makeSpec(6, 2, 10)
+    data = [0x01'u8, 0x8F]
+  proc refused(change: proc(spec: var BlockSpec)) =
+    var
+      bench = initBench()
+      spec = good
+    change(spec)
+    doAssert bench.decode(spec, data) == j2InvalidRequest, $spec
+    doAssert bench.coeff == Coeff()
+
+  for side in [low(int16), -1, 0, high(int16)]:
+    refused(
+      proc(spec: var BlockSpec) =
+        spec.width = side
+    )
+    refused(
+      proc(spec: var BlockSpec) =
+        spec.height = side
+    )
+  for planes in [low(int16), -1, 38, 64, high(int16)]:
+    refused(
+      proc(spec: var BlockSpec) =
+        spec.planes = planes
+    )
+  refused(
+    proc(spec: var BlockSpec) =
+      spec.planes = -1 # The shift makes up for it.
+      spec.shift = 200
+  )
+  for zeroPlanes in [low(int16), -1, 7, high(int16)]:
+    refused(
+      proc(spec: var BlockSpec) =
+        spec.zeroPlanes = zeroPlanes
+    )
+  for passes in [low(int16), -1]:
+    refused(
+      proc(spec: var BlockSpec) =
+        spec.passes = passes
+    )
+  var
+    bench = initBench()
+    spec = good
+  spec.passes = high(int16) # More than the planes have are ignored.
+  spec.shift = 255
+  spec.zeroPlanes = 0
+  doAssert bench.decode(spec, data) == j2Ok
 
 block styles_not_built:
   for coder in [blockHt, blockHtMixed]:
