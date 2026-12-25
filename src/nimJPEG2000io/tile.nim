@@ -11,8 +11,9 @@ const
   TileUnsupportedFeatures* = {j2fCoc, j2fMultipleTiles}
     ## What `checkTiles` refuses of its own. `j2fCoc` is for components that differ in their
     ## wavelet, as `emit` takes one sample type: any other setting of a single component is
-    ## decoded. `j2fMultipleTiles` is for a picture of more than one tile, also when the request
-    ## touches only one of them.
+    ## decoded. `j2fMultipleTiles` is for a picture of more than one tile where a channel has
+    ## fewer samples than there are pixels, as `emit` then writes the whole output at once. That
+    ## holds also when the request touches only one of the tiles.
   SampleBytes = sizeof(int64)
 
   # The work that is charged for judging a tile, beside that of `tileComponent`. Measured, so that
@@ -200,24 +201,30 @@ proc checkTile(
     if result == j2Ok:
       result = checkStyle(tc.style, feature)
 
-func isDecoded(index: PartIndex, tile: int64): bool =
-  ## Whether there is anything of the tile that `decodeTile` decodes. When not, `resolve` would
-  ## take the main header's settings for those of the tile.
+func usableParts*(index: PartIndex, tile: int64): int {.raises: [].} =
+  ## Counts the tile-parts that are decoded of a tile, from its first one on. Zero when there is
+  ## none, and when the settings of the tile were lost: `resolve` would take the main header's for
+  ## those of the tile.
   let at = index.find(uint16(tile))
-  result = false
+  result = 0
   if at >= 0:
-    result = index.tiles[at].usable > 0 and not index.tiles[at].stylesLost
+    if not index.tiles[at].stylesLost:
+      result = int(index.tiles[at].usable)
+
+iterator touched*(plan: Plan): int64 {.raises: [].} =
+  ## The numbers of the tiles that the request touches, in raster order.
+  let tiles = plan.tiles
+  for y in tiles.indices.y0 ..< tiles.indices.y1:
+    for x in tiles.indices.x0 ..< tiles.indices.x1:
+      yield y * tiles.stride + x
 
 iterator tilesToJudge(plan: Plan, index: PartIndex, isOnly: bool): int64 =
   ## The tiles of the request that something is decoded of, in raster order. `isOnly` tells that
   ## the picture has one tile. Without that one the main header is judged: that the picture could
   ## not be decoded anyway comes before what is missing.
-  let tiles = plan.tiles
-  for y in tiles.indices.y0 ..< tiles.indices.y1:
-    for x in tiles.indices.x0 ..< tiles.indices.x1:
-      let tile = y * tiles.stride + x
-      if isOnly or index.isDecoded(tile):
-        yield tile
+  for tile in plan.touched:
+    if isOnly or index.usableParts(tile) > 0:
+      yield tile
 
 proc largestTile(
     canvas: Canvas,
@@ -237,15 +244,16 @@ proc largestTile(
   var questions = initQuestions(stop, budget)
   result = j2Ok
   for tile in plan.tilesToJudge(index, isOnly):
-    if result == j2Ok:
-      # None is due before the first tile, nor asked after the last.
-      result = questions.askWhenDue(budget)
+    # None is due before the first tile, nor asked after the last.
+    result = questions.askWhenDue(budget)
     if result == j2Ok:
       var bytes = 0'i64
       result = checkTile(
         canvas, styles, plan, format, channels, tile, budget, components, bytes, feature
       )
       largest = max(largest, bytes)
+    if result != j2Ok:
+      return
 
 proc checkComponents(
     canvas: Canvas,
@@ -262,8 +270,7 @@ proc checkComponents(
   var questions = initQuestions(stop, budget)
   result = j2Ok
   for tile in plan.tilesToJudge(index, isOnly):
-    if result == j2Ok:
-      result = questions.askWhenDue(budget)
+    result = questions.askWhenDue(budget)
     var first = ctNone
     for component in 0 ..< canvas.components.len:
       if result == j2Ok:
@@ -271,6 +278,8 @@ proc checkComponents(
         result = plan.nextComponent(
           canvas, styles, tile, component, budget, first, tc, feature
         )
+      if result != j2Ok:
+        return
 
 proc checkTiles*(
     canvas: Canvas,
@@ -294,8 +303,8 @@ proc checkTiles*(
   ## decoded matters more than what the caller can change. The same goes for the memory of the
   ## records. Nothing else is asked or counted then, and `format` may be empty.
   ##
-  ## A tile without a usable part, or whose settings were lost, is passed over, as `decodeTile`
-  ## decodes nothing of it. Only a picture of one tile is then judged by its main header.
+  ## A tile without `usableParts` is passed over, as nothing of it is decoded. Only a picture of
+  ## one tile is then judged by its main header.
   ##
   ## Tiles are decoded one after the other, so the largest one counts. These are alive
   ## together until its pixels are written, and added up:
@@ -332,8 +341,9 @@ proc checkTiles*(
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
-  ## sources and for a source whose component is not there. A picture of several tiles returns
-  ## `j2UnsupportedFeature` when nothing else is in the way.
+  ## sources and for a source whose component is not there. A picture of several tiles where a
+  ## channel has fewer samples than there are pixels returns `j2UnsupportedFeature` when nothing
+  ## else is in the way.
   let held = recordBytes(canvas)
   var count = 0'i64
   if held == 0 or (standing == j2Ok and channels.sources.len == 0):
@@ -357,8 +367,9 @@ proc checkTiles*(
           discard budget.releaseMemory(largest) # Charged just above.
       discard budget.releaseMemory(held)
       if result == j2Ok and not isOnly:
-        feature = j2fMultipleTiles
-        result = j2UnsupportedFeature
+        if canvas.components.isSpaced(channels.sources, plan.pixelSpacing):
+          feature = j2fMultipleTiles
+          result = j2UnsupportedFeature
     else:
       result =
         checkComponents(canvas, styles, index, plan, isOnly, stop, budget, feature)

@@ -209,6 +209,7 @@ proc run[T](
     dst: var openArray[byte],
 ): J2kStatus =
   doAssert scratch.release(budget) == j2Ok
+  var written = false
   scratch.emitAccepted(
     planes,
     picture.components,
@@ -220,6 +221,7 @@ proc run[T](
     picture.data,
     budget,
     dst,
+    written,
   )
 
 proc emitted[T](
@@ -644,6 +646,7 @@ proc testRefusal() =
       budget = unlimited()
       feature = j2fUnspecified
       dst = newSeq[byte](64)
+      written = false
     doAssert scratch.emit(
       planesOf[int64](spaced, whole),
       components,
@@ -655,8 +658,10 @@ proc testRefusal() =
       [],
       budget,
       dst,
+      written,
       feature,
     ) == expected
+    doAssert written == (expected == j2Ok)
     doAssert feature == name
     doAssert (dst == newSeq[byte](64)) == (expected != j2Ok)
 

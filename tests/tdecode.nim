@@ -9,6 +9,11 @@
 ## `spacedThroughBoxes`, `leftOutComponents` and `manyChannels` fail. While tiles in several parts
 ## were refused, it counted 2 fewer. `severalParts` was seen to fail with the parts behind a
 ## damaged one read too, and with a cut packet passed over.
+## While pictures of several tiles were refused, `referencePictures` counted 13 fewer. With the first
+## tile decoded alone, `everySeam`, `smallTiles`, `ownTiles` and `orderOfTheTiles` fail too.
+## `orderOfTheTiles` was seen to fail with a missing tile that ends the decode, and without the
+## clearing of the output; `smallTiles` with each tile clearing it, and like `ownTiles` with the
+## settings of the first tile taken for all.
 
 import std/[assertions, random, sequtils, strutils]
 import nimJPEG2000io
@@ -166,8 +171,8 @@ proc referencePictures() =
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 118, $decoded
-  doAssert refused == 51, $refused
+  doAssert decoded == 131, $decoded
+  doAssert refused == 38, $refused
   doAssert spaced == 21, $spaced
 
 proc jpxFiles() =
@@ -232,8 +237,144 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 3400, $compared
+  doAssert compared == 3400 + 9 * 2 * 20, $compared
   doAssert empty in 1 .. compared div 10, $empty
+
+proc everySeam() =
+  ## Regions that start up to `Reach` pixels before a seam and end as far behind it, of tiles that
+  ## start at odd places. The wavelet of neither tile reaches over the seam.
+  const Reach = 6
+  var decoder: J2kDecoder
+  for name in ["grey53offset.jp2", "grey97offset.jp2"]:
+    let
+      data = fixture(name)
+      info = peekJ2k(data).info
+      # The first tile of each row and column is cut by the edge of the picture.
+      column = info.firstTile.x + info.firstTile.width - info.image.x
+      row = info.firstTile.y + info.firstTile.height - info.image.y
+    doAssert column in 1 ..< info.image.width and row in 1 ..< info.image.height
+    for reduce in 0 .. 2:
+      let whole = decoder.decode(data, J2kOptions(reduce: reduce))
+      doAssert whole.r.ok, whole.r.describe
+      for before in 0 .. Reach:
+        for behind in 0 .. Reach:
+          if before + behind > 0:
+            for region in [
+              J2kRect(x: column - before, y: 3, width: before + behind, height: 5),
+              J2kRect(x: 7, y: row - before, width: 4, height: before + behind),
+              J2kRect(
+                x: column - before,
+                y: row - behind,
+                width: before + behind,
+                height: before + behind,
+              ),
+            ]:
+              let part =
+                decoder.decode(data, J2kOptions(reduce: reduce, region: region))
+              doAssert part.r.ok and part.pixels == whole.cropped(part),
+                name & " at " & $reduce & ": " & $region
+
+const Mixed = [
+  tkDeep, tkPlain, tkFlat, tkLossy, tkPlain, tkLossy, tkPlain, tkFlat, tkLossy, tkFlat,
+  tkDeep, tkPlain,
+] ## Tiles in rows of four, among which neighbours differ.
+
+proc smallTiles() =
+  ## Tiles with levels and wavelets of their own in one picture are what each is in a picture of
+  ## its own. Every region is the crop of the whole; at half the size, one that touches a tile
+  ## without a level is refused.
+  const
+    Across = 4
+    Down = Mixed.len div Across
+  let data = mosaic(Mixed, Across).toBytes
+  var decoder: J2kDecoder
+  let whole = decoder.decode(data)
+  doAssert whole.r.ok, whole.r.describe
+  for i, kind in Mixed:
+    let alone = mosaic([kind], 1, kind).toBytes.decode
+    doAssert alone.r.ok and not alone.pixels.isBlack, $kind
+    doAssert whole.ofTile(i) == alone.pixels, "tile " & $i & ", " & $kind
+  for i, kind in Mixed:
+    # The one pixel that each tile has at half the size.
+    let region = J2kRect(
+      x: Side * (i mod Across), y: Side * (i div Across), width: Side, height: Side
+    )
+    let part = decoder.decode(data, J2kOptions(reduce: 1, region: region))
+    doAssert part.r.ok == (kind != tkFlat), "tile " & $i
+  # Without the flat tiles, for a whole at half the size.
+  var levelled = Mixed
+  for kind in levelled.mitems:
+    if kind == tkFlat:
+      kind = tkPlain
+  let halved = mosaic(levelled, Across).toBytes
+  let half = decoder.decode(halved, J2kOptions(reduce: 1))
+  doAssert half.r.ok and half.pixels.len == Mixed.len
+  for y in 0 ..< Side * Down:
+    for x in 0 ..< Side * Across:
+      for height in 1 .. Side * Down - y:
+        for width in 1 .. Side * Across - x:
+          let region = J2kRect(x: x, y: y, width: width, height: height)
+          let part = decoder.decode(data, J2kOptions(region: region))
+          doAssert part.r.ok and part.pixels == whole.cropped(part), $region
+          let small = decoder.decode(halved, J2kOptions(reduce: 1, region: region))
+          doAssert small.r.ok and small.pixels == half.cropped(small), $region
+
+proc ownTiles() =
+  ## Each tile of a picture in turn coded with the 9/7 wavelet among others with the 5/3: both
+  ## files are of one source in the same tiles, and OpenJPEG's samples of either say what is right.
+  var
+    reversible = tiled("rgb53tiles.jp2")
+    lossy = tiled("rgb97tiles.jp2")
+  func settings(picture: Tiled): string =
+    ## COD and QCD, which follow one another, with nothing but a comment behind them.
+    picture.lead[picture.lead.find("\xFF\x52") ..< picture.lead.find("\xFF\x64")]
+
+  let
+    whole = reversible.toBytes.decode
+    other = lossy.toBytes.decode
+  for tile in 0 ..< reversible.parts.len:
+    var mixed = reversible
+    mixed.parts[tile].packets = lossy.parts[tile].packets
+    mixed.parts[tile].header = lossy.settings
+    let got = mixed.toBytes.decode
+    doAssert got.r.ok, got.r.describe
+    for i in 0 ..< mixed.parts.len:
+      let expected = if i == tile: other else: whole
+      doAssert got.ofTile(i) == expected.ofTile(i), $tile & ", tile " & $i
+    doAssert other.ofTile(tile) != whole.ofTile(tile)
+
+proc orderOfTheTiles() =
+  ## The tiles in any order in the file, parts of several tiles that take turns, and a tile that is
+  ## not there.
+  let
+    picture = tiled("rgb53tpl.j2k")
+    whole = picture.toBytes.decode
+    count = whole.tileCount
+  doAssert picture.toBytes == fixture("rgb53tpl.j2k")
+  doAssert whole.r.ok and count == 4 and picture.parts.len == 2 * count
+  var turned, reversed = picture
+  turned.parts = @[]
+  for number in 0 .. 1:
+    turned.parts.add picture.parts.filterIt(it.number == number)
+  reversed.parts = @[]
+  for tile in countdown(count - 1, 0):
+    reversed.parts.add picture.parts.filterIt(it.tile == tile)
+  for other in [turned, reversed]:
+    doAssert other.parts != picture.parts
+    let got = other.toBytes.decode
+    doAssert got.r.ok and got.pixels == whole.pixels, got.r.describe
+  for lost in 0 ..< count:
+    var rest = turned
+    rest.parts.keepItIf(it.tile != lost)
+    let got = rest.toBytes.decode
+    doAssert got.r.status == j2CutData, got.r.describe
+    doAssert got.pixels.len == whole.pixels.len,
+      "nothing is written without tile " & $lost
+    for tile in 0 ..< count:
+      if tile == lost:
+        doAssert got.ofTile(tile).isBlack, "tile " & $tile
+      else:
+        doAssert got.ofTile(tile) == whole.ofTile(tile), "tile " & $tile
 
 proc spacedRegions() =
   ## A part of a picture with spaced channels is the same crop of the whole at every reduction,
@@ -426,6 +567,10 @@ proc main*() =
   severalParts()
   jpxFiles()
   regions()
+  everySeam()
+  smallTiles()
+  ownTiles()
+  orderOfTheTiles()
   spacedRegions()
   ownSettings()
   withoutWrapper()

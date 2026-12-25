@@ -43,8 +43,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette. A component with fewer samples than there are pixels goes through all of that at its own width, and the stored bytes are repeated after it.
 - `rows.nim` counts, charges and holds the rows that `output.nim` works in.
-- `tile.nim` goes over the tiles that a request touches and that have packets to decode, asks each stage for what it refuses, and adds up the memory they hold together. The largest tile counts. A picture of several tiles is refused here, after everything else.
-- `decode.nim` runs the stages of a tile, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
+- `tile.nim` goes over the tiles that a request touches and that have packets to decode, asks each stage for what it refuses, and adds up the memory they hold together. The largest tile counts. It owns the rule which tile-parts of a tile are decoded. Several tiles are refused here, after everything else, when a channel has fewer samples than there are pixels.
+- `decode.nim` decodes the tiles of a request one after the other. It runs the stages of each, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
 
 ## The order of the stages
 `peekJ2k` runs these, each on the records the ones before it filled:
@@ -70,7 +70,8 @@ a fault among the tile-parts, behind a sound main header, is told only when noth
 because what stands before it can be decoded. Each module exports the set of the features it refuses.
 
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
-cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs the tile:
+cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
+for each tile that the request touches, in raster order:
 1. `packets.nim` with `order.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
    bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
@@ -79,10 +80,11 @@ cut or damaged tile-parts, it checks the size of the caller's buffer, and `decod
 4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component.
 5. `output.nim` with `colour.nim`: the pixels, into the caller's buffer.
 
-Only the last step writes to that buffer, and nothing can fail after it began. So a stop or a limit leaves the
-buffer untouched. A fault in the packets ends step 1, and the others go on with the blocks that were read. A
-block with a wrong segmentation symbol keeps the bit-planes above it, and the tile goes on. The first fault is
-the status. The driver has no formula of its own: each belongs to a stage.
+Only the last step writes to that buffer, and nothing can fail after it began. For the first tile it sets the whole
+output to zero before it writes. So a stop or a limit leaves the buffer untouched, or whole with zeros for the
+tiles that were not reached; it ends the decode. A tile that is missing is passed over as cut. A fault in the
+packets ends step 1, and the others go on with the blocks that were read. A block with a wrong segmentation
+symbol keeps the bit-planes above it, and the tile goes on. The first fault of all tiles is the status. The driver has no formula of its own: each belongs to a stage.
 
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that pixel spacing
 with the same `layout.nim` and `pixels.nim`, so that both calls give one size, and compares the reduction with

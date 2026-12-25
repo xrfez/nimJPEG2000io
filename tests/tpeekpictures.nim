@@ -21,14 +21,6 @@ import peeking, refpics
 const Refused = {
   # What stands in the way of each reference picture that cannot be decoded.
   # Of the block styles only the bypass and TERMALL do, also in a picture that has others too.
-  "rgb53thin": j2fMultipleTiles,
-  "rgb97thin": j2fMultipleTiles,
-  "rgb53tiles": j2fMultipleTiles,
-  "rgb97tiles": j2fMultipleTiles,
-  "grey53offset": j2fMultipleTiles,
-  "grey97offset": j2fMultipleTiles,
-  "rgb53lrcp": j2fMultipleTiles,
-  "rgb97lrcp": j2fMultipleTiles,
   "rgb53rlcp": j2fRlcp,
   "rgb97rlcp": j2fRlcp,
   "rgb53rpcl": j2fRpcl,
@@ -38,7 +30,6 @@ const Refused = {
   "rgb53cprl": j2fCprl,
   "rgb97cprl": j2fCprl,
   "rgb53tpr": j2fRlcp,
-  "rgb53tpl": j2fMultipleTiles,
   "rgb53tpc": j2fCprl,
   "rgb53tpturns": j2fRlcp,
   "rgb53poc2": j2fPoc,
@@ -240,7 +231,7 @@ proc moreThanTheLevels() =
   ## No pixels come of a reduction above the levels, also when something else is refused.
   let data = reference("grey53offset.jp2", 0).fileBytes
   let most = peekJ2k(data, J2kOptions(reduce: 2))
-  doAssert most.feature == j2fMultipleTiles and most.info.output.width == 15
+  doAssert most.ok and most.info.output.width == 15
   let past = peekJ2k(data, J2kOptions(reduce: 3))
   doAssert past.status == j2InvalidRequest, "the request comes before the tiles"
   doAssert past.info.output == J2kRect() and past.info.pixelStride == 1

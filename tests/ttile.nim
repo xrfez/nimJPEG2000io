@@ -1,5 +1,5 @@
 ## Checks what `checkTiles` of tile.nim says before a tile is decoded: the memory it counts,
-## against what the stages charge for the same tile, and what it refuses. Then `decodeTile`.
+## against what the stages charge for the same tile, and what it refuses. Then `decodeTiles`.
 ## Without tile.nim the import fails. Seen to fail with each of these taken out of tile.nim alone:
 ## the planes of all components but the first, the flags of a block, the rows of the output, that
 ## these hold one byte a sample whatever the depth, or a row for each channel of any widths, that
@@ -20,7 +20,7 @@
 ## `widerSpacing` was seen to fail with a window that lacks the sample before the region.
 ## `ownSettings` was seen to fail with the planes of the first component counted for each,
 ## without the refusal of unlike wavelets, and without the records of the
-## planes. `tileToPixels`, which runs `decodeTile` of decode.nim, was seen to fail with each of these
+## planes. `tileToPixels`, which runs `decodeTiles` of decode.nim, was seen to fail with each of these
 ## taken out: the transform, the fault that a cut tile returns, the checks for a usable part and for
 ## styles, and any one of the releases but that of the joined bytes, which one layer never needs.
 ## `channelsOfTheRequest` was seen to fail with the components given to `emit` as they stand, and
@@ -29,7 +29,8 @@
 ## not restored, and with the status not told.
 ## Those of several tiles were seen to fail with the first tile judged alone, with the rows of the
 ## whole output counted for each tile, with a tile without a usable part or styles judged, with the
-## one tile of a picture passed over, and with several tiles refused first or not at all.
+## one tile of a picture passed over, and with several tiles refused first, not at all, or where no
+## channel is spaced.
 ## `whatStandsInTheWay` was seen to fail with a fault of the request told before the components are
 ## asked, and with it not told.
 ## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane, and
@@ -121,7 +122,7 @@ proc check(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
   picture.check(budget)
 
 func isAccepted(got: tuple[status: J2kStatus, feature: J2kFeature]): bool =
-  ## Whether nothing but the number of tiles is in the way.
+  ## Whether nothing is in the way but the number of tiles beside a spaced channel.
   got.status == j2Ok or got == (j2UnsupportedFeature, j2fMultipleTiles)
 
 proc counted(picture: Picture): int64 =
@@ -165,6 +166,7 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     planes = newSeq[WaveScratch[T]](components.len)
     dst = newSeq[byte](picture.format.totalBytes)
     past: PacketPlace
+    emitted = false
     feature: J2kFeature
   let span = picture.index.parts[0].data
   doAssert readPackets(
@@ -191,6 +193,7 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     picture.data,
     budget,
     dst,
+    emitted,
     feature,
   ) == j2Ok
   # What grows with the packets: the spans, and the bytes of a block that several bring.
@@ -364,6 +367,7 @@ proc rowsOfSpacedPictures() =
         budget = budgetOf()
         counted = 0'i64
         dst = newSeq[byte](picture.format.totalBytes)
+        emitted = false
       for c, tc in components:
         let levels = int(tc.style.coding.levels)
         doAssert planes[c].layOut(tc.bounds, levels, tc.resolution, tc.window, budget) ==
@@ -376,7 +380,7 @@ proc rowsOfSpacedPictures() =
       doAssert rows.emitAccepted(
         planes, picture.canvas.components, picture.channels, transform,
         picture.plan.output, picture.plan.pixelSpacing, picture.format, picture.data,
-        budget, dst,
+        budget, dst, emitted,
       ) == j2Ok, file & " " & $picture.plan.output
       doAssert before - budget.freeMemory == counted, file
       doAssert rows.bytes.len + 8 * rows.whole.len == counted, file
@@ -526,8 +530,15 @@ proc tilesWithoutParts() =
     doAssert only.check == (j2UnsupportedFeature, j2fRlcp), "way " & $kind
 
 proc severalTilesComeLast() =
-  ## Also after the memory, and wherever the request lies.
+  ## They are refused beside a channel of fewer samples than pixels alone: after all else, also the
+  ## memory, and wherever the request lies.
   var row = handMade(320, 128)
+  doAssert row.check == (j2Ok, j2fUnspecified)
+  # No channel needs the spaced component.
+  row.canvas.components.add Component(dx: 2, dy: 2, precision: 8)
+  row.planned(J2kOptions())
+  doAssert row.through([direct(row.canvas.components, 0)]).check ==
+    (j2Ok, j2fUnspecified)
   doAssert row.check == (j2UnsupportedFeature, j2fMultipleTiles)
   var short = budgetOf(memory = row.counted - 1)
   doAssert row.check(short).status == j2LimitReached
@@ -868,9 +879,9 @@ proc decoded(
 ): J2kStatus =
   var feature: J2kFeature
   dst = newSeq[byte](picture.format.totalBytes)
-  result = work.decodeTile(
+  result = work.decodeTiles(
     picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
-    picture.format, picture.channels, 0, nil, budget, dst, emitted, feature,
+    picture.format, picture.channels, nil, budget, dst, emitted, feature,
   )
 
 proc tileToPixels() =
@@ -940,6 +951,7 @@ proc fromPackets(picture: Picture, passes: int): seq[byte] =
     work: Workspace
     budget = budgetOf()
     past: PacketPlace
+    emitted = false
     fault = j2Ok
     feature: J2kFeature
   result = newSeq[byte](picture.format.totalBytes)
@@ -960,7 +972,7 @@ proc fromPackets(picture: Picture, passes: int): seq[byte] =
   work.blocks.list[10].spec.passes = typeof(BlockSpec().passes)(passes)
   doAssert work.write(
     int64, picture.data, picture.canvas, picture.plan, picture.format, picture.channels,
-    nil, budget, result, fault, feature,
+    nil, budget, result, emitted, fault, feature,
   ) == j2Ok
   doAssert fault == j2Ok
 
@@ -1052,9 +1064,9 @@ proc onlyPlanesAreHeld() =
     feature: J2kFeature
 
   proc run(work: var Workspace, picture: Picture) =
-    discard work.decodeTile(
+    discard work.decodeTiles(
       picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
-      picture.format, picture.channels, 0, nil, budget, dst, emitted, feature,
+      picture.format, picture.channels, nil, budget, dst, emitted, feature,
     )
     doAssert emitted
 

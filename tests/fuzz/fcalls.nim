@@ -157,8 +157,11 @@ proc checkDecode(
   elif a.len >= size:
     doAssert r.status in
       {peek.status, j2CutData, j2BadPacket, j2DamagedData, j2LimitReached, j2Stopped}
-  if r.status in {j2LimitReached, j2Stopped, j2BufferTooSmall}:
+  if r.status == j2BufferTooSmall:
     doAssert r.written == 0
+  if r.status in {j2LimitReached, j2Stopped} and
+      r.info.tilesAcross * r.info.tilesDown <= 1:
+    doAssert r.written == 0, "the one tile was written, so nothing could end the decode"
 
 proc exercise(data: openArray[byte]) {.raises: [].} =
   if data.len >= OptionBytes:
