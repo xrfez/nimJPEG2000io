@@ -1,12 +1,16 @@
 ## Guard test: contrib/devcontainer, the container for people who use this repository, keeps up with
-## CI. It fails when the Dockerfile's Nim (version, addresses, checksums) or nph differs from ci.yml's, when CI installs a system
-## package the Dockerfile lacks (a line of ci.yml that ends in `# container: not needed` is left out:
-## a job the container does not do), or when a README no longer names what is there. CI's job
-## `container` proves that the image builds and that the suite passes in it.
+## CI. It fails when the Dockerfile's Nim (version, release, addresses, checksums) or nph (version,
+## checksum) differs from ci.yml's, when CI installs a system package the Dockerfile lacks (a line
+## of ci.yml that ends in `# container: not needed` is left out: a job the container does not do),
+## or when a README no longer names what is there. CI's job `container` proves that the image builds
+## and that the suite passes in it.
+## Held for each checksum of Nim (Linux x64, Linux arm64, Windows x64): both files name it, with the
+## same 64 hexadecimal digits, also where only one of them uses it (arm64 the Dockerfile, Windows
+## ci.yml). That it is the checksum of the file at either place, only the download itself proves.
 ## Seen to fail with: another Nim version in the Dockerfile, a system package in ci.yml that the
 ## Dockerfile lacks, the folder's name gone from README.md, one digit changed in either file in
-## NIM_VERSION, NIM_NIGHTLY or a Linux checksum, or in one of the two addresses, and one digit added
-## to any checksum.
+## NIM_VERSION, NIM_NIGHTLY, any of the three checksums of Nim, nph's version or nph's checksum, one
+## character changed in any address of Nim, and one digit added to a checksum in both files.
 
 import std/[os, strutils]
 
@@ -41,10 +45,10 @@ proc setting(text, start: string): string =
       break
 
 proc addresses(text: string): seq[string] =
-  ## The quoted addresses `text` gets a Linux archive of Nim from, in their order.
+  ## The quoted addresses `text` gets an archive of Nim from, in their order.
   result = @[]
   for part in text.split('"'):
-    if part.startsWith("https://") and "/nim-${NIM_VERSION}-${a}." in part:
+    if part.startsWith("https://") and "/nim-${NIM_VERSION}" in part:
       result.add part
 
 proc wrongSize(text: string): seq[string] =
@@ -65,24 +69,34 @@ proc main() =
   for text in [dockerfile, ci]:
     doAssert text.wrongSize.len == 0, "not a SHA-256: " & text.wrongSize.join(", ")
   for name in [
-    "NIM_VERSION", "NIM_NIGHTLY", "NIM_ORG_TAR_SHA256_LINUX_X64", "NIM_SHA256_LINUX_X64"
+    "NIM_VERSION", "NIM_NIGHTLY", "NIM_SHA256_LINUX_X64", "NIM_SHA256_LINUX_ARM64",
+    "NIM_SHA256_WINDOWS_X64",
   ]:
     let
       here = dockerfile.setting("ARG " & name & "=")
       used = ci.setting("  " & name & ": ")
     doAssert here.len > 0, "the Dockerfile has no ARG " & name
     doAssert used == here, name & ": ci.yml has " & used & ", the Dockerfile " & here
-  doAssert dockerfile.addresses.len == 2,
-    "the Dockerfile does not name two places for Nim"
-  doAssert ci.addresses == dockerfile.addresses,
-    "ci.yml gets Nim from " & $ci.addresses & ", the Dockerfile from " &
-      $dockerfile.addresses
+  # Windows takes its archive from the same two places, under a name of its own at each.
+  let linux = dockerfile.addresses
+  doAssert linux.len == 2, "the Dockerfile does not name two places for Nim"
+  let expected =
+    linux &
+    @[
+      linux[0].replace("-${a}.tar.xz", "_x64.zip"),
+      linux[1].replace("-${a}.tar.xz", "-windows_x64.zip"),
+    ]
+  doAssert ci.addresses == expected,
+    "ci.yml gets Nim from " & $ci.addresses & ", the Dockerfile from " & $linux
   let
     nim = dockerfile.setting("ARG NIM_VERSION=")
     nph = dockerfile.setting("ARG NPH_VERSION=")
   doAssert nph.len > 0, "the Dockerfile has no ARG NPH_VERSION"
   doAssert "nph/releases/download/v" & nph & "/" in ci,
     "ci.yml does not use nph " & nph & ", the Dockerfile does"
+  let nphSum = dockerfile.setting("ARG NPH_SHA256=")
+  doAssert nphSum.len == 64 and "\"" & nphSum & "  $RUNNER_TEMP/nph.tar.gz\"" in ci,
+    "ci.yml does not check nph against " & nphSum & ", the Dockerfile does"
 
   let there = dockerfile.installed
   for package in ci.installed:

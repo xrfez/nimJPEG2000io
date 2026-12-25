@@ -19,22 +19,22 @@ concurrency:                          # one run per branch at a time; a newer pu
   group: ci-${{ github.workflow }}-${{ github.ref }}   # newest waiting one is kept), so every run
   cancel-in-progress: false           # finishes and says something
 
-# The compiler. It comes from nim-lang.org, and when that does not answer from the Nim project's
-# build archive on GitHub. contrib/devcontainer/Dockerfile holds the same values (tests/tcontainer.nim).
+# The compiler. It comes from nim-lang.org, and when that does not answer, or answers with another
+# file, from the Nim project's build archive on GitHub. contrib/devcontainer/Dockerfile holds the
+# same values, also those only one of the two uses: tests/tcontainer.nim compares them all.
 # For the next version:
-#   NIM_NIGHTLY: the tag of the release of github.com/nim-lang/nightlies/releases that is built
-#     from the commit of the Nim tag v<version>; it holds nim-<version>-* files.
-#   NIM_SHA256_*: the SHA-256 GitHub states beside each file of that release.
-#   NIM_ORG_TAR_SHA256_LINUX_X64: nim-lang.org/download/nim-<version>-linux_x64.tar.xz, checked
-#     against the .sha256 file beside it, then `xz -dc <file> | sha256sum` (the .tar inside).
-#   NIM_ORG_SHA256_WINDOWS_X64: nim-lang.org/download/nim-<version>_x64.zip.sha256
+#   NIM_NIGHTLY: of github.com/nim-lang/nightlies/releases the one <date>-version-<x>-<y>-<commit>,
+#     where <commit> is the one the Nim tag v<version> names. nim-lang.org serves the very files of
+#     that release, so one checksum holds for both places. Not the `devel` release of the same
+#     commit: it is another build, with other checksums.
+#   NIM_SHA256_*: the SHA-256 GitHub states beside nim-<version>-linux_x64.tar.xz,
+#     -linux_arm64.tar.xz and -windows_x64.zip of that release.
 env:
   NIM_VERSION: '2.4.4'
-  NIM_NIGHTLY: 2026-12-14-devel-fb70e19b9ad56e973408e95ddbf90eced9c41ce9
-  NIM_ORG_TAR_SHA256_LINUX_X64: 323cec05a71c11b9adfc4500ab4e035bf9e0b92d33b001877ae55deccacf0839
-  NIM_SHA256_LINUX_X64: d832b49a141559b9b76a5ebe42e9d29914c8ebf3b7511cb91af0f38798354c02
-  NIM_ORG_SHA256_WINDOWS_X64: 72e44ea4d7e8f93211aa5e4e3f339eda1404f0d557691cf1934aac89e99909ea
-  NIM_SHA256_WINDOWS_X64: ceea3710c9a53b83b15b3408e3d54c65b28db4047fc74f36c8bac7a42a90b240
+  NIM_NIGHTLY: 2026-12-14-version-2-4-fb70e19b9ad56e973408e95ddbf90eced9c41ce9
+  NIM_SHA256_LINUX_X64: 8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2
+  NIM_SHA256_LINUX_ARM64: b951de829180147c75f53cc253b0e10129a538d986de26d11096412612df879b
+  NIM_SHA256_WINDOWS_X64: 72e44ea4d7e8f93211aa5e4e3f339eda1404f0d557691cf1934aac89e99909ea
 
 jobs:
   linux:
@@ -43,24 +43,25 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # A wrong checksum ends the job; only a failed download goes on to the second place.
+      # `get` succeeds only with a whole file of the right checksum, so nothing else is unpacked: a
+      # failure at nim-lang.org goes on to GitHub, one there ends the job. A download slower than
+      # 100 kB/s for 30 s is given up, so three tries at a place that stalls take about two minutes.
       - name: Nim
         run: |
           a=linux_x64 f="$RUNNER_TEMP/nim.tar.xz"
           get() {
             for try in 1 2 3; do
-              curl -fsSL --connect-timeout 20 --max-time 300 -o "$f" "$1" && return 0
+              if curl -fsSL --connect-timeout 20 --speed-limit 100000 --speed-time 30 --max-time 300 -o "$f" "$1"; then
+                echo "$NIM_SHA256_LINUX_X64  $f" | sha256sum --check --strict - && return 0
+                echo "::warning::wrong checksum: $1"
+                return 1
+              fi
               sleep 5
             done
             return 1
           }
-          if get "https://nim-lang.org/download/nim-${NIM_VERSION}-${a}.tar.xz"; then
-            got=$(xz -dc "$f" | sha256sum)
-            [ "${got%% *}" = "$NIM_ORG_TAR_SHA256_LINUX_X64" ] || { echo "wrong checksum: nim-lang.org" >&2; exit 1; }
-          else
+          get "https://nim-lang.org/download/nim-${NIM_VERSION}-${a}.tar.xz" ||
             get "https://github.com/nim-lang/nightlies/releases/download/${NIM_NIGHTLY}/nim-${NIM_VERSION}-${a}.tar.xz"
-            echo "$NIM_SHA256_LINUX_X64  $f" | sha256sum --check --strict -
-          fi
           mkdir -p "$RUNNER_TEMP/nim" && tar -xJf "$f" -C "$RUNNER_TEMP/nim" --no-same-owner --strip-components=1
           echo "$RUNNER_TEMP/nim/bin" >> "$GITHUB_PATH"
       # Safe here: CI has no bind-mounted sibling repositories.
@@ -110,25 +111,26 @@ jobs:
       - name: Keep line endings as committed     # tests that compare text compare bytes
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
-      # As in the job `linux`; the C compiler is the runner's own MinGW.
+      # As in the job `linux`; the C compiler is the runner's own MinGW. Windows' own tar unpacks the
+      # .zip: Git Bash's cannot, and it has no `unzip` any more.
       - name: Nim
         run: |
           dir=$(cygpath -u "$RUNNER_TEMP")
           f="$dir/nim.zip"
           get() {
             for try in 1 2 3; do
-              curl -fsSL --connect-timeout 20 --max-time 300 -o "$f" "$1" && return 0
+              if curl -fsSL --connect-timeout 20 --speed-limit 100000 --speed-time 30 --max-time 300 -o "$f" "$1"; then
+                echo "$NIM_SHA256_WINDOWS_X64 *$f" | sha256sum --check --strict - && return 0
+                echo "::warning::wrong checksum: $1"
+                return 1
+              fi
               sleep 5
             done
             return 1
           }
-          if get "https://nim-lang.org/download/nim-${NIM_VERSION}_x64.zip"; then
-            echo "$NIM_ORG_SHA256_WINDOWS_X64 *$f" | sha256sum --check --strict -
-          else
+          get "https://nim-lang.org/download/nim-${NIM_VERSION}_x64.zip" ||
             get "https://github.com/nim-lang/nightlies/releases/download/${NIM_NIGHTLY}/nim-${NIM_VERSION}-windows_x64.zip"
-            echo "$NIM_SHA256_WINDOWS_X64 *$f" | sha256sum --check --strict -
-          fi
-          unzip -q "$f" -d "$dir"
+          "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$f")" -C "$(cygpath -w "$dir")"
           cygpath -w "$dir/nim-${NIM_VERSION}/bin" >> "$GITHUB_PATH"
       - name: Fetch dependencies
         run: if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then atlas rep atlas.lock; fi
