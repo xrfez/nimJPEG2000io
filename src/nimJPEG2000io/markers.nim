@@ -3,7 +3,7 @@
 ## and the walk goes on, so that the records still tell the whole header.
 
 import std/bitops
-import ./[budget, changes, coding, grid, source, types]
+import ./[budget, changes, coding, codingbytes, grid, source, types]
 
 const
   # The markers of T.800 Table A.2.
@@ -67,7 +67,7 @@ type
   Segment* = object ## One marker and, if it has one, its segment.
     marker*: uint16 ## The marker's two bytes, zero when none was read.
     content*: Span
-      ## From the length field to the end of the segment, as the readers of `coding` take it.
+      ## From the length field to the end of the segment, as the readers of `codingbytes` take it.
       ## Empty for a marker without a segment.
 
   MainHeader* = object

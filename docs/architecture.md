@@ -20,7 +20,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML, UUID and association boxes, and what an association box holds, without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer, charges the samples and the memory of the list of channels, and tells whether a layout is the one for given channels.
-- `coding.nim` reads COD, COC, QCD, QCC and RGN, keeps the settings of single components in three lists sorted once a header, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order.
+- `coding.nim` holds the records of a header's settings, keeps those of single components in three lists sorted once a header, with the charge of their memory, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order. It reads no bytes and imports only `budget.nim` and `types.nim`; every module that needs a setting imports it.
+- `codingbytes.nim` reads the segments COD, COC, QCD, QCC and RGN into those records. It imports `coding.nim`, which knows nothing of it. Only the readers of headers import it: `markers.nim` and `parts.nim` for these segments, and `changes.nim` for the opening of a segment and the width of a component's number.
 - `changes.nim` reads the changes of the packet order that a POC signals, each a volume of packets with an order of its own, and tells which of them a tile follows: its own, from all its parts, or those of the main header.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
 - `segments.nim` holds what a code-block consists of: its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
@@ -47,7 +48,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 1. `types.nim`: the limits in force. A negative one ends the call.
 2. `jp2.nim`: the wrapper, where the codestream lies, and the colour. A colour profile is told by its place in
    the caller's bytes and never copied.
-3. `markers.nim` with `coding.nim` and `changes.nim`: the main header.
+3. `markers.nim` with `codingbytes.nim` and `changes.nim`: the main header.
 4. `parts.nim`: the tile-parts, and the coding styles and packet orders of single tiles.
 5. `channels.nim`: what each channel is and where it comes from.
 6. `layout.nim`: the region and reduction, checked against the headers.

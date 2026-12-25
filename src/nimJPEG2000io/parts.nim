@@ -2,7 +2,7 @@
 ## and the data of each one lie. It goes from part to part by the lengths that SOT gives, past a
 ## damaged header too, and never looks for a marker inside data.
 
-import ./[budget, changes, coding, grid, markers, source, types]
+import ./[budget, changes, coding, codingbytes, grid, markers, source, types]
 
 const
   PartsUnsupportedFeatures* = {

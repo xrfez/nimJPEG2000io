@@ -1,6 +1,6 @@
-## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim taken out
-## alone, with tile overrides applied before the main header's, with equation E-5 counting
-## sub-bands instead of levels, and with the default precinct exponent 14.
+## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim and
+## codingbytes.nim taken out alone, with tile overrides applied before the main header's, with
+## equation E-5 counting sub-bands instead of levels, and with the default precinct exponent 14.
 ## The override lookup was seen to fail when it scanned the list, did not charge its work, charged
 ## it step by step, or bisected one entry off.
 ## `bandPlanes` was seen to fail without the lower bound of zero, and without either end of the
@@ -8,7 +8,7 @@
 ## COC and QCC are read in toverrides.nim.
 
 import std/[assertions, sequtils]
-import ../src/nimJPEG2000io/[budget, coding, types]
+import ../src/nimJPEG2000io/[budget, coding, codingbytes, types]
 
 const
   # T.800 J.10.1, from Lqcd at octal 057 through the last COD byte at octal 103.

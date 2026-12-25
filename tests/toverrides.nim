@@ -1,13 +1,13 @@
 ## Reads the settings of single components, COC, QCC and RGN, and resolves styles from all levels.
-## Seen to fail with each check of the component settings in coding.nim taken out alone, with a
-## number of one width only, without the sorting, and without each of its charges.
+## Seen to fail with each check of the component settings in codingbytes.nim taken out alone, with
+## a number of one width only, without the sorting, and without each of its charges.
 ## `regionLevels` was seen to fail with the regions of one of the two headers not applied, and
 ## with those of the main header applied last. What `release` leaves: seen to fail with the lists
 ## emptied and COD and QCD kept.
 ## `anotherBudget` was seen to fail with a header that is cleared when the budget refuses.
 
 import std/[algorithm, assertions, sequtils]
-import nimJPEG2000io/[budget, coding, types]
+import nimJPEG2000io/[budget, coding, codingbytes, types]
 
 const Ample = 100_000_000'i64
 
