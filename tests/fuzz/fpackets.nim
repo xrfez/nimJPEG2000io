@@ -1,13 +1,16 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
 ## the tile, its components, levels, block and precinct sizes, the wavelet, the block style, the
 ## bit-planes, the number of layers, the packet style, the request, the limits, the question that
-## `stop` answers with true and where the packets end. The rest are the packets.
+## `stop` answers with true, where the packets end and in how many tile-parts they lie. The rest
+## are the length of each part but the last, a byte each, and the packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold
 ## the first 1008 bytes of the packets of these pictures in tests/fixtures; `three-layers` and
 ## `twenty-layers` are small tiles whose packets bring no bytes, so all of them are headers.
 ## `stopped` walks the trees of 32,768 blocks in each of 30 layers, until `stop` says true.
+## `parts-between` and `parts-inside` are `three-layers` in four parts, one of them empty, divided
+## between two packets and inside one.
 ## From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
@@ -164,11 +167,32 @@ proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
   if status != j2Ok:
     result.setLen(0)
 
+func partsOf(data: openArray[byte], count: int, past: int64): seq[Span] {.raises: [].} =
+  ## The tile-parts, side by side: a byte for the length of each but the last, which ends at
+  ## `past`. Where there are fewer bytes than lengths, one part.
+  result = @[]
+  var first = Prefix + int64(count)
+  if first > data.len:
+    result.add Span(offset: Prefix, len: past - Prefix)
+  else:
+    for i in 0 ..< count:
+      let length = min(int64(data[Prefix + i]), data.len - first)
+      result.add Span(offset: first, len: length)
+      first += length
+    result.add Span(offset: first, len: past - first)
+
+func isWithinOne(part: Span, spans: openArray[Span]): bool {.raises: [].} =
+  result = false
+  for span in spans:
+    if part.offset >= span.offset and part.offset + part.len <= span.offset + span.len:
+      result = true
+
 proc check(
-    span: Span, components: openArray[TileComponent], blocks: TileBlocks
+    spans: openArray[Span], components: openArray[TileComponent], blocks: TileBlocks
 ) {.raises: [].} =
-  ## What must hold for the blocks of any reading: the bytes of each are in the span, one layer
-  ## after another, no byte belongs to two blocks, and each block is one that the request needs.
+  ## What must hold for the blocks of any reading: the bytes of each are in the spans, one layer
+  ## after another and those of a layer in one span, no byte belongs to two blocks, and each
+  ## block is one that the request needs.
   var total = 0'i64
   for kept in blocks.list:
     let
@@ -179,13 +203,52 @@ proc check(
     doAssert max(b.y0, window.y0) < min(b.y1, window.y1)
     doAssert kept.spec.passes in
       1'i16 .. int16(maxPasses(kept.spec.planes - kept.spec.zeroPlanes))
-    var past = span.offset
+    var past = spans[0].offset
     for part in blocks.spans.spans(kept.spec):
       doAssert part.len > 0 and part.offset >= past
       past = part.offset + part.len
       total += part.len
-      doAssert past <= span.offset + span.len
-  doAssert total <= max(span.len, 0) # The input can choose a negative length.
+      doAssert part.isWithinOne(spans)
+  var there = 0'i64
+  for span in spans:
+    there += max(span.len, 0) # The input can choose a negative length.
+  doAssert total <= there
+
+proc checkInOnePart(
+    data: openArray[byte],
+    spans: openArray[Span],
+    components: openArray[TileComponent],
+    memory, work: int64,
+    blocks: TileBlocks,
+    past: PacketPlace,
+) {.raises: [].} =
+  ## Parts that were read to the end divide between two packets, and they lie side by side. So the
+  ## same bytes in one part give the same, for the same work and memory.
+  var
+    budget: Budget
+    scratch: PacketScratch
+    whole: TileBlocks
+    ended: PacketPlace
+    feature: J2kFeature
+  let
+    first = spans[0].offset
+    joined = Span(offset: first, len: spans[^1].offset + spans[^1].len - first)
+  doAssert initBudget(memory, work, 0, budget) == j2Ok
+  doAssert readPackets(
+    data, [joined], components, nil, budget, scratch, whole, ended, feature
+  ) == j2Ok
+  doAssert ended.offset == past.offset and whole.list.len == blocks.list.len
+  for i, kept in blocks.list:
+    doAssert whole.list[i].bounds == kept.bounds
+    doAssert whole.list[i].spec.passes == kept.spec.passes
+    var bytes: seq[Span]
+    for part in whole.spans.spans(whole.list[i].spec):
+      bytes.add part
+    var at = 0
+    for part in blocks.spans.spans(kept.spec):
+      doAssert at < bytes.len and bytes[at] == part
+      inc at
+    doAssert at == bytes.len
 
 proc fuzz(data: openArray[byte]) {.raises: [].} =
   if data.len >= Prefix:
@@ -198,7 +261,7 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
           int64(data[12]) - 0xF8
         else:
           0
-      span = Span(offset: Prefix, len: there + past)
+      spans = data.partsOf(int(data[15] shr 1) and 3, Prefix + there + past)
       memory =
         if data[13] < 0x40:
           int64(data[13]) * 256
@@ -232,23 +295,27 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
     # The second reading uses the storage of the first, whatever that one ended with.
     for _ in 0 .. int(data[15] and 1):
       var
-        past = -1'i64
+        past = PacketPlace(offset: -1)
         counted = 0'i64
       asked = 0
       let status = readPackets(
-        data, span, components, stop, budget, scratch, blocks, past, feature
+        data, spans, components, stop, budget, scratch, blocks, past, feature
       )
       doAssert (status == j2Stopped) == (last > 0 and asked == last)
       doAssert last == 0 or asked <= last, "Asked again after it said true"
-      if past >= 0:
-        doAssert past >= span.offset and past <= span.offset + span.len
+      if past.offset >= 0:
+        let span = spans[past.span]
+        doAssert past.offset in span.offset .. span.offset + span.len
       else:
         doAssert status != j2Ok and blocks.list.len == 0
-      check(span, components, blocks)
+      check(spans, components, blocks)
       if status == j2Ok:
         if first >= 0:
-          doAssert past == first and blocks.list.len == count, "Read again as before"
-        first = past
+          doAssert past.offset == first and blocks.list.len == count,
+            "Read again as before"
+        elif spans.len > 1:
+          checkInOnePart(data, spans, components, memory, work, blocks, past)
+        first = past.offset
         count = blocks.list.len
         # What is held is within the count and the spans, whatever was read before.
         doAssert packetMemory(components, counted, feature) == j2Ok

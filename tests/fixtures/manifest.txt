@@ -133,6 +133,8 @@ rgb53tpr.j2k rgb53tpr.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 rgb53tpl.j2k rgb53tpl.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 rgb53tpc.j2k rgb53tpc.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 rgb53tpturns.j2k rgb53tpturns.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
+rgb53onetpl.j2k rgb53onetpl.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
+rgb53onetpr.j2k rgb53onetpr.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 grey53prec.j2k grey53prec.r0.raw 61 43 1 8 0 exact u8@1x1
 grey53prectiny.j2k grey53prectiny.r0.raw 61 43 1 8 0 exact u8@1x1
 rgb53poc2.j2k rgb53poc2.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1

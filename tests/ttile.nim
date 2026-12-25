@@ -4,9 +4,8 @@
 ## the planes of all components but the first, the flags of a block, the rows of the output, that
 ## these hold one byte a sample whatever the depth, or a row for each channel of any widths, that
 ## an empty window has no row, the charge of the component list, the trial of the sum, either
-## release, the refusal of several tile-parts, found or only announced, those of the packet order,
-## the passes and the output, and the checks for a tile without a part and a canvas without
-## components. Also with the tiles added up, and with the last one counted instead of the largest.
+## release, those refusals of the packet order, the passes and the output, and the check for a
+## canvas without components. Also with the tiles added up, and with the last one counted instead of the largest.
 ## In packetcounts.nim, with the first precinct counted instead of the largest: that of each
 ## resolution, or that of the tile.
 ## And with the rows sized for the components in place of the channels' sources, their width taken
@@ -110,8 +109,8 @@ proc check(
     picture: Picture, budget: var Budget
 ): tuple[status: J2kStatus, feature: J2kFeature] =
   result.status = checkTiles(
-    picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
-    picture.channels, budget, result.feature,
+    picture.canvas, picture.styles, picture.plan, picture.format, picture.channels,
+    budget, result.feature,
   )
 
 proc check(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
@@ -159,11 +158,11 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     rows: RowScratch
     planes = newSeq[WaveScratch[T]](components.len)
     dst = newSeq[byte](picture.format.totalBytes)
-    past = 0'i64
+    past: PacketPlace
     feature: J2kFeature
   let span = picture.index.parts[0].data
   doAssert readPackets(
-    picture.data, span, components, nil, budget, packets, blocks, past, feature
+    picture.data, [span], components, nil, budget, packets, blocks, past, feature
   ) == j2Ok
   for tile in blocks.list:
     let style = components[tile.component].style
@@ -507,12 +506,12 @@ proc precinctMemory(picture: Picture, length: int64): int64 =
     budget = budgetOf()
     packets: PacketScratch
     blocks: TileBlocks
-    past = 0'i64
+    past: PacketPlace
     feature: J2kFeature
   let
     span = Span(offset: picture.index.parts[0].data.offset, len: length)
     status = readPackets(
-      picture.data, span, components, nil, budget, packets, blocks, past, feature
+      picture.data, [span], components, nil, budget, packets, blocks, past, feature
     )
   doAssert status in {j2Ok, j2CutData}, $status
   let before = budget.freeMemory
@@ -633,18 +632,6 @@ proc refusals() =
   layers.packets.layers = 2
   doAssert layers.check == (j2Ok, j2fUnspecified)
 
-proc tileParts() =
-  var picture = opened("grey53.jp2")
-  doAssert picture.index.tiles[0].count == 1
-  for (count, announced) in [(2, 2), (2, 0), (1, 3)]:
-    picture.index.tiles[0].count = uint8(count)
-    picture.index.tiles[0].announced = uint8(announced)
-    doAssert picture.check == (j2UnsupportedFeature, j2fMultipleTileParts)
-  doAssert TileUnsupportedFeatures == {j2fMultipleTileParts, j2fCoc}
-  # A tile without a part is cut data, which `readParts` has told.
-  picture.index = PartIndex()
-  doAssert picture.check.status == j2Ok
-
 proc badTransform() =
   var picture = handMade(100, 100)
   picture.styles.main.cod.packets.transform = ctPart1
@@ -702,6 +689,7 @@ proc ownSettings() =
       coding.wavelet = wave97,
   )
   doAssert unlike.check == (j2UnsupportedFeature, j2fCoc)
+  doAssert TileUnsupportedFeatures == {j2fCoc}
 
 proc decoded(
     picture: Picture,
@@ -783,7 +771,7 @@ proc fromPackets(picture: Picture, passes: int): seq[byte] =
   var
     work: Workspace
     budget = budgetOf()
-    past = 0'i64
+    past: PacketPlace
     fault = j2Ok
     feature: J2kFeature
   result = newSeq[byte](picture.format.totalBytes)
@@ -791,7 +779,14 @@ proc fromPackets(picture: Picture, passes: int): seq[byte] =
     j2Ok
   let span = picture.index.parts[0].data
   doAssert readPackets(
-    picture.data, span, work.components, nil, budget, work.packets, work.blocks, past,
+    picture.data,
+    [span],
+    work.components,
+    nil,
+    budget,
+    work.packets,
+    work.blocks,
+    past,
     feature,
   ) == j2Ok
   work.blocks.list[10].spec.passes = typeof(BlockSpec().passes)(passes)
@@ -920,7 +915,6 @@ proc main*() =
   sourcesAreCharged()
   blockStyles()
   refusals()
-  tileParts()
   badTransform()
   ownSettings()
   tileToPixels()

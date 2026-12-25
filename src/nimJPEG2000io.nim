@@ -194,8 +194,8 @@ proc planRequest(
   r.note(pixels, feature)
   if r.ok:
     let tiles = checkTiles(
-      made.canvas, made.styles, made.index, made.plan, made.format, made.channels,
-      made.budget, feature,
+      made.canvas, made.styles, made.plan, made.format, made.channels, made.budget,
+      feature,
     )
     r.note(tiles, feature)
   made.decodable = r.ok

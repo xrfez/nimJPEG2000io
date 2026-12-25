@@ -228,18 +228,20 @@ proc readByLibrary(p: Picture, s: var Stream): TileBlocks =
   ## Reads the packets as a decode does. The spans lie in `s.data`.
   var
     scratch: PacketScratch
+    past: PacketPlace
     feature: J2kFeature
   doAssert readPackets(
     s.data,
-    Span(len: s.data.len),
+    [Span(len: s.data.len)],
     [p.tc],
     nil,
     s.budget,
     scratch,
     result,
-    s.next,
+    past,
     feature,
   ) == j2Ok, $feature
+  s.next = past.offset
 
 func misread(spec: BlockSpec, shift: int): BlockSpec =
   ## The block as a decoder with another shift takes it.

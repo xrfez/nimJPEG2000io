@@ -17,7 +17,7 @@
 ## `testExponentsPastTheirBound` was seen to fail with the check for too many planes taken out of
 ## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
 
-import std/[assertions, strutils]
+import std/[assertions, sequtils, strutils]
 import nimJPEG2000io/[coding, grid, layout, packets, tables, types]
 import packetstreams
 
@@ -113,11 +113,7 @@ proc tile(
     )
   )
   var refused: set[J2kFeature]
-  result = Tile(
-    components: planned(canvas, styles, refused, options),
-    data: data,
-    span: span(0, data.len),
-  )
+  result = inOnePart(planned(canvas, styles, refused, options), data)
   doAssert refused == {}, $refused
 
 proc testWorkedExample() =
@@ -509,7 +505,8 @@ proc testExponentsPastTheirBound() =
     doAssert got.status == j2BadPacket and got.blocks.list.len == 0, $exponent
 
 proc testTileInTwoParts() =
-  # The worked example cut in two, so that joining parts needs no picture that may be refused.
+  # The worked example cut in two between its packets, which T.800 B.11 allows, and inside the
+  # first one, which it does not. More of this is in tpacketparts.nim.
   let
     whole = opened(Example)
     first = int(whole.span.offset)
@@ -519,15 +516,20 @@ proc testTileInTwoParts() =
     @[0xFF'u8, 0x90, 0, 10, 0, 0, 0, 0, 0, byte(14 + data.len), number, 2, 0xFF, 0x93] &
       data
 
-  let
-    file =
-      Example[0 ..< first - 14] & part(0, packets[0 ..< 5]) & part(1, packets[5 .. ^1]) &
-      @[0xFF'u8, 0xD9]
-    stream = opened(file)
-    got = stream.read()
-  doAssert stream.data == packets, "The data of both parts"
-  doAssert got.status == j2Ok and got.past == packets.len
-  doAssert got.blocks.pieces.len == whole.read().blocks.pieces.len
+  for (cut, status, blocks) in [(9, j2Ok, 2), (5, j2CutData, 1)]:
+    let
+      file =
+        Example[0 ..< first - 14] & part(0, packets[0 ..< cut]) &
+        part(1, packets[cut .. ^1]) & @[0xFF'u8, 0xD9]
+      stream = opened(file)
+      got = stream.read()
+    doAssert stream.spans.mapIt(it.len) == @[int64(cut), packets.len - cut]
+    doAssert got.status == status and got.blocks.list.len == blocks, $cut
+    if status == j2Ok:
+      doAssert got.past == stream.spans[1].offset + stream.spans[1].len
+      doAssert got.inSpan == 1
+    else:
+      doAssert got.past == stream.spans[0].offset and got.inSpan == 0
 
 testWorkedExample()
 testEveryPrefix()

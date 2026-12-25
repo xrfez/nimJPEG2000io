@@ -329,6 +329,9 @@ def arrangements(out, folder):
         arranged(out, folder, "rgb53tpl", 3, *TILES, *layers, "-p", "LRCP", "-TP", "L"),
         arranged(out, folder, "rgb53tpc", 3, *TILES, "-p", "CPRL", "-TP", "C"),
         arranged(out, folder, "rgb53tpturns", 3, *by_resolution, change=take_turns),
+        # one tile: a part for each layer, and one for each resolution of each layer
+        arranged(out, folder, "rgb53onetpl", 3, "-d", "5,3", *layers, "-TP", "L"),
+        arranged(out, folder, "rgb53onetpr", 3, "-d", "5,3", *layers, "-TP", "R"),
         # the highest resolution first
         arranged(out, folder, "grey53prec", 1, "-d", "5,3", "-b", "16,16",
                  "-c", "[64,32],[8,16],[4,8]"),

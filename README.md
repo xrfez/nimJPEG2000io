@@ -53,8 +53,8 @@ checks, which are a second net for files you do not trust.
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
-- Pictures in one tile and one tile-part, with packets in the order LRCP, as `opj_compress` writes them
-  without options. Any number of quality layers, precincts of any size.
+- Pictures in one tile, in any number of tile-parts, with packets in the order LRCP, as `opj_compress` writes
+  them without options. Any number of quality layers, precincts of any size.
 - Samples of 1 to 16 bits, signed or not, also of different depths in one picture.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
@@ -66,12 +66,12 @@ checks, which are a second net for files you do not trust.
   premultiplied. The channels come out as the file has them, nothing moved or blended, and `info.channels`
   says [which is which](docs/guide/decode.md#which-channel-is-which).
 
-The words for the parts of a file (tile, quality layer, precinct, packet order, code-block) are in
+The words for the parts of a file (tile, tile-part, quality layer, precinct, packet order, code-block) are in
 [Words of the file](docs/limits.md#words-of-the-file).
 
 ## What is refused
 
-Several tiles or tile-parts; the other packet orders and changes of the order; regions of interest;
+Several tiles; the other packet orders and changes of the order; regions of interest;
 packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL; samples of more than 16
 bits; High-throughput (Part 15); the extensions of Part 2.
 

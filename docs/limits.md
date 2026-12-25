@@ -21,6 +21,8 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 ## Words of the file
 
 - **Tile**: a part of the picture coded on its own, with its own data. This library reads pictures of one tile.
+- **Tile-part**: a piece of a tile's data with a header of its own. A tile can be split into up to 255, for
+  example one for each quality layer. Any number is read.
 - **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
 - **Precinct**: a rectangle of one resolution level, whose packets are kept together. Any size is read.
 - **Packet order**: the order in which the packets follow each other in the file. This library reads LRCP only.
@@ -38,7 +40,7 @@ The status says what happened.
 | `j2BadBox` | The wrapper of a JP2 or JPX file holds a value that cannot be. | No. | Get the file again. |
 | `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: when only a later part of the file is damaged. | Look at `written`. Get the file again. |
 | `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
-| `j2CutData` | The file ends too early. | Often, blurred or in one flat tone. | Look at `written`. Get the whole file. |
+| `j2CutData` | The file, or a piece of the picture in it, ends too early. | Often, blurred or in one flat tone. | Look at `written`. Get the whole file. |
 | `j2DamagedData` | A part of the picture fails its own check. Only some files carry such checks. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2UnsupportedFeature` | The file uses something that is not decoded. `feature` names it. | No. | Use another decoder. |
 | `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |

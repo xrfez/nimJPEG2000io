@@ -80,8 +80,8 @@ J2kStatus = enum
   j2BadBox,                 ## A box in the file's wrapper is present but not legal.
   j2BadHeader,              ## A header field is present but not legal.
   j2BadPacket,              ## A packet is present, but its header or body is not legal.
-  j2CutData, ## The file ends before bytes a length or marker requires, or a tile ends
-              ## before its packets are complete.
+  j2CutData, ## The file ends before bytes a length or marker requires, or a tile or one of its
+              ## tile-parts ends before its packets are complete.
   j2DamagedData, ## Image data is long enough to read, but inconsistent, and not one bad packet: a
                   ## code-block that ends its bit-planes with a check symbol has a wrong one.
   j2UnsupportedFeature,     ## The headers name a feature this version does not decode.
@@ -100,7 +100,6 @@ Outcome of a JPEG 2000 operation.
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
   j2fMultipleTiles = "images with multiple tiles",
-  j2fMultipleTileParts = "tiles split into multiple parts",
   j2fSampleDepth = "sample depths of more than 16 bits",
   j2fRlcp = "RLCP packet order", j2fRpcl = "RPCL packet order",
   j2fPcrl = "PCRL packet order", j2fCprl = "CPRL packet order",

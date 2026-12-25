@@ -150,7 +150,7 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     request.output, canvas.components, channels.sources, request.pixelSpacing, budget,
     format,
   )
-  step checkTiles(canvas, styles, index, request, format, channels, budget, feature)
+  step checkTiles(canvas, styles, request, format, channels, budget, feature)
 
 proc workedExample() =
   for (data, wrapper) in {Example: j2wCodestream, file(): j2wJp2}:
@@ -253,8 +253,8 @@ func layersOf(r: Reference): int64 =
     3
   elif r.file.has(
     [
-      "lrcp", "rlcp", "rpcl", "pcrl", "cprl", "mixed", "tpl", "poc", "layers", "ppm",
-      "ppt", "sopeph",
+      "lrcp", "rlcp", "rpcl", "pcrl", "cprl", "mixed", "tpl", "onetpr", "poc", "layers",
+      "ppm", "ppt", "sopeph",
     ]
   ):
     2

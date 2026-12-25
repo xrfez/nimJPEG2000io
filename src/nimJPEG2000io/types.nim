@@ -9,8 +9,8 @@ type
     j2BadHeader ## A header field is present but not legal.
     j2BadPacket ## A packet is present, but its header or body is not legal.
     j2CutData
-      ## The file ends before bytes a length or marker requires, or a tile ends
-      ## before its packets are complete.
+      ## The file ends before bytes a length or marker requires, or a tile or one of its
+      ## tile-parts ends before its packets are complete.
     j2DamagedData
       ## Image data is long enough to read, but inconsistent, and not one bad packet: a
       ## code-block that ends its bit-planes with a check symbol has a wrong one.
@@ -26,7 +26,6 @@ type
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Image and tile geometry (T.800 A.4.2 and A.5.1).
     j2fMultipleTiles = "images with multiple tiles"
-    j2fMultipleTileParts = "tiles split into multiple parts"
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fRlcp = "RLCP packet order"

@@ -13,18 +13,23 @@ export StopAsked
 const TileFaults* = {j2CutData, j2BadPacket, j2DamagedData}
   ## The faults of a tile that is written all the same, from what its bytes gave.
 
-type Workspace* = object
-  ## The storage of the stages. Keep one and use it for every tile and every picture. It can be
-  ## moved, not copied. Between two calls it holds only the planes, counted by no budget.
-  components: seq[TileComponent]
-  packets: PacketScratch
-  blocks: TileBlocks
-  joined: BlockBytes
-  flags: BlockScratch
-  coeff: Coeff
-  whole: seq[WaveScratch[int64]] ## The planes of the components, for the 5/3 wavelet.
-  real: seq[WaveScratch[float64]] ## The same for the 9/7 wavelet.
-  rows: RowScratch
+type
+  PartSpans = array[int(high(uint8)), Span]
+    ## Room for the parts of any tile, as `TileParts` counts them in a uint8. On the stack, so
+    ## that no budget has to count it.
+
+  Workspace* = object
+    ## The storage of the stages. Keep one and use it for every tile and every picture. It can
+    ## be moved, not copied. Between two calls it holds only the planes, counted by no budget.
+    components: seq[TileComponent]
+    packets: PacketScratch
+    blocks: TileBlocks
+    joined: BlockBytes
+    flags: BlockScratch
+    coeff: Coeff
+    whole: seq[WaveScratch[int64]] ## The planes of the components, for the 5/3 wavelet.
+    real: seq[WaveScratch[float64]] ## The same for the 9/7 wavelet.
+    rows: RowScratch
 
 template planes[T: Sample](work: Workspace, sample: typedesc[T]): untyped =
   when T is int64: work.whole else: work.real
@@ -39,14 +44,17 @@ proc goOn(fault: var J2kStatus, step: J2kStatus): J2kStatus =
   else:
     result = step
 
-func findData(index: PartIndex, tile: int64, data: var Span): bool =
-  ## Finds the packets of a tile in its one tile-part. False when there is none to decode.
+func findData(index: PartIndex, tile: int64, data: var PartSpans): int =
+  ## Lists the packets of a tile, those of each usable tile-part in the order of the parts.
+  ## Returns the number of these parts, zero when there is nothing to decode.
   let at = index.find(uint16(tile))
-  result = false
+  result = 0
   if at >= 0:
-    if index.tiles[at].usable > 0 and not index.tiles[at].stylesLost:
-      data = index.parts[index.tiles[at].first].data
-      result = true
+    if not index.tiles[at].stylesLost:
+      for part in index.partsOf(uint16(tile)):
+        if result < int(index.tiles[at].usable):
+          data[result] = part.data
+          inc result
 
 proc keepFitting[T: Sample](
     planes: var seq[WaveScratch[T]], components: openArray[TileComponent]
@@ -229,8 +237,9 @@ proc decodeTile*(
   ## `emitted` tells whether the pixels were written: all of the tile's, or else `dst` is as it was.
   ## They are after `j2Ok` and after one of `TileFaults`, where the tile holds what its bytes gave:
   ## a block that is missing has zero coefficients, and one that is damaged or whose bytes end
-  ## early has what `decodeBlock` says. The first fault is the status. A tile without a usable
-  ## tile-part returns `j2CutData`, and nothing is written.
+  ## early has what `decodeBlock` says. The first fault is the status. The packets are those of
+  ## the usable tile-parts, `TileParts.usable` from the first one on. A tile without any returns
+  ## `j2CutData`, and nothing is written.
   ##
   ## `stop` is asked while the packets are read, as `readPackets` tells, before each code-block,
   ## before the wavelet of each component and before the pixels are written, and not again after
@@ -239,19 +248,27 @@ proc decodeTile*(
   ## Charges the memory that `checkTiles` counts and what grows with the packets, and gives all of
   ## it back. The work stays charged. Returns `j2LimitReached` when the budget lacks either, and
   ## `j2BufferTooSmall` for a `dst` shorter than the picture.
-  var packets: Span
+  var packets: PartSpans
+  let parts = index.findData(tile, packets)
   emitted = false
-  if index.findData(tile, packets):
+  if parts > 0:
     let records = recordBytes(canvas)
     result = budget.charge(costMemory, records)
     if result == j2Ok:
       var
         fault = j2Ok
-        past = 0'i64
+        past: PacketPlace
       result = work.start(canvas, styles, plan, tile, budget, feature)
       if result == j2Ok:
         result = fault.goOn readPackets(
-          data, packets, work.components, stop, budget, work.packets, work.blocks, past,
+          data,
+          packets.toOpenArray(0, parts - 1),
+          work.components,
+          stop,
+          budget,
+          work.packets,
+          work.blocks,
+          past,
           feature,
         )
       if result == j2Ok:

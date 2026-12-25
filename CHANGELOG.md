@@ -16,6 +16,9 @@
   16 by 16 points with every component at 2 by 2 are 8 by 8 pixels. `info.pixelSpacing` tells the points
   from one pixel to the next; `info.image` and `region` stay in points.
 - `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
+- Pictures whose tile is split into several tile-parts decode. When a part is missing, damaged or out of
+  order, the picture is made from the parts before it.
+- `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
 
 ## 0.1.0 - 2026-12-25
 

@@ -61,6 +61,10 @@ type
       ## Of a tile with several layers, as `Walk.starts` tells.
     hand: Hand
 
+  PacketPlace* = object ## A place between two packets of a tile.
+    span*: int ## Which of the spans that hold the packets, from zero.
+    offset*: int64 ## The byte in the data, inside that span or at its end.
+
   Walk = object ## The packets to read, in order.
     order: Progression
     last: PacketBounds ## Those of the last layer. The walk ends with them.
@@ -549,19 +553,29 @@ func stateOf(
     let first = walk.starts[int(key.resolution) * components + int(key.component)]
     result = scratch.precincts[int(first + key.precinct)]
 
+func moveOn(spans: openArray[Span], place: var PacketPlace, limit: var int64) =
+  ## Leaves a span that is used up for the next one that has bytes, or for the last one, and
+  ## gives the end of it in `limit` (T.800 B.11: a packet lies in one tile-part).
+  while place.offset == limit and place.span < spans.high:
+    inc place.span
+    place.offset = spans[place.span].offset
+    limit = place.offset + spans[place.span].len
+
 proc walkPackets(
     data: openArray[byte],
-    span: Span,
+    spans: openArray[Span],
     components: openArray[TileComponent],
     budget: var Budget,
     scratch: var PacketScratch,
     blocks: var TileBlocks,
-    past: var int64,
+    past: var PacketPlace,
     feature: var J2kFeature,
 ): J2kStatus =
   ## Reads one packet after the other. A question that is due, by work or by the packets read,
   ## is asked between two of them.
   var
+    place = PacketPlace(span: -1) # Of the next packet, at first behind no span at all.
+    limit = 0'i64 # Where the span of `place` ends.
     walk: Walk
     key: PacketKey
     done = false
@@ -570,7 +584,9 @@ proc walkPackets(
   while result == j2Ok and not done:
     result = walk.next(budget, key, done)
     if result == j2Ok and not done:
-      let rest = Span(offset: past, len: span.offset + span.len - past)
+      if place.offset == limit:
+        spans.moveOn(place, limit)
+      let rest = Span(offset: place.offset, len: limit - place.offset)
       result = readPacket(
         data,
         rest,
@@ -580,10 +596,11 @@ proc walkPackets(
         scratch.stateOf(walk, key, components.len),
         scratch.hand,
         blocks,
-        past,
+        place.offset,
         feature,
       )
       if result == j2Ok:
+        past = place
         inc packets
         result = scratch.hand.questions.askWhenDue(
           budget, anyway = packets mod PacketsPerQuestion == 0
@@ -659,17 +676,21 @@ proc fit(
 
 proc readPackets*(
     data: openArray[byte],
-    span: Span,
+    spans: openArray[Span],
     components: openArray[TileComponent],
     stop: StopAsked,
     budget: var Budget,
     scratch: var PacketScratch,
     blocks: var TileBlocks,
-    past: var int64,
+    past: var PacketPlace,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Reads the packets of a tile from `span`, which starts after the SOD marker, and fills
-  ## `blocks` anew. `components` are all of the tile, in codestream order.
+  ## Reads the packets of a tile and fills `blocks` anew. `components` are all of the tile, in
+  ## codestream order. `spans` hold the packets with their headers: what follows the SOD marker
+  ## in each tile-part of the tile, in the order of the parts. Some may be empty. Parts divide
+  ## between two packets (T.800 B.11), so each packet has to end in the span it starts in, and
+  ## the next one starts where the next span does when that span is used up.
+  ##
   ## A block gets what each layer brings of it: a span a layer, joined by `join`.
   ## The last layer is read up to the highest resolution that a component wants. With one layer
   ## a reduced size therefore costs what the smaller picture does. The layers before the last are
@@ -682,10 +703,11 @@ proc readPackets*(
   ## tells. It is not asked again after it said true, and not kept after the call. A tile with
   ## less work and fewer packets asks nothing, nor does the count before the first packet.
   ##
-  ## `past` is the offset after the last packet that was read as a whole. It is not the end of
-  ## the tile when packets were left unread: the length of the tile-part gives that. The bytes
-  ## from `past` on are not looked at after a success, so data that ends there or later is
-  ## `j2Ok`, whether or not the file was cut.
+  ## `past` is the place after the last packet that was read as a whole, in the span of that
+  ## packet, and the start of the first span when there is none. It is not the end of the tile
+  ## when packets were left unread: the lengths of the tile-parts give that. The bytes from
+  ## `past` on are not looked at after a success, so data that ends there or later is `j2Ok`,
+  ## whether or not the file was cut.
   ##
   ## Charges, before the first packet, the list of blocks and the table of the packet order;
   ## trees and states as they are built; and the spans as they come. All but the spans are at
@@ -712,9 +734,11 @@ proc readPackets*(
   ## packet.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
-  ## - `j2CutData` when the span ends before the last packet to be read does. A block whose
-  ##   bytes are cut is kept with the bytes that are there, and so are the blocks before it in
-  ##   the packet;
+  ## - `j2CutData` when a span ends inside a packet, also when more spans follow, as nobody knows
+  ##   which packet the next one starts with, and when the spans end, or there is none, before
+  ##   the last packet to be read. A block whose bytes are cut is kept with the bytes that are
+  ##   there, and so are the blocks before it in the packet. Also for a span that is not all
+  ##   inside `data`, before any packet is read;
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
   ##   this module: T.800 sets none (B.10.7.1). Nothing of that packet is kept;
@@ -728,13 +752,18 @@ proc readPackets*(
   ##   length, and for a budget that has less charged than the storage holds.
   var
     counts: PacketCounts
-    cursor: Cursor
+    within: Cursor
   scratch.hand.questions = initQuestions(stop, budget)
   blocks.list.setLen(0)
   blocks.spans.clear()
-  result = initCursor(data, span.offset, span.len, cursor)
+  result = j2Ok
+  for span in spans:
+    if result == j2Ok:
+      result = initCursor(data, span.offset, span.len, within)
   if result == j2Ok:
-    past = span.offset
+    past = PacketPlace()
+    if spans.len > 0:
+      past.offset = spans[0].offset
     result = countPackets(components, counts, feature)
   if result == j2Ok:
     result = scratch.fit(blocks, counts, budget)
@@ -742,6 +771,6 @@ proc readPackets*(
     result = budget.charge(costMemory, counts.table)
     if result == j2Ok:
       result =
-        walkPackets(data, span, components, budget, scratch, blocks, past, feature)
+        walkPackets(data, spans, components, budget, scratch, blocks, past, feature)
       discard budget.releaseMemory(counts.table) # Charged just above.
   scratch.hand.questions = Questions() # The callback is not kept beyond the call.
