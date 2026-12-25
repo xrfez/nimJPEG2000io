@@ -16,8 +16,9 @@ type
       ## The wanted part of the image, clipped to it, on the full-size reference grid.
     reduce*: int ## Resolution levels to skip.
     output*: Rect
-      ## The region on the reduced reference grid. Empty when the region lies between its points.
-      ## The samples of a component are its `TileComponent.window`.
+      ## The region on the reference grid at the reduction. Empty when the region lies between its
+      ## points. It is not the number of samples of a component with a wider spacing, which is
+      ## its `TileComponent.window`; `pixels.refusal` refuses to write such a picture.
     tiles*: TileRange ## The tiles the region touches.
 
   TileComponent* = object ## What a request needs of one tile-component.

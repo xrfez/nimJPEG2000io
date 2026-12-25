@@ -9,10 +9,11 @@
 ## image, with the plan left unfilled on a side limit, with components of any spacing refused,
 ## with a region taken in reference-grid points for a component's samples, with its spacings
 ## swapped or rounded down, with the region left unclipped to the tile, with several tiles
-## let through, and with a bad spacing let through by `tileComponent`.
+## let through, and with a bad spacing let through by `tileComponent`. The test of spacings across
+## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
 
 import std/assertions
-import nimJPEG2000io/[budget, coding, grid, layout, tables, types]
+import nimJPEG2000io/[budget, coding, grid, layout, pixels, tables, types]
 
 const
   Unlimited = high(int64)
@@ -362,6 +363,34 @@ proc testAllSpaced() =
         doAssert tc.bounds == expected.bounds and tc.window == expected.window
         doAssert tc.windows == expected.windows
 
+proc testUnwrittenSpacings() =
+  # The plan's output is on the reference grid, so no picture with a wider spacing may be let
+  # through: its samples would not fill it.
+  const
+    dense = (1'i64, 1'i64)
+    wide = [(2'i64, 2'i64), (2'i64, 1'i64), (1'i64, 2'i64), (3'i64, 5'i64)]
+  var pictures = @[@[dense], @[dense, dense, dense]]
+  for spacing in wide:
+    pictures.add @[spacing]
+    pictures.add @[spacing, spacing, spacing]
+    pictures.add @[dense, spacing, spacing]
+    pictures.add @[spacing, dense, dense]
+  let styles = styled(coding(1, wave53))
+  for spacings in pictures:
+    let canvas = spaced(Offset, spacings)
+    var feature, named: J2kFeature
+    var budget = budgetOf(Unlimited)
+    var made: Plan
+    let planStatus = plan(canvas, styles, J2kOptions(), budget, made, feature)
+    let writeStatus = refusal(canvas.components, named)
+    if spacings == @[dense] or spacings == @[dense, dense, dense]:
+      doAssert planStatus == j2Ok and writeStatus == j2Ok,
+        "1 by 1 is built: " & $spacings
+    else:
+      doAssert (planStatus == j2UnsupportedFeature and feature == j2fSubsampling) or
+        (writeStatus == j2UnsupportedFeature and named == j2fSubsampling),
+        "Spacings let through: " & $spacings
+
 proc testWidestSpacing() =
   let styles = styled(coding(1, wave53))
   const image = Rect(x0: 250, y0: 250, x1: 520, y1: 520)
@@ -633,6 +662,7 @@ testSpacings()
 testSpacedBands()
 testNoSample()
 testAllSpaced()
+testUnwrittenSpacings()
 testWidestSpacing()
 testTiledExample()
 testReducedCost()
