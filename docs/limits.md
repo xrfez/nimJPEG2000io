@@ -137,8 +137,9 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   kept a decode busy for 23 seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
-times channels, after `reduce` and `region`. `maxWidth` and `maxHeight` bound the size the file claims, also
-when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a whole program.
+times channels, after `reduce` and `region`, counted in pixels: a picture whose components are all spaced 2 by
+2 has a quarter as many as its points. `maxWidth` and `maxHeight` bound the size the file claims in points
+(`info.image`), also when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a whole program.
 
 Leave `maxWork` at its default, unless you raise `maxSamples` above its own: then set `maxWork` to 64 times
 your `maxSamples`, as the defaults are. Whole pictures took up to 28 units a sample at 8 bits and 52 at 16

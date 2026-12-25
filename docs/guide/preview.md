@@ -1,7 +1,8 @@
 # A small preview, or a part of a large picture
 
 `reduce` halves the width and height that many times. `region` picks a rectangle, given in pixels of the
-full picture, from its top left corner. Both work together, and neither needs the whole picture in memory.
+full picture, from its top left corner; when `info.pixelSpacing` is above 1, in the points of `info.image`
+instead. Both work together, and neither needs the whole picture in memory.
 The comments show what the program prints when `photo.jp2` is `tests/fixtures/rgb53.jp2`.
 
 ```nim
@@ -51,6 +52,7 @@ yourself.
 - The region starts outside the picture, has a negative number, or has only one of width and height 0:
   `j2InvalidRequest`. All four 0 is the whole picture. A region past the right or lower edge is cut to the
   picture.
-- A region narrower or lower than 2 to the power of `reduce` can hold no pixel: the status is `j2Ok`, and
-  `outputSize` and `written` are 0.
+- A region narrower or lower than `info.pixelSpacing` times 2 to the power of `reduce` can hold no pixel:
+  the status is `j2Ok`, and `outputSize` and `written` are 0. `pixelSpacing` is 1 unless every component of
+  the file is spaced wider.
 - The file claims a size past `maxWidth` or `maxHeight`: refused, however small the view.
