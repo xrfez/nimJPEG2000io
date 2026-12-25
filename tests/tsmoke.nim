@@ -1,9 +1,30 @@
-## The package's public entry point compiles and answers.
+## The package's public entry point compiles and answers: a first user, who sees nothing but
+## `import nimJPEG2000io`, asks about the worked example of T.800 J.10.
+## Without the calls it does not compile; seen to fail with the sample sizes swapped.
 
 import nimJPEG2000io
 
+const Example = [
+  0xFF'u8, 0x4F, 0xFF, 0x51, 0, 0x29, 0, 0, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 7, 1, 1, 0xFF, 0x5C, 0, 7,
+  0x40, 0x40, 0x48, 0x48, 0x50, 0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 1, 4, 4, 0, 1, 0xFF,
+  0x90, 0, 10, 0, 0, 0, 0, 0, 0x1E, 0, 1, 0xFF, 0x93, 0xC7, 0xD4, 0x0C, 1, 0x8F, 0x0D,
+  0xC8, 0x75, 0x5D, 0xC0, 0x7C, 0x21, 0x80, 0x0F, 0xB1, 0x76, 0xFF, 0xD9,
+]
+
 proc main*() =
-  doAssert greeting("Nim") == "Hello, Nim"
+  let peek = peekJ2k(Example)
+  doAssert peek.ok and peek.status == j2Ok, peek.describe
+  doAssert peek.info.image == J2kRect(width: 1, height: 9)
+  doAssert peek.info.wrapper == j2wCodestream
+  doAssert peek.info.components[0].depth == 8 and not peek.info.components[0].signed
+  doAssert outputSize(peek.info) == 9
+
+  let half = J2kOptions(reduce: 1)
+  doAssert outputSize(peek.info, half) == 5
+  doAssert peekJ2k(Example, half).info.output.height == 5
+
+  doAssert peekJ2k([1'u8, 2, 3]).status == j2NotJpeg2000
 
 when isMainModule:
   main()

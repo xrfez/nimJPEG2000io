@@ -1,5 +1,300 @@
-## A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be trusted
+## Tells what a JPEG 2000 picture is, from its headers: size, components, channels and colour, and
+## whether this version decodes it. Reads from memory: a bare codestream, a JP2 file, or a JPX file
+## whose first picture is given as in a JP2 file.
+##
+## No call raises, on any input. A `J2kResult` says how a call ended.
 
-proc greeting*(name: string): string =
-  ## The greeting for `name`.
-  "Hello, " & name
+import
+  nimJPEG2000io/
+    [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile, types]
+
+export
+  types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kWrapper,
+  types.J2kColourKind, types.J2kSpan, types.J2kColourSpace, types.J2kComponent,
+  types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel, types.J2kInfo,
+  types.J2kResult, types.DefaultMaxWidth, types.DefaultMaxHeight,
+  types.DefaultMaxSamples, types.DefaultMaxBytes, types.DefaultMaxWork, types.ok,
+  types.describe
+
+const
+  # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
+  MotionBrand = 0x6D6A_7032'u32 # 'mjp2'
+  SimpleMotionBrand = 0x6D6A_3273'u32 # 'mj2s'
+  HighThroughputBrand = 0x6A70_6820'u32 # 'jph '
+
+type Prepared = object
+  ## What the headers of a file say, and the request planned from them.
+  budget: Budget
+  wrapper: Wrapper
+  canvas: Canvas ## Without components until SIZ was read.
+  styles: CodingSet
+  header: MainHeader
+  index: PartIndex
+  channels: Channels
+  plan: Plan
+  format: PixelFormat
+
+func note(
+    r: var J2kResult, status: J2kStatus, feature = j2fUnspecified, marker = 0'u16
+) =
+  ## Records how a step ended. The first failure stays.
+  if r.status == j2Ok and status != j2Ok:
+    r.status = status
+    r.marker = marker
+    if status == j2UnsupportedFeature:
+      r.feature = feature
+
+func rect(r: Rect): J2kRect =
+  J2kRect(x: r.x0, y: r.y0, width: r.x1 - r.x0, height: r.y1 - r.y0)
+
+proc chargeList(budget: var Budget, count, recordSize: int64): J2kStatus =
+  ## Pays for a list. No product overflows: each entry is backed by bytes of the file.
+  budget.charge(costMemory, count * recordSize)
+
+func brandFeature(wrapper: Wrapper): J2kFeature =
+  ## Names what a file is that does not claim to be a JP2 file.
+  if wrapper.form == j2wJpx:
+    result = j2fJpx
+  else:
+    case wrapper.brand
+    of MotionBrand, SimpleMotionBrand:
+      result = j2fMotionJpeg2000
+    of HighThroughputBrand:
+      result = j2fHighThroughput
+    else:
+      result = j2fUnspecified
+
+proc tellColour(colour: Colour, budget: var Budget, info: var J2kInfo): J2kStatus =
+  ## Copies the one colour that the wrapper keeps, but of a profile only its place.
+  result = j2Ok
+  if colour.kind != ckNone:
+    result = budget.chargeList(1, sizeof(J2kColourSpace))
+    if result == j2Ok:
+      let kind =
+        if colour.kind == ckProfile:
+          j2cIcc
+        else:
+          case colour.number
+          of 16: j2cSrgb
+          of 17: j2cGrey
+          of 18: j2cSycc
+          else: j2cUnknown
+      # The profile is an empty span for a number, and the number zero for a profile.
+      info.colourSpaces =
+        @[J2kColourSpace(kind: kind, enumCs: colour.number, iccProfile: colour.profile)]
+
+proc readWrapper(made: var Prepared, data: openArray[byte], r: var J2kResult) =
+  let status = unwrap(data, made.budget, made.wrapper)
+  r.note(status, made.wrapper.brandFeature)
+  r.info.wrapper = made.wrapper.form
+  r.info.image =
+    J2kRect(width: made.wrapper.header.width, height: made.wrapper.header.height)
+  r.note tellColour(made.wrapper.colour, made.budget, r.info)
+
+proc tellCanvas(canvas: Canvas, budget: var Budget, info: var J2kInfo): J2kStatus =
+  ## Copies what SIZ says. `canvas` is valid.
+  info.image = canvas.image.rect
+  info.firstTile = J2kRect(
+    x: canvas.tileX, y: canvas.tileY, width: canvas.tileWidth, height: canvas.tileHeight
+  )
+  var tiles: TileRange
+  result = tilesTouched(canvas, canvas.image, tiles)
+  if result == j2Ok:
+    # The first tile holds the image's first point, so the image touches all of them.
+    info.tilesAcross = tiles.indices.x1
+    info.tilesDown = tiles.indices.y1
+    result = budget.chargeList(canvas.components.len, sizeof(J2kComponent))
+  if result == j2Ok:
+    info.components = newSeqOfCap[J2kComponent](canvas.components.len)
+    for component in canvas.components:
+      info.components.add J2kComponent(
+        depth: component.precision,
+        signed: component.signed,
+        xSpacing: component.dx,
+        ySpacing: component.dy,
+      )
+
+proc readMain(made: var Prepared, data: openArray[byte], r: var J2kResult) =
+  ## Reads the main header, and tells what it says as far as it goes.
+  let status = readMainHeader(
+    data, made.wrapper.codestream, made.budget, made.canvas, made.styles, made.header
+  )
+  r.note(status, made.header.feature, made.header.marker)
+  if made.canvas.components.len > 0:
+    r.note tellCanvas(made.canvas, made.budget, r.info)
+  if made.styles.main.hasCod:
+    r.info.mainLevels = made.styles.main.cod.coding.levels
+    r.info.mainLayers = int64(made.styles.main.cod.packets.layers)
+
+proc tellChannels(
+    made: var Prepared,
+    data: openArray[byte],
+    info: var J2kInfo,
+    feature: var J2kFeature,
+): J2kStatus =
+  ## Lists the channels. Their charge goes over to `info` with them.
+  result =
+    readChannels(data, made.wrapper, made.canvas, made.budget, made.channels, feature)
+  info.channels = move(made.channels.definitions)
+
+proc layOutPixels(
+    made: var Prepared, info: var J2kInfo, feature: var J2kFeature
+): J2kStatus =
+  ## Works out where the channels lie in the caller's buffer, also for a picture that was
+  ## refused or a request that was not valid: that has an output of no pixels.
+  let count = made.channels.sources.len
+  let scratch = int64(count) * sizeof(Component)
+  # The layout keeps one list of the channels, and the caller gets another.
+  result = made.budget.chargeList(count, 2 * sizeof(J2kOutputChannel))
+  if result == j2Ok:
+    result = made.budget.charge(costMemory, scratch)
+  if result == j2Ok:
+    var formats = newSeqOfCap[Component](count)
+    for source in made.channels.sources:
+      # A channel of a palette has the depth and sign of its column.
+      var channel = made.canvas.components[source.component]
+      channel.precision = source.depth
+      channel.signed = source.signed
+      formats.add channel
+    result = pixelFormat(made.plan.output, formats, made.budget, made.format)
+    if result == j2Ok and made.format.totalBytes > int64(high(int)):
+      result = j2LimitReached # On a 32-bit computer no buffer is that long.
+    if result == j2Ok:
+      result = refusal(formats, feature)
+    discard made.budget.releaseMemory(scratch) # Charged above.
+  info.outputChannels = made.format.channels
+  info.pixelStride = made.format.pixelStride
+
+proc planRequest(
+    made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
+) =
+  ## Goes on from a canvas: channels, plan, pixel layout, and what each stage refuses.
+  var channelFeature, feature: J2kFeature
+  let channels = made.tellChannels(data, r.info, channelFeature)
+  if channels != j2UnsupportedFeature:
+    r.note channels
+  var planned = plan(made.canvas, made.styles, options, made.budget, made.plan, feature)
+  if options.reduce > r.info.mainLevels:
+    # The plan names what it refuses before it looks at the levels, and it goes by those of
+    # the tile, which can have more than the bound that `J2kOptions.reduce` promises.
+    made.plan = Plan()
+    if planned == j2Ok:
+      planned = j2InvalidRequest
+  r.note(planned, feature)
+  r.info.output = made.plan.output.rect
+  r.note(channels, channelFeature)
+  let pixels = made.layOutPixels(r.info, feature)
+  r.note(pixels, feature)
+  if r.ok:
+    let tiles = checkTiles(
+      made.canvas, made.styles, made.index, made.plan, made.format, made.budget, feature
+    )
+    r.note(tiles, feature)
+
+proc prepare(
+    made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
+) =
+  ## Reads the headers and plans the request, for a peek to tell and a decode to start from.
+  ## `r` gets the status, and the information as far as the headers could be read.
+  ##
+  ## The first failure counts, in this order: the limits, the wrapper, the main header, the
+  ## tile-parts, the channels' boxes, the plan, then what is not built of the channels, of the
+  ## pixels, of the output and of the tiles, and their memory. Only a cut or a fault among the
+  ## tile-parts waits until the end: what stands before it can be decoded, unless one of the
+  ## others is in the way.
+  var limits: J2kLimits
+  r.note limitsInForce(options, limits)
+  if r.ok:
+    # Only a negative limit fails.
+    discard initBudget(limits.maxBytes, limits.maxWork, limits.maxSamples, made.budget)
+    made.readWrapper(data, r)
+  if r.ok:
+    made.readMain(data, r)
+  # Without a first SOT this ends at once, and what stood in its way has been noted.
+  let parts = readParts(
+    data, made.wrapper.codestream, made.canvas, made.header, made.budget, made.styles,
+    made.index,
+  )
+  if parts notin {j2CutData, j2BadHeader}:
+    r.note(parts, made.index.feature, made.index.marker)
+  if made.canvas.components.len > 0:
+    made.planRequest(data, options, r)
+  r.note(parts, marker = made.index.marker)
+  if made.wrapper.cut:
+    r.note j2CutData
+
+proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises: [].} =
+  ## Reads the headers in `data` and tells what the picture is and what `options` ask of it. No
+  ## sample is decoded, nothing is allocated for samples, and `data` is not kept.
+  ##
+  ## The status is what a decode would end with as far as the headers show it: `j2Ok`, or the
+  ## first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
+  ## a limit of `options`. `info` is filled in either case, as far as the headers could be read.
+  ## `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or
+  ## damaged. They are told when nothing else is in the way.
+  ##
+  ## The lists in `info` are copies, and count towards `maxBytes`.
+  var made: Prepared
+  result = J2kResult()
+  made.prepare(data, options, result)
+
+func standIn(info: J2kInfo, canvas: var Canvas, styles: var CodingSet): J2kStatus =
+  ## Makes the simplest picture of the size and levels in `info`: one component in one tile.
+  let image = info.image
+  var right, lower = 0'i64
+  result = checkedAdd(image.x, image.width, right)
+  if result == j2Ok:
+    result = checkedAdd(image.y, image.height, lower)
+  if result == j2Ok and info.mainLevels notin 0'i64 .. int64(MaxDecompositionLevels):
+    result = j2InvalidRequest
+  if result == j2Ok:
+    canvas = Canvas(
+      image: Rect(x0: image.x, y0: image.y, x1: right, y1: lower),
+      tileX: image.x,
+      tileY: image.y,
+      tileWidth: image.width,
+      tileHeight: image.height,
+      components: @[Component(dx: 1, dy: 1, precision: 8)],
+    )
+    styles.main = CodingHeader(
+      hasCod: true,
+      cod: Cod(coding: CodingParams(levels: info.mainLevels, wavelet: wave53)),
+      hasQuant: true,
+      quant: Quantisation(kind: quantNone, count: 1 + 3 * info.mainLevels),
+    )
+
+func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
+  ## Returns the bytes that a decode with `options` writes: rows from top to bottom without
+  ## padding, `info.pixelStride` bytes a pixel. `info` is from a peek, which may have had other
+  ## options.
+  ##
+  ## Returns 0 when no pixels would come of it: the region or reduction is not valid for the
+  ## picture or holds no sample, a limit is negative, the picture passes `maxWidth`,
+  ## `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives
+  ## `j2LimitReached`), or the peek did not get as far as the channels.
+  ## Whether the picture is decoded at all is not judged here: one that a peek refuses for a
+  ## feature has a size too. Nor are tiles or components with fewer levels than
+  ## `info.mainLevels`: a peek with the same options tells.
+  var
+    limits: J2kLimits
+    budget: Budget
+    canvas: Canvas
+    styles: CodingSet
+    request: Plan
+    format: PixelFormat
+    feature: J2kFeature
+  result = 0
+  var status = limitsInForce(options, limits)
+  if status == j2Ok:
+    status = initBudget(0, high(int64), limits.maxSamples, budget)
+  if status == j2Ok:
+    status = standIn(info, canvas, styles)
+  if status == j2Ok:
+    status = plan(canvas, styles, options, budget, request, feature)
+  if status == j2Ok:
+    var channels = newSeqOfCap[Component](info.outputChannels.len)
+    for channel in info.outputChannels:
+      channels.add Component(precision: channel.depth, signed: channel.signed)
+    status = pixelFormat(request.output, channels, budget, format)
+  if status == j2Ok and format.totalBytes <= int64(high(int)):
+    result = int(format.totalBytes)
