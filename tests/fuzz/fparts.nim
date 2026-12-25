@@ -102,7 +102,7 @@ proc checkTiles(r: Outcome) {.raises: [].} =
   doAssert chained == r.index.parts.len
   for i, own in r.styles.tiles:
     doAssert r.index.find(own.id) >= 0, "styles of a tile without a part"
-    doAssert own.header.hasCod or own.header.hasQuant
+    doAssert own.header.hasSettings
     doAssert i == 0 or r.styles.tiles[i - 1].id < own.id, "styles out of order"
 
 proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
