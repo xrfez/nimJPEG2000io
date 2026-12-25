@@ -3,7 +3,19 @@
 # See README.md in this folder. tests/tcontainer.nim keeps it in step with .github/workflows/ci.yml.
 FROM ubuntu:24.04
 
+# The compiler, from nim-lang.org, and when that does not answer from the Nim project's build archive
+# on GitHub. .github/workflows/ci.yml holds the same values (tests/tcontainer.nim).
+# For the next version:
+#   NIM_NIGHTLY: the tag of the release of github.com/nim-lang/nightlies/releases that is built
+#     from the commit of the Nim tag v<version>; it holds nim-<version>-* files.
+#   NIM_SHA256_*: the SHA-256 GitHub states beside each file of that release.
+#   NIM_ORG_TAR_SHA256_LINUX_X64: nim-lang.org/download/nim-<version>-linux_x64.tar.xz, checked
+#     against the .sha256 file beside it, then `xz -dc <file> | sha256sum` (the .tar inside).
 ARG NIM_VERSION=2.4.4
+ARG NIM_NIGHTLY=2026-12-14-devel-fb70e19b9ad56e973408e95ddbf90eced9c41ce9
+ARG NIM_ORG_TAR_SHA256_LINUX_X64=323cec05a71c11b9adfc4500ab4e035bf9e0b92d33b001877ae55deccacf0839
+ARG NIM_SHA256_LINUX_X64=d832b49a141559b9b76a5ebe42e9d29914c8ebf3b7511cb91af0f38798354c02
+ARG NIM_SHA256_LINUX_ARM64=54c5ca81ae7a6f5386755b5557e93eb21748dbaf14f13b8b81536d18c63517b4
 ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -14,11 +26,30 @@ RUN apt-get update -qq \
       build-essential ca-certificates curl git xz-utils clang libclang-rt-18-dev python3 \
  && rm -rf /var/lib/apt/lists/*
 
-# Nim from nim-lang.org's release archive (x86-64 or arm64).
+# Nim for x86-64 or arm64. A wrong checksum ends the build; only a failed download goes on to the
+# second place. arm64 has no checksum of nim-lang.org's archive here, so it takes GitHub's only.
 RUN arch=$(dpkg --print-architecture) \
- && case "$arch" in amd64) a=linux_x64 ;; arm64) a=linux_arm64 ;; *) echo "no Nim archive for $arch" >&2; exit 1 ;; esac \
- && curl -fsSL -o /tmp/nim.tar.xz "https://nim-lang.org/download/nim-${NIM_VERSION}-${a}.tar.xz" \
- && mkdir -p /opt/nim && tar -xJf /tmp/nim.tar.xz -C /opt/nim --strip-components=1 && rm /tmp/nim.tar.xz
+ && case "$arch" in \
+      amd64) a=linux_x64 org=$NIM_ORG_TAR_SHA256_LINUX_X64 sum=$NIM_SHA256_LINUX_X64 ;; \
+      arm64) a=linux_arm64 org= sum=$NIM_SHA256_LINUX_ARM64 ;; \
+      *) echo "no Nim archive for $arch" >&2; exit 1 ;; \
+    esac \
+ && f=/tmp/nim.tar.xz \
+ && get() { \
+      for try in 1 2 3; do \
+        curl -fsSL --connect-timeout 20 --max-time 300 -o "$f" "$1" && return 0; \
+        sleep 5; \
+      done; \
+      return 1; \
+    } \
+ && if [ -n "$org" ] && get "https://nim-lang.org/download/nim-${NIM_VERSION}-${a}.tar.xz"; then \
+      got=$(xz -dc "$f" | sha256sum) \
+      && { [ "${got%% *}" = "$org" ] || { echo "wrong checksum: nim-lang.org" >&2; exit 1; }; }; \
+    else \
+      get "https://github.com/nim-lang/nightlies/releases/download/${NIM_NIGHTLY}/nim-${NIM_VERSION}-${a}.tar.xz" \
+      && echo "$sum  $f" | sha256sum --check --strict -; \
+    fi \
+ && mkdir -p /opt/nim && tar -xJf "$f" -C /opt/nim --no-same-owner --strip-components=1 && rm "$f"
 ENV PATH=/opt/nim/bin:$PATH
 
 # nph, the formatter: `nim fmt`, and the test that checks the formatting. On x86-64 only: the archive
