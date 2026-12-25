@@ -176,8 +176,6 @@ const Refused = {
   "rgb97tiles": j2fMultipleTiles,
   "grey53offset": j2fMultipleTiles,
   "grey97offset": j2fMultipleTiles,
-  "rgb53layers": j2fMultipleLayers,
-  "rgb97layers": j2fMultipleLayers,
   "rgb53lrcp": j2fMultipleTiles,
   "rgb97lrcp": j2fMultipleTiles,
   "rgb53rlcp": j2fMultipleTiles,
@@ -194,7 +192,6 @@ const Refused = {
   "rgb53sub2x1": j2fSubsampling,
   "rgb53sub1x2": j2fSubsampling,
   "rgb53all2x2": j2fSubsampling,
-  "mixed53": j2fMultipleLayers,
   "mixed53sub": j2fSubsampling,
   "rgb53tpr": j2fMultipleTiles,
   "rgb53tpl": j2fMultipleTiles,
@@ -216,7 +213,7 @@ const Refused = {
   "grey53resettermall": j2fTermAll,
   "grey53sop": j2fSop,
   "grey53eph": j2fEph,
-  "grey53sopeph": j2fMultipleLayers,
+  "grey53sopeph": j2fSop,
   "grey53sopephtiles": j2fMultipleTiles,
   "grey53ppm": j2fMultipleTiles,
   "grey53ppt": j2fMultipleTiles,
@@ -755,9 +752,7 @@ proc orderOfFaults() =
   let layered = Coding[0 .. 6] & "\x02" & transformed[8 .. ^1]
   (siz(1, 9, @[Grey8]) & Quantisation & layered & Tile).expect(j2BadHeader)
   let onlyLayers = Coding[0 .. 6] & "\x02" & Coding[8 .. ^1]
-  (siz(1, 9, @[Grey8]) & Quantisation & onlyLayers & Tile).expect(
-    j2UnsupportedFeature, j2fMultipleLayers
-  )
+  (siz(1, 9, @[Grey8]) & Quantisation & onlyLayers & Tile).expect(j2Ok)
   # A box that cannot be read stops more than a feature does.
   file(box("cdef", "\x00"), two).expect(j2BadBox)
   # A request that is not valid comes before what is not built.

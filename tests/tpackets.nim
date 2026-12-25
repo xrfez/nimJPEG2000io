@@ -408,13 +408,9 @@ proc testRefusals() =
   var names: set[J2kFeature]
   names.incl refused(
     proc(s: var Style) =
-      s.packets.layers = 2
-  )
-  doAssert names == {j2fMultipleLayers}
-  names.incl refused(
-    proc(s: var Style) =
       s.packets.sop = true
   )
+  doAssert names == {j2fSop}
   names.incl refused(
     proc(s: var Style) =
       s.packets.eph = true

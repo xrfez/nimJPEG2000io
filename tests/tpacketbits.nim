@@ -477,3 +477,20 @@ block treeMemory:
   doAssert releaseTree(tree, b) == j2Ok
   doAssert charge(b, costMemory, 24 * nodeBytes) == j2Ok,
     "release returns all node bytes"
+
+block rootToldBefore:
+  # Two zero bits of the root were read before there was a tree. What is left of the value 3 is a
+  # zero and a one, and then a one for the leaf.
+  var
+    b = makeBudget()
+    bits: Bits
+    tree: Tree
+    value = -1
+  let data = pack([false, true, true])
+  tree.raiseRoot(2) # Without nodes there is no root, and nothing happens.
+  doAssert initTree(2, 1, b, tree) == j2Ok
+  tree.raiseRoot(2)
+  tree.raiseRoot(1) # Less than is known.
+  openBits(data, bits)
+  doAssert readValue(bits, tree, data, 0, 10, b, value) == j2Ok
+  doAssert value == 3, "The root goes on from what it was told: " & $value
