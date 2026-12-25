@@ -45,6 +45,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette.
 - `tile.nim` asks each stage of a tile for what it refuses, and adds up the memory they hold together.
+- `decode.nim` runs the stages of a tile, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
 
 ## The order of the stages
 `peekJ2k` runs these, each on the records the ones before it filled:
@@ -58,6 +59,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 7. `pixels.nim`: how the channels lie in the caller's buffer.
 8. `tile.nim`: what the output, the packets, their order and the coding passes refuse, and whether the memory
    a tile takes is within the limit. Each stage counts its own memory; only the sum is made here.
+   Components of different wavelets are refused here, because `output.nim` takes one sample type.
 
 A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
 the headers go. The status is the first failure, in the order of the list, with two exceptions. A channel

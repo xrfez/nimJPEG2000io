@@ -8,15 +8,25 @@ import
   ]
 
 const
-  TileUnsupportedFeatures* = {j2fMultipleTileParts}
-    ## What `checkTiles` refuses of its own: the packets are read from one piece of the file.
+  TileUnsupportedFeatures* = {j2fMultipleTileParts, j2fCoc}
+    ## What `checkTiles` refuses of its own: the packets are read from one piece of the file, and
+    ## `emit` takes one sample type, so components that differ in their wavelet are not written.
+    ## `j2fCoc` only for those: any other setting of a single component is decoded.
   SampleBytes = sizeof(int64)
 
 static:
-  doAssert sizeof(float64) == SampleBytes # Both wavelets count in samples of this size.
+  # Both wavelets count in samples of this size, and their records are of one size.
+  doAssert sizeof(float64) == SampleBytes
+  doAssert sizeof(WaveScratch[float64]) == sizeof(WaveScratch[int64])
 
 func empty(r: Rect): bool =
   r.x0 >= r.x1 or r.y0 >= r.y1
+
+func recordBytes*(canvas: Canvas): int64 {.raises: [].} =
+  ## Counts the memory of the records that decoding a tile keeps for each component: what the
+  ## request needs of it, and the `WaveScratch` around its planes.
+  # A codestream has at most 16384 components, and each stands in a list already.
+  int64(canvas.components.len) * (sizeof(TileComponent) + sizeof(WaveScratch[int64]))
 
 func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
   ## Adds the bytes of the planes that the wavelet of one component works in.
@@ -81,6 +91,16 @@ proc checkParts(index: PartIndex, tile: int64, feature: var J2kFeature): J2kStat
     feature = j2fMultipleTileParts
     result = j2UnsupportedFeature
 
+func checkWavelets(
+    components: openArray[TileComponent], feature: var J2kFeature
+): J2kStatus =
+  ## Refuses components of different wavelets, which only a COC can bring.
+  result = j2Ok
+  for tc in components:
+    if tc.style.coding.wavelet != components[0].style.coding.wavelet:
+      feature = j2fCoc
+      result = j2UnsupportedFeature
+
 proc checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
   ## Asks the packet order and the coding passes for what they refuse.
   # Each looks at the style before it charges anything, so with a budget of nothing a style
@@ -100,6 +120,23 @@ proc checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
   if result != j2UnsupportedFeature:
     result = j2Ok
 
+proc tileComponents*(
+    plan: Plan,
+    canvas: Canvas,
+    styles: CodingSet,
+    tile: int64,
+    budget: var Budget,
+    components: var openArray[TileComponent],
+    feature: var J2kFeature,
+): J2kStatus {.raises: [].} =
+  ## Fills `components`, one for each of `canvas`, with what the plan needs of those of `tile`.
+  ## Charges and returns what `tileComponent` does, for the first one that fails.
+  result = j2Ok
+  for i in 0 ..< components.len:
+    if result == j2Ok:
+      result =
+        plan.tileComponent(canvas, styles, tile, i, budget, components[i], feature)
+
 proc checkTile(
     canvas: Canvas,
     styles: CodingSet,
@@ -114,15 +151,13 @@ proc checkTile(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Fills `components` with those of `tile`, asks each stage, and counts the tile's memory.
-  result = j2Ok
-  for i in 0 ..< components.len:
-    if result == j2Ok:
-      result =
-        plan.tileComponent(canvas, styles, tile, i, budget, components[i], feature)
+  result = plan.tileComponents(canvas, styles, tile, budget, components, feature)
   if result == j2Ok:
     result = refusal(
       canvas.components, channels.sources, components[0].style.transform, feature
     )
+  if result == j2Ok:
+    result = checkWavelets(components, feature)
   if result == j2Ok:
     result = index.checkParts(tile, feature)
   if result == j2Ok:
@@ -148,7 +183,7 @@ proc checkTiles*(
   ##
   ## Tiles are decoded one after the other, so the largest one counts. These are alive
   ## together until its pixels are written, and added up:
-  ## - what the request needs of each component (`TileComponent`), which is made here too;
+  ## - the records of `recordBytes`. The list of what the request needs is made here too;
   ## - what `packetMemory` counts: the list of blocks, and the tag trees and block states of the
   ##   largest precinct. The table of the packet order is in that count, though it is given back
   ##   before the planes are made: 8 bytes for each component and resolution;
@@ -175,7 +210,7 @@ proc checkTiles*(
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
   ## sources and for a source whose component is not there.
-  let held = int64(canvas.components.len) * sizeof(TileComponent)
+  let held = recordBytes(canvas)
   if held == 0 or channels.sources.len == 0:
     result = j2InvalidRequest
   else:
