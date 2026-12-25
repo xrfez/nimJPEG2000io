@@ -1,6 +1,6 @@
 ## libFuzzer target for the channel boxes. Nine bytes of options come first: the work limit,
 ## the memory limit in units of 64 bytes, how the codestream is wrapped with the boxes that
-## are there, the number of components, a depth and sign for them, and the lengths of pclr,
+## are there and whether the file is cut, the number of components, a depth and sign for them, and the lengths of pclr,
 ## cmap and cdef in the bytes that remain, and the enumerated number of the colour. cdef
 ## also gets what is left after its length. opct, if there, gets all that follows cmap.
 ##
@@ -36,6 +36,7 @@ func wrapper(data: openArray[byte]): Wrapper =
   ## Spans that lie one after another behind the options, each inside the data.
   result = Wrapper(
     form: J2kWrapper(data[2] and 3),
+    cut: (data[2] and 128) != 0,
     colour: Colour(kind: ckEnumerated, number: uint32(data[8])),
   )
   var offset = int64(Options)
@@ -91,7 +92,8 @@ proc check(
     feature: J2kFeature
   doAssert initBudget(memory, work, 0, budget) == j2Ok
   result = readChannels(data, wrapper, canvas, budget, channels, feature)
-  doAssert result in {j2Ok, j2UnsupportedFeature, j2BadBox, j2LimitReached}
+  doAssert result in {j2Ok, j2UnsupportedFeature, j2BadBox, j2CutData, j2LimitReached}
+  doAssert result != j2CutData or (wrapper.cut and wrapper.form == j2wJpx)
   if result == j2UnsupportedFeature:
     doAssert feature in ChannelsUnsupportedFeatures
   else:

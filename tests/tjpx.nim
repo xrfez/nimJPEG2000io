@@ -11,7 +11,8 @@
 ## resolution that a cref stands for. Of a file that ends behind its codestream, each removed
 ## alone: a cut box and a part of a box header there, a header box that is cut in a box of its
 ## own or between two, that of the layer and that of the codestream, a cut box that is passed
-## over, and the cut and the form that turn a bad box of the channels into cut data.
+## over, and the cut and the form that turn a bad box of the channels into cut data. Also the
+## whole boxes of a cut jpch, and of a cut jplh, left out.
 
 import std/[assertions, strutils]
 import nimJPEG2000io
@@ -651,6 +652,14 @@ block cutBehind:
   sweep(
     noImageHeader, neither, refusedFrom = neither[0].len, knownFrom = neither[0].len
   )
+  # The boxes read whole of a header that is cut count.
+  var wrapper: Wrapper
+  for (kind, own) in [("jpch", Palette & Mapping), ("jplh", Definitions)]:
+    let file = before & box(kind, own & Label)
+    doAssert file[0 .. ^2].unwrapped(wrapper) == j2Ok and wrapper.cut, kind
+    doAssert wrapper.palette.recorded == (kind == "jpch"), kind
+    doAssert wrapper.componentMap.recorded == (kind == "jpch"), kind
+    doAssert wrapper.channelDefinitions.recorded == (kind == "jplh"), kind
 
 block cutWithoutLength:
   # Boxes that run to the end of the file seem whole until one in them is cut.
