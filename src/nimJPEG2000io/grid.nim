@@ -8,8 +8,6 @@ const
   MaxTiles = 65_535'i64
   MaxComponents = 16_384
   MaxDecompositionLevels* = 32 ## T.800 Table A.15 limit for Part 1.
-  GridUnsupportedFeatures* = {}
-    ## All Part 1 precinct and code-block sizes are supported.
 
 type
   Rect* = object ## Half-open bounds in the coordinate system of the operation.
