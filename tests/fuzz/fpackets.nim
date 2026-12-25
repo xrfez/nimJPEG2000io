@@ -1,7 +1,7 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
-## the tile, its components, levels, block and precinct sizes, the bit-planes, the number of
-## layers, the packet style, the request, the limits, the question that `stop` answers with true
-## and where the packets end. The rest are the packets.
+## the tile, its components, levels, block and precinct sizes, the wavelet, the block style, the
+## bit-planes, the number of layers, the packet style, the request, the limits, the question that
+## `stop` answers with true and where the packets end. The rest are the packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold

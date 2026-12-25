@@ -44,14 +44,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # `get` succeeds only with a whole file of the right checksum, so nothing else is unpacked: a
-      # failure at nim-lang.org goes on to GitHub, one there ends the job. A download slower than
-      # 10 kB/s for 30 s is given up, so three tries at a place that stalls take about two minutes.
+      # failure at nim-lang.org goes on to GitHub, one there ends the job. A try that stays below
+      # 10 kB/s for 30 seconds is given up, so three at a place that stalls take about two minutes.
+      # `get` sets no other limit on the time: a slow line that works may finish.
       - name: Nim
         run: |
           a=linux_x64 f="$RUNNER_TEMP/nim.tar.xz"
           get() {
             for try in 1 2 3; do
-              if curl -fsSL --connect-timeout 20 --speed-limit 10000 --speed-time 30 --max-time 300 -o "$f" "$1"; then
+              if curl -fsSL --connect-timeout 20 --speed-limit 10000 --speed-time 30 -o "$f" "$1"; then
                 echo "$NIM_SHA256_LINUX_X64  $f" | sha256sum --check --strict - && return 0
                 echo "::warning::wrong checksum: $1"
                 return 1
@@ -119,7 +120,7 @@ jobs:
           f="$dir/nim.zip"
           get() {
             for try in 1 2 3; do
-              if curl -fsSL --connect-timeout 20 --speed-limit 10000 --speed-time 30 --max-time 300 -o "$f" "$1"; then
+              if curl -fsSL --connect-timeout 20 --speed-limit 10000 --speed-time 30 -o "$f" "$1"; then
                 echo "$NIM_SHA256_WINDOWS_X64 *$f" | sha256sum --check --strict - && return 0
                 echo "::warning::wrong checksum: $1"
                 return 1
