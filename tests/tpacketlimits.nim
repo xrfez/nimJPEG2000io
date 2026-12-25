@@ -5,8 +5,10 @@
 ## clearing of either tree and of the states. Also: the walk left unbounded at a reduced size,
 ## and `packetMemory` counting the precincts of the resolutions that are not read. Also: the
 ## list left out of the count or counted for one precinct alone; either term of the check for
-## another budget, and that check in `release`; keeping a larger scratch, or a list of another
-## size, for the next tile; and keeping what a failed build had allocated.
+## another budget, and that check in either `release`; the bytes of the spans left out of the
+## check before a tile; keeping a larger scratch, or a list of another size, for the next tile;
+## using the trees of a precinct again for one of as many blocks in other rows and columns; and
+## keeping what a failed build had allocated.
 
 import std/[assertions, strutils]
 import
@@ -352,6 +354,12 @@ proc read(reader: var Reader, tile: Tile): J2kStatus =
 proc held(reader: Reader): int64 =
   Ample - reader.budget.freeMemory
 
+func places(blocks: TileBlocks): seq[(Rect, int64)] =
+  ## Each block and where its bytes start.
+  for kept in blocks.list:
+    for part in blocks.spans.spans(kept.spec):
+      result.add (kept.bounds, part.offset)
+
 proc testStorageFollowsTheTile() =
   # A tile after a larger one holds what it would alone, also when its packets are empty and
   # build nothing.
@@ -418,6 +426,65 @@ proc testShortBudgetReleasesNothing() =
   doAssert other.freeMemory == free
   doAssert reader.scratch.release(reader.budget) == j2Ok and reader.held == 0
 
+proc testBlocksReleaseAllOrNothing() =
+  # The list and its spans are one charge: a budget that has the bytes of either, not of both,
+  # keeps what it has, and so do the blocks.
+  let stream = tile(packed(TableB5) & body(8), width = 192, height = 128)
+  var reader = Reader(budget: budgetOf())
+  doAssert reader.read(stream) == j2Ok
+  let scratchAndBlocks = reader.held
+  doAssert reader.scratch.release(reader.budget) == j2Ok
+  let
+    all = reader.held
+    spans = reader.blocks.spans.charged
+  doAssert spans > 0 and spans < all
+  for memory in [spans, all - spans, all - 1]:
+    var other = budgetOf()
+    doAssert other.charge(costMemory, memory) == j2Ok
+    let free = other.freeMemory
+    doAssert reader.blocks.release(other) == j2InvalidRequest
+    doAssert other.freeMemory == free, "Taken from a budget with " & $memory
+    doAssert reader.blocks.spans.charged == spans and reader.blocks.list.len == 2
+  # Reading again asks the same of its budget.
+  var full = Reader(budget: budgetOf())
+  doAssert full.read(stream) == j2Ok
+  full.budget = budgetOf()
+  doAssert full.budget.charge(costMemory, scratchAndBlocks - 1) == j2Ok
+  doAssert full.read(stream) == j2InvalidRequest,
+    "A budget without the bytes of the spans"
+  doAssert full.held == scratchAndBlocks - 1
+  doAssert reader.blocks.release(reader.budget) == j2Ok and reader.held == 0
+
+proc testEqualCountsOfOtherShapes() =
+  # 5 by 2 blocks and then 2 by 5: as many blocks, in trees of other rows and columns.
+  # Each packet includes the first block and the last.
+  let
+    wide = tile(
+      packed("1 1111 1111 0 0 001 0 0 110 0 0 1 111 0 0 001") & body(2),
+      width = 20,
+      height = 8,
+      blockSize = 2,
+    )
+    tall = tile(
+      packed("1 1111 1111 0 0 001 0 0 0 0 110 1 111 0 0 001") & body(2),
+      width = 8,
+      height = 20,
+      blockSize = 2,
+    )
+  for (first, second) in [(wide, tall), (tall, wide)]:
+    var
+      used = Reader(budget: budgetOf())
+      fresh = Reader(budget: budgetOf())
+    doAssert used.read(first) == j2Ok
+    doAssert used.read(second) == j2Ok and fresh.read(second) == j2Ok
+    doAssert used.held == fresh.held
+    let corner =
+      if second == wide:
+        rect(16, 4, 20, 8)
+      else:
+        rect(4, 16, 8, 20)
+    doAssert used.blocks.places == @[(rect(0, 0, 4, 4), 4'i64), (corner, 5'i64)]
+
 proc testClaims() =
   # Two bytes that claim 2^26 blocks end at the caller's limits, not in an allocation.
   let stream = tile(@[0x80'u8, 0x00], 32768, 32768, blockSize = 2)
@@ -447,3 +514,5 @@ testStorageFollowsTheTile()
 testFailedBuild()
 testAnotherBudget()
 testShortBudgetReleasesNothing()
+testBlocksReleaseAllOrNothing()
+testEqualCountsOfOtherShapes()

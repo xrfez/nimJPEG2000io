@@ -604,10 +604,17 @@ proc walkPackets(
         feature,
       )
 
+func charged(blocks: TileBlocks): int64 =
+  ## All that `release` gives back.
+  blocks.spans.charged + int64(blocks.capacity) * sizeof(TileBlock)
+
 proc release*(blocks: var TileBlocks, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the blocks and their spans and returns the charge to the budget that `readPackets`
-  ## was given.
-  result = blocks.spans.release(budget)
+  ## was given. Another budget, with less charged than that, returns `j2InvalidRequest` and
+  ## changes nothing.
+  result = budget.holds(blocks.charged)
+  if result == j2Ok:
+    result = blocks.spans.release(budget)
   if result == j2Ok:
     result = budget.releaseMemory(int64(blocks.capacity) * sizeof(TileBlock))
   if result == j2Ok:
@@ -622,8 +629,7 @@ proc fit(
   ## Drops what the storage of the tile before has beyond this tile's counts, and makes its
   ## list. Refuses, before anything is touched, a budget that the storage is not charged to.
   let wanted = int(counts.list div sizeof(TileBlock))
-  result =
-    budget.holds(scratch.shape.bytes + int64(blocks.capacity) * sizeof(TileBlock))
+  result = budget.holds(scratch.shape.bytes + blocks.charged)
   if result == j2Ok and scratch.shape.bytes > counts.precinct:
     result = scratch.release(budget)
   if result == j2Ok and blocks.capacity != wanted:
@@ -663,7 +669,8 @@ proc readPackets*(
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
   ## - `j2CutData` when the span ends before the last packet to be read does. A block whose
-  ##   bytes are cut is kept with the bytes that are there, and so are the blocks before it in the packet;
+  ##   bytes are cut is kept with the bytes that are there, and so are the blocks before it in
+  ##   the packet;
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
   ##   this module: T.800 sets none (B.10.7.1). Nothing of that packet is kept;

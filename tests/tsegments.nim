@@ -632,3 +632,21 @@ block more_passes_than_a_block_can_have:
     doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
   doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
   doAssert joint.segmentsOf(data) == @[@[5'u8], @[6'u8], @[7'u8]]
+
+block charged_is_what_the_budget_lost:
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    spec = makeBlock(64, 64, 37)
+  doAssert list.charged == 0
+  for i in 0'i64 ..< 100:
+    # The list grows on the way.
+    doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
+    doAssert budget.charge(costMemory, Ample - list.charged) == j2Ok
+    doAssert budget.charge(costMemory, 1) == j2LimitReached
+    doAssert budget.releaseMemory(Ample - list.charged) == j2Ok
+  let held = list.charged
+  list.clear()
+  doAssert list.charged == held, "`clear` keeps the storage"
+  doAssert list.release(budget) == j2Ok and list.charged == 0
+  doAssert budget.charge(costMemory, Ample) == j2Ok
