@@ -55,6 +55,9 @@ doAssert picture.written == 61 * 43 * 3 # R, G, B for each pixel, row after row
   components, as long as all have the same wavelet.
 - The code-block styles RESET, vertically causal contexts, predictable termination and segmentation symbols.
 
+The words for the parts of a file (tile, quality layer, precinct, packet order, code-block) are in
+[Words of the file](docs/limits.md#words-of-the-file).
+
 ## What is refused
 
 Several tiles or tile-parts; the other packet orders and changes of the order; subsampled components; palettes; opacity channels; channels in another order than the codestream's; regions of

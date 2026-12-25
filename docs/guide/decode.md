@@ -48,11 +48,17 @@ two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 6
 
 `info.channels` says which channel is a colour and which is opacity.
 
+## Eight bits for a screen
+
+To show a sample as 8 bits, whatever its depth: add `2^(depth-1)` when it is `signed`, then multiply by 255
+and divide by `2^depth - 1`. A 12-bit sample of 4095 gives 255, and a signed 16-bit sample of -32768 gives 0.
+
 ## What can go wrong
 
 - The file uses something that is not decoded: `written` is 0, and `describe` names it.
   `peek.ok` is false already, and `peek.info` holds what the headers told. Check that a list has entries
   before you index it.
 - The file is cut or damaged: see [A file you do not trust](untrusted.md).
-- The picture passes a limit: `outputSize` is 0. See [limits](../limits.md#what-a-hostile-file-can-cost).
+- The picture passes `maxWidth`, `maxHeight` or `maxSamples`: `outputSize` is 0. For `maxBytes` or `maxWork`
+  the size is not 0, and `written` is 0. See [limits](../limits.md#what-a-hostile-file-can-cost).
 - Every status: [the table](../limits.md#statuses).

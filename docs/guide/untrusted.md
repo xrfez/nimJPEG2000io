@@ -14,6 +14,7 @@ proc load(data: openArray[byte], seconds: int): (J2kResult, seq[byte]) =
     maxHeight: 20_000,
     maxSamples: 4_000_000 * 3,
     maxBytes: 256 * 1024 * 1024,
+    maxWork: 4_000_000 * 3 * 75, # 75 units a sample: 16-bit samples, and half as much again
     stop: proc(): bool {.gcsafe, raises: [].} =
       getMonoTime() > deadline,
   )

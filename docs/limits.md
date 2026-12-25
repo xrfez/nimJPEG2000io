@@ -17,6 +17,14 @@ A refusal has the status `j2UnsupportedFeature`, and `describe` names the featur
 A damaged file is not always noticed. JPEG 2000 has no checksum, so a changed byte often gives wrong pixels
 with the status `j2Ok`. If you must know that the bytes are whole, check a hash of your own.
 
+## Words of the file
+
+- **Tile**: a part of the picture coded on its own, with its own data. This library reads one tile.
+- **Quality layer**: a part of the coded data that adds detail to the picture. This library reads one layer.
+- **Precinct**: a rectangle of one resolution level, whose packets are kept together. Any size is read.
+- **Packet order**: the order in which the packets follow each other in the file. This library reads LRCP only.
+- **Code-block**: a small square of one band of the picture, coded on its own.
+
 ## Statuses
 
 `written` says whether there is a picture: it is 0 and your buffer is as it was, or it is the whole output.
@@ -30,7 +38,7 @@ The status says what happened.
 | `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: when only a later part of the file is damaged. | Look at `written`. Get the file again. |
 | `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2CutData` | The file ends too early. | Often, blurred or in one flat tone. | Look at `written`. Get the whole file. |
-| `j2DamagedData` | A code-block has a wrong check symbol. Only files made with segmentation symbols can tell. | Often. | Look at `written`. Show it as damaged, or reject it. |
+| `j2DamagedData` | A part of the picture fails its own check. Only some files carry such checks. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2UnsupportedFeature` | The file uses something that is not decoded. `feature` names it. | No. | Use another decoder. |
 | `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |
 | `j2LimitReached` | The picture or the work passes a limit of your options. | No. | Ask for less (`reduce`, `region`), or raise the limit if you trust the file. |
@@ -119,12 +127,17 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
   It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).
-- **Time.** `maxWork` bounds the work, in units of the library's own, not in seconds. For a deadline use
-  `stop`. It is not asked while the headers and packets are read: see [`J2kOptions.stop`](api.md).
+- **Time.** `maxWork` bounds the work, in units of the library's own, not in seconds. A unit takes 5 to 11
+  nanoseconds, measured on 2026-12-25 with `-d:release` on one desktop processor. A picture of 8 bits takes
+  about 22 units a sample, one of 16 bits about 50. With the default limit, a file of 80 kB made to be slow
+  kept a decode busy for 23 seconds. For a deadline use `stop`. It is not asked while the headers and packets
+  are read: see [`J2kOptions.stop`](api.md).
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
 times channels, after `reduce` and `region`. `maxWidth` and `maxHeight` bound the size the file claims, also
-when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a whole program.
+when you ask for a small view of it. `maxWork` is the same samples times 33 for 8 bits or 75 for 16 bits:
+22 or 50 units a sample, and half as much again. [A file you do not trust](guide/untrusted.md) is a whole
+program.
 
 ## Lossy pictures on different processors
 
@@ -134,7 +147,4 @@ wavelet uses whole numbers only.
 
 ## Keeping a `J2kDecoder`
 
-`decoder.decodeJ2k(bytes, pixels, options)` uses the memory of the last call again. It is worth it only for
-many pictures or regions of one size. In a program built with `-d:useMalloc` it saves about a tenth of the
-time at best, often less. With Nim's own allocator it saves little or nothing. Between two calls it holds
-memory that no limit counts: see [`J2kDecoder`](api.md).
+A kept `J2kDecoder` saves little, and holds memory that no limit counts: see [`J2kDecoder`](api.md#j2kdecoder).
