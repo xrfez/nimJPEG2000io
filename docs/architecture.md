@@ -17,6 +17,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
 - `lift53.nim` reconstructs one line in place with the reversible 5/3 wavelet.
 - `lift97.nim` reconstructs one line in place with the irreversible 9/7 wavelet.
+- `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
