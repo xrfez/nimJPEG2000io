@@ -156,7 +156,9 @@ proc emitted[T](
     scratch: RowScratch
     budget = unlimited()
     format: PixelFormat
-  doAssert pixelFormat(output, picture.channels.sources, budget, format) == j2Ok
+  doAssert pixelFormat(
+    output, picture.components, picture.channels.sources, 1, budget, format
+  ) == j2Ok
   result = scratch.emit(
     planes, picture.components, picture.channels, transform, output, 1, format,
     picture.data, budget, dst, feature,
@@ -380,7 +382,9 @@ proc checkTile(picture: Picture, output, window: Rect, scratch: var RowScratch) 
     budget = unlimited()
     feature = j2fUnspecified
     format: PixelFormat
-  doAssert pixelFormat(output, picture.channels.sources, budget, format) == j2Ok
+  doAssert pixelFormat(
+    output, picture.components, picture.channels.sources, 1, budget, format
+  ) == j2Ok
   let size = int(format.totalBytes)
   var buffer = newSeq[byte](size + 2 * Margin)
   for item in buffer.mitems:
@@ -493,9 +497,8 @@ proc testRefusals() =
   doAssert paletted(component(17), 4, [column(8)], [0]).refused == j2fSampleDepth
   var sparse = paletted(component(8), 4, [column(8)], [0])
   sparse.components[0].dx = 2
-  doAssert sparse.refused == j2fSubsampling
   sparse.components[0].precision = 20
-  doAssert sparse.refused == j2fSampleDepth, "The depth is named first"
+  doAssert sparse.refused == j2fSampleDepth, "A spaced component, for its depth"
   # A transform of components that no channel takes is judged all the same.
   var feature = j2fUnspecified
   let g = component(8)
@@ -637,7 +640,7 @@ proc testScratch() =
       needed = -1'i64
       feature = j2fUnspecified
     let sources = picture.channels.sources
-    doAssert pixelFormat(window, sources, budget, format) == j2Ok
+    doAssert pixelFormat(window, picture.components, sources, 1, budget, format) == j2Ok
     template count(transform: ComponentTransform): J2kStatus =
       scratchBytes(
         window, 1, picture.components, format.channels, sources, transform, needed
@@ -692,10 +695,10 @@ proc testSourceCharges() =
     feature = j2fUnspecified
     dst = newSeq[byte](12 * Count)
   doAssert initBudget(0, 0, high(int64), budget) == j2Ok
-  doAssert pixelFormat(window, sources, budget, format) == j2LimitReached,
-    "The list of channels is memory"
+  doAssert pixelFormat(window, picture.components, sources, 1, budget, format) ==
+    j2LimitReached, "The list of channels is memory"
   doAssert initBudget(high(int64), 0, high(int64), budget) == j2Ok
-  doAssert pixelFormat(window, sources, budget, format) == j2Ok
+  doAssert pixelFormat(window, picture.components, sources, 1, budget, format) == j2Ok
 
   proc run(budget: var Budget): J2kStatus =
     scratch.emit(
@@ -732,7 +735,9 @@ proc testFormatMismatch() =
     format: PixelFormat
     feature = j2fUnspecified
     dst = newSeq[byte](Count)
-  doAssert pixelFormat(window, picture.channels.sources, budget, format) == j2Ok
+  doAssert pixelFormat(
+    window, picture.components, picture.channels.sources, 1, budget, format
+  ) == j2Ok
   format.channels[^1].signed = true
   let occupied = getOccupiedMem()
   when declared(getMaxMem): # Only Nim's own allocator keeps the peak.

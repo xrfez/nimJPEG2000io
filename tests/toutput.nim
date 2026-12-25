@@ -93,7 +93,7 @@ proc unlimited(): Budget =
 proc picture(output: Rect, components: openArray[Component]): Picture =
   result = Picture(output: output, components: @components)
   var budget = unlimited()
-  doAssert pixelFormat(output, components, budget, result.format) == j2Ok
+  doAssert pixelFormat(output, components, 1, budget, result.format) == j2Ok
 
 proc picture(output: Rect, channels: int): Picture =
   var components: seq[Component] = @[]
@@ -636,7 +636,7 @@ proc refused(
   let window = rect(0, 0, 2, 1)
   var target = Picture(components: @components, output: window)
   var budget = unlimited()
-  doAssert pixelFormat(window, components, budget, target.format) == j2Ok
+  doAssert pixelFormat(window, components, 1, budget, target.format) == j2Ok
   var planes: seq[WaveScratch[int64]] = @[]
   for _ in components:
     planes.add plane(window, [0'i64, 0])
@@ -664,8 +664,6 @@ proc testRefusals() =
     (@[deep, deep, deep], ctReversible, j2fSampleDepth),
     (@[g, g, g, deepest], ctReversible, j2fSampleDepth),
     (@[g, deep, g], ctNone, j2fSampleDepth),
-    (@[g, wide, g], ctNone, j2fSubsampling),
-    (@[wide, wide, wide], ctReversible, j2fSubsampling),
     (@[g, g, g], ctPart1, j2fPart2AnnexA),
     (@[g, g, g], ctPart2, j2fPart2AnnexJ),
   ]:
@@ -690,6 +688,8 @@ proc testRefusals() =
     @[g, twelve, signed],
     @[g, g, g, g],
     @[component(1), component(16)],
+    @[g, wide, g],
+    @[g, tall, wide],
   ]:
     doAssert refusal(components, ctNone, feature) == j2Ok
   for transform in [ctNone, ctReversible, ctIrreversible]:
@@ -701,6 +701,7 @@ proc testRefusals() =
       @[g, signed, g],
       @[g, g, signed],
       @[signed, g, g, g],
+      @[wide, wide, wide, tall],
     ]:
       doAssert refusal(components, transform, feature) == j2Ok
   doAssert feature == j2fUnspecified

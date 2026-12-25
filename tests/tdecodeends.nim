@@ -17,6 +17,12 @@ const
     "grey53prec.j2k", "grey53prectiny.j2k", "grey53reset.j2k", "grey53causal.j2k",
     "grey53segsym.j2k",
   ] ## Several precincts, and the styles of the blocks.
+  Spaced = [
+    "rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k",
+    "rgb97sub2x2.j2k", "rgb97sub2x2even.j2k",
+  ]
+    ## Components spaced wider than the pixels. Not mixed53sub: like mixed53, which is not
+    ## spaced, it needs more than the first piece of spans.
 
 proc least(isEnough: proc(limit: int64): bool): int64 =
   ## The smallest limit that is enough.
@@ -271,8 +277,9 @@ proc workLimits() =
 
 proc memoryLimits() =
   ## A peek counts all but the list of the blocks' spans, 24 bytes each: the first piece holds
-  ## 64 of them, and each next one is twice as large.
-  for name in @["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"] & @Later:
+  ## 64 of them, and each next one is twice as large. Also with the rows of spaced channels.
+  for name in @["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"] & @Later &
+      @Spaced:
     let data = fixture(name)
     let peeked = least(
       proc(limit: int64): bool =

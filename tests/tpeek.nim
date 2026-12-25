@@ -142,7 +142,10 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
   let record = sizeof(J2kComponent) + sizeof(J2kOutputChannel)
   step budget.charge(costMemory, int64(canvas.components.len) * record)
   step plan(canvas, styles, J2kOptions(), budget, request, feature)
-  step pixelFormat(request.output, channels.sources, budget, format)
+  step pixelFormat(
+    request.output, canvas.components, channels.sources, request.pixelSpacing, budget,
+    format,
+  )
   step checkTiles(canvas, styles, index, request, format, channels, budget, feature)
 
 proc workedExample() =
@@ -155,7 +158,8 @@ proc workedExample() =
     doAssert info.components == @[J2kComponent(depth: 8, xSpacing: 1, ySpacing: 1)]
     doAssert info.mainLevels == 1 and info.mainLayers == 1
     doAssert info.wrapper == wrapper
-    doAssert info.outputChannels == @[J2kOutputChannel(depth: 8, bytes: 1)]
+    doAssert info.outputChannels ==
+      @[J2kOutputChannel(depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1)]
     doAssert info.pixelStride == 1 and not info.incomplete
     doAssert r.marker == 0 and r.box == 0
     doAssert outputSize(info) == 9
@@ -191,11 +195,6 @@ const Refused = {
   "rgb97cprl": j2fMultipleTiles,
   "greyalpha53": j2fOpacity,
   "rgba53": j2fOpacity,
-  "rgb53sub2x2": j2fSubsampling,
-  "rgb53sub2x1": j2fSubsampling,
-  "rgb53sub1x2": j2fSubsampling,
-  "rgb53all2x2": j2fSubsampling,
-  "mixed53sub": j2fSubsampling,
   "rgb53tpr": j2fMultipleTiles,
   "rgb53tpl": j2fMultipleTiles,
   "rgb53tpc": j2fMultipleTiles,
@@ -341,7 +340,12 @@ proc checkChannels(info: J2kInfo, r: Reference) =
   for c, layout in r.layout:
     let bytes = if layout.depth <= 8: 1 else: 2
     let expected = J2kOutputChannel(
-      offset: offset, depth: layout.depth, signed: layout.signed, bytes: bytes
+      offset: offset,
+      depth: layout.depth,
+      signed: layout.signed,
+      bytes: bytes,
+      xRepeat: layout.dx div info.pixelSpacing,
+      yRepeat: layout.dy div info.pixelSpacing,
     )
     let told = info.outputChannels[c]
     doAssert told == expected, r.file & ", channel " & $c & ": " & $told
@@ -453,14 +457,16 @@ proc regions() =
 
 proc spacedPictures() =
   ## All components of the first picture are spaced 2 by 2, so it is shown at half the size of
-  ## its reference grid. It is refused, and its size is told all the same.
+  ## its reference grid, and each of its samples covers one pixel.
   let data = reference("rgb53all2x2.j2k", 0).fileBytes
   let whole = peekJ2k(data)
   let info = whole.info
-  doAssert whole.status == j2UnsupportedFeature and whole.feature == j2fSubsampling
+  doAssert whole.ok, whole.describe
   doAssert info.image == J2kRect(width: 31, height: 23) and info.pixelSpacing == 2
   doAssert info.output == J2kRect(width: 16, height: 12)
   doAssert outputSize(info) == 16 * 12 * 3
+  for channel in info.outputChannels:
+    doAssert channel.xRepeat == 1 and channel.yRepeat == 1
   for reduce in 0 .. int(info.mainLevels):
     for region in [
       J2kRect(),
@@ -470,7 +476,7 @@ proc spacedPictures() =
     ]:
       let options = J2kOptions(region: region, reduce: reduce)
       let peek = peekJ2k(data, options)
-      doAssert peek.feature == j2fSubsampling, peek.describe
+      doAssert peek.ok, peek.describe
       let output = peek.info.output
       doAssert outputSize(info, options) == 3 * output.width * output.height,
         $options.region
@@ -482,15 +488,15 @@ proc spacedPictures() =
   let nothing = peekJ2k(data, none).info.output
   doAssert nothing.width == 0 and nothing.height == 0
 
-  # A decode refuses it as well, and leaves the buffer alone.
+  # A decode writes it, with the same info.
   var pixels = newSeq[byte](outputSize(info))
-  let refused = decodeJ2k(data, pixels)
-  doAssert refused.feature == j2fSubsampling and refused.written == 0
-  doAssert refused.info == info and pixels == newSeq[byte](pixels.len)
+  let decoded = decodeJ2k(data, pixels)
+  doAssert decoded.ok and decoded.written == pixels.len, decoded.describe
+  doAssert decoded.info == info
 
   # Samples are counted in pixels, the sides on the reference grid.
   let least = J2kOptions(maxSamples: 16 * 12 * 3, maxWidth: 31, maxHeight: 23)
-  doAssert peekJ2k(data, least).feature == j2fSubsampling
+  doAssert peekJ2k(data, least).ok
   doAssert outputSize(info, least) == 16 * 12 * 3
   for options in [
     J2kOptions(maxSamples: 16 * 12 * 3 - 1),
@@ -500,17 +506,22 @@ proc spacedPictures() =
     doAssert peekJ2k(data, options).status == j2LimitReached
     doAssert outputSize(info, options) == 0
 
-  # The first component alone does not tell the spacing, nor do two of one.
+  # The first component alone does not tell the spacing, nor do two of one. A channel covers
+  # its component's spacing over that of the pixels.
   for (components, spacing) in {
     @["\x07\x02\x02", "\x07\x04\x04", "\x07\x04\x04"]: 2'i64,
     @["\x07\x04\x04", "\x07\x04\x04", "\x07\x02\x02"]: 2,
     @["\x07\x04\x04", "\x07\x04\x04", "\x07\x01\x01"]: 1,
     @["\x07\x02\x01", "\x07\x02\x01", "\x07\x02\x01"]: 1,
   }:
-    let r = siz(16, 9, components).stream.expect(j2UnsupportedFeature, j2fSubsampling)
+    let r = siz(16, 9, components).stream.expect(j2Ok)
     doAssert r.info.pixelSpacing == spacing
     doAssert r.info.output.width == 16 div spacing
     doAssert r.info.output.height == (9 + spacing - 1) div spacing
+    for c, channel in r.info.outputChannels:
+      let (dx, dy) = (int64(components[c][1]), int64(components[c][2]))
+      doAssert (channel.xRepeat, channel.yRepeat) == (dx div spacing, dy div spacing),
+        $components & ": " & $channel
 
 proc badRequests() =
   let data = file()
@@ -718,9 +729,11 @@ proc paletteColumns() =
   doAssert info.components.len == 1 and info.channels.len == 3
   doAssert info.outputChannels ==
     @[
-      J2kOutputChannel(offset: 0, depth: 8, bytes: 1),
-      J2kOutputChannel(offset: 1, depth: 12, signed: true, bytes: 2),
-      J2kOutputChannel(offset: 3, depth: 8, bytes: 1),
+      J2kOutputChannel(offset: 0, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
+      J2kOutputChannel(
+        offset: 1, depth: 12, signed: true, bytes: 2, xRepeat: 1, yRepeat: 1
+      ),
+      J2kOutputChannel(offset: 3, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
     ]
   doAssert info.pixelStride == 4 and outputSize(info) == 36
   # A mapping without a palette: the one component for two channels.
@@ -730,8 +743,8 @@ proc paletteColumns() =
   doAssert mapped.components.len == 1
   doAssert mapped.outputChannels ==
     @[
-      J2kOutputChannel(offset: 0, depth: 8, bytes: 1),
-      J2kOutputChannel(offset: 1, depth: 8, bytes: 1),
+      J2kOutputChannel(offset: 0, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
+      J2kOutputChannel(offset: 1, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
     ]
   doAssert mapped.pixelStride == 2 and outputSize(mapped) == 18
 

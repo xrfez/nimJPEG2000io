@@ -28,7 +28,6 @@ type
     j2fMultipleTiles = "images with multiple tiles"
     j2fMultipleTileParts = "tiles split into multiple parts"
     j2fSampleDepth = "sample depths of more than 16 bits"
-    j2fSubsampling = "subsampled components"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fRlcp = "RLCP packet order"
     j2fRpcl = "RPCL packet order"
@@ -211,6 +210,14 @@ type
     bytes*: int64
       ## Stored width of one sample: 1, 2, 4 or 8. Samples of 2, 4 or 8 bytes
       ## are little-endian.
+    xRepeat*, yRepeat*: int64
+      ## Pixels that one sample of this channel covers, across and down: the spacing of its
+      ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
+      ## its own; else each sample is written unchanged to all its pixels. A sample stands
+      ## itself where the pixel's position on the output grid (`output.x` plus the column,
+      ## `output.y` plus the row) is a multiple of both; the pixels to the right and below
+      ## repeat it, and those before the picture's first sample repeat that one. Taking these
+      ## pixels alone gives the channel as it is stored.
 
   J2kInfo* = object ## Describes the source and the requested interleaved output.
     image*: J2kRect

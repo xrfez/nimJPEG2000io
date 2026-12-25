@@ -102,9 +102,9 @@ J2kFeature = enum
   j2fMultipleTiles = "images with multiple tiles",
   j2fMultipleTileParts = "tiles split into multiple parts",
   j2fSampleDepth = "sample depths of more than 16 bits",
-  j2fSubsampling = "subsampled components", j2fRlcp = "RLCP packet order",
-  j2fRpcl = "RPCL packet order", j2fPcrl = "PCRL packet order",
-  j2fCprl = "CPRL packet order", j2fPoc = "packet order changes (POC)",
+  j2fRlcp = "RLCP packet order", j2fRpcl = "RPCL packet order",
+  j2fPcrl = "PCRL packet order", j2fCprl = "CPRL packet order",
+  j2fPoc = "packet order changes (POC)",
   j2fBypass = "selective arithmetic coding bypass (BYPASS)",
   j2fTermAll = "termination after every coding pass (TERMALL)",
   j2fCoc = "component-specific coding styles (COC)",
@@ -332,6 +332,13 @@ J2kOutputChannel = object
   signed*: bool              ## True when the sample is two's complement; otherwise it is zero-extended.
   bytes*: int64 ## Stored width of one sample: 1, 2, 4 or 8. Samples of 2, 4 or 8 bytes
                 ## are little-endian.
+  xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down: the spacing of its
+                            ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
+                            ## its own; else each sample is written unchanged to all its pixels. A sample stands
+                            ## itself where the pixel's position on the output grid (`output.x` plus the column,
+                            ## `output.y` plus the row) is a multiple of both; the pixels to the right and below
+                            ## repeat it, and those before the picture's first sample repeat that one. Taking these
+                            ## pixels alone gives the channel as it is stored.
 ```
 
 One channel of the interleaved output.

@@ -98,10 +98,39 @@ def take(out, folder, name, samples, width, height, layout, kind):
     with open(os.path.join(folder, name + ".j2k"), "rb") as f:
         save(out, name + ".j2k", f.read())
     save(out, name + ".r0.raw", stored(samples, deepest))
+    return manifest_line(name, 0, width, height, layout, kind)
+
+
+def manifest_line(name, reduction, width, height, layout, kind):
+    """The manifest line of the samples of `name` with `reduction` resolution levels left out,
+    for a picture of `width` by `height` at that reduction."""
+    deepest = max(depth for depth, _, _, _ in layout)
     bits = 8 if deepest <= 8 else 16
     channels = ":".join(
         f"{'s' if signed else 'u'}{depth}@{dx}x{dy}" for depth, signed, dx, dy in layout)
-    return f"{name}.j2k {name}.r0.raw {width} {height} {len(layout)} {bits} 0 {kind} {channels}"
+    return (f"{name}.j2k {name}.r{reduction}.raw {width} {height} {len(layout)} {bits} "
+            f"{reduction} {kind} {channels}")
+
+
+def reduced(out, folder, name, width, height, layout, kind):
+    """Writes the samples that opj_decompress gives of each component of `name` with 1 and 2
+    resolution levels left out, one component after the other, and returns their manifest
+    lines. `width` and `height` are those of the whole picture, at the origin."""
+    deepest = max(depth for depth, _, _, _ in layout)
+    lines = []
+    for reduction in (1, 2):
+        # T.800 B-12 and B-14 with the origin at 0: ceil(ceil(a / dx) / 2^r) = ceil(a / (dx 2^r))
+        across, down = -(-width >> reduction), -(-height >> reduction)
+        samples = []
+        for c, (depth, signed, dx, dy) in enumerate(layout):
+            run(folder, "opj_decompress", "-i", name + ".j2k", "-r", str(reduction), "-c", str(c),
+                "-o", "only.pgx")
+            got = pgx(folder, "only_0.pgx")
+            assert got[:4] == (depth, signed, -(-across // dx), -(-down // dy)), (name, got[:4])
+            samples += got[4]
+        save(out, f"{name}.r{reduction}.raw", stored(samples, deepest))
+        lines.append(manifest_line(name, reduction, across, down, layout, kind))
+    return lines
 
 
 def compress(folder, file, source, size, depth, *options):

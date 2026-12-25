@@ -168,8 +168,10 @@ proc layOutPixels(
   # `pixelFormat` charges the list the layout keeps. This is the one the caller gets.
   result = made.budget.chargeList(made.channels.sources.len, sizeof(J2kOutputChannel))
   if result == j2Ok:
-    result =
-      pixelFormat(made.plan.output, made.channels.sources, made.budget, made.format)
+    result = pixelFormat(
+      made.plan.output, made.canvas.components, made.channels.sources,
+      made.plan.pixelSpacing, made.budget, made.format,
+    )
     if result == j2Ok and made.format.totalBytes > int64(high(int)):
       result = j2LimitReached # On a 32-bit computer no buffer is that long.
     if result == j2Ok:
@@ -370,6 +372,8 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
       sources.add ChannelSource(
         column: NoColumn, depth: channel.depth, signed: channel.signed
       )
-    status = pixelFormat(request.output, sources, budget, format)
+    status = pixelFormat(
+      request.output, canvas.components, sources, request.pixelSpacing, budget, format
+    )
   if status == j2Ok and format.totalBytes <= int64(high(int)):
     result = int(format.totalBytes)

@@ -3,9 +3,10 @@
 ## in tdecodeends.nim.
 ## Without the call it does not compile. Seen to fail with each of these taken out alone: the place
 ## of a band, the style and the depth of the block's own component, and the refusal of a decode
-## that a peek refuses.
+## that a peek refuses. With the refusal of spaced components put back into `pixels.refusal`,
+## `referencePictures` counts 82 pictures decoded instead of 103.
 
-import std/[assertions, random, strutils]
+import std/[assertions, random, sequtils, strutils]
 import nimJPEG2000io
 import decoding, refpics
 
@@ -17,9 +18,14 @@ proc workedExample() =
     doAssert got.r.ok and got.r.written == 9, got.r.describe
     doAssert got.pixels == Samples, $got.pixels
 
+func isSpaced(r: Reference): bool =
+  r.layout.anyIt(it.dx != 1 or it.dy != 1)
+
 proc referencePictures() =
-  ## Every line of the manifest: the samples, or the refusal of a peek and nothing written.
-  var decoded, refused = 0
+  ## Every line of the manifest: the samples, or the refusal of a peek and nothing written. Of a
+  ## picture with spaced channels, the samples at their own pixels, which every other pixel
+  ## repeats.
+  var decoded, refused, spaced = 0
   var decoder: J2kDecoder
   for r in references():
     let
@@ -29,14 +35,22 @@ proc referencePictures() =
       got = decoder.decode(data, options)
     if peek.ok:
       doAssert got.r.ok, r.file & ": " & got.r.describe
-      let verdict = sameSamples(got.inBits(r.bits), r)
+      var samples: seq[byte]
+      if r.isSpaced:
+        doAssert got.repeatsItsSamples, r.file & " at " & $r.reduction
+        samples = got.storedSamples(r.bits)
+        inc spaced
+      else:
+        samples = got.inBits(r.bits)
+      let verdict = sameSamples(samples, r)
       doAssert verdict.same, verdict.why
       inc decoded
     else:
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 82, $decoded
-  doAssert refused == 69, $refused
+  doAssert decoded == 103, $decoded
+  doAssert refused == 64, $refused
+  doAssert spaced == 21, $spaced
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -100,8 +114,40 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 2520, $compared
+  doAssert compared == 2800, $compared
   doAssert empty in 1 .. compared div 10, $empty
+
+proc spacedRegions() =
+  ## A part of a picture with spaced channels is the same crop of the whole at every reduction,
+  ## also where it starts or ends between two samples, or between two pixels. Spacings of 2 at
+  ## a reduction of up to 2 repeat after 8 points, so the parts start and end at every point of
+  ## the first and last 9 rows and columns: to the end, 3 by 2 points, and from the origin.
+  const Reach = 9
+  var
+    decoder: J2kDecoder
+    compared, empty = 0
+  for r in references():
+    if r.reduction == 0 and r.isSpaced:
+      let data = r.fileBytes
+      for reduce in 0 .. 2:
+        let whole = decoder.decode(data, J2kOptions(reduce: reduce))
+        doAssert whole.r.ok, r.file & ": " & whole.r.describe
+        for y in 0 ..< Reach:
+          for x in 0 ..< Reach:
+            for region in [
+              J2kRect(x: x, y: y, width: r.width - x, height: r.height - y),
+              J2kRect(x: x, y: y, width: 3, height: 2),
+              J2kRect(width: r.width - x, height: r.height - y),
+            ]:
+              let part =
+                decoder.decode(data, J2kOptions(reduce: reduce, region: region))
+              doAssert part.r.ok and part.pixels == whole.cropped(part),
+                r.file & " at " & $reduce & ": " & $region
+              inc compared
+              if part.pixels.len == 0:
+                inc empty
+  doAssert compared == 7 * 3 * 3 * Reach * Reach, $compared
+  doAssert empty > 0, "No region between two pixels"
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =
   for row in 0 ..< 9:
@@ -171,6 +217,7 @@ proc main*() =
   referencePictures()
   jpxFiles()
   regions()
+  spacedRegions()
   ownSettings()
   withoutWrapper()
   unlikeWavelets()

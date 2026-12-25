@@ -71,7 +71,8 @@ func direct(components: openArray[Component], c: int): ChannelSource =
 proc layOutChannels(picture: var Picture) =
   var budget = budgetOf()
   doAssert pixelFormat(
-    picture.plan.output, picture.channels.sources, budget, picture.format
+    picture.plan.output, picture.canvas.components, picture.channels.sources,
+    picture.plan.pixelSpacing, budget, picture.format,
   ) == j2Ok
 
 proc planned(picture: var Picture, options: J2kOptions) =

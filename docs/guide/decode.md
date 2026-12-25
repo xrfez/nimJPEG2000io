@@ -49,6 +49,34 @@ two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 6
 
 `info.channels` says which channel is a colour and which is opacity.
 
+## Colour at half size
+
+Many files keep the colour at a coarser grid than the brightness: half as many samples across (4:2:2), or
+across and down (4:2:0). You still get a value of every channel in every pixel: a sample is repeated, unchanged,
+over the pixels it covers. Nothing is smoothed, so colour edges look blocky when you zoom in. A channel's
+`xRepeat` and `yRepeat` say over how many pixels across and down; both are 1 when each pixel has a sample of
+its own.
+
+To get a channel's stored samples alone, take the pixels where the position counted from the picture's
+origin is a multiple of both. They are the samples of the file, and the pixels to their right and below
+repeat them.
+
+```nim fragment
+let output = info.output
+for y in 0 ..< int(output.height):
+  if (int(output.y) + y) mod int(channel.yRepeat) == 0:
+    for x in 0 ..< int(output.width):
+      if (int(output.x) + x) mod int(channel.xRepeat) == 0:
+        stored.add sample(pixels, (y * int(output.width) + x) * int(info.pixelStride) +
+          int(channel.offset), channel)
+```
+
+When every component has the coarser grid, the picture itself is smaller: `info.pixelSpacing` is above 1,
+and `info.output` counts pixels, not the points of `info.image`.
+
+Look at `info.colourSpaces` before you show such a picture: it is often `j2cSycc`. The three channels are then
+brightness and two colour differences, not R, G and B, and they are not converted: convert them yourself.
+
 ## Eight bits for a screen
 
 To show a sample as 8 bits, whatever its depth: add `2^(depth-1)` when it is `signed`, then multiply by 255

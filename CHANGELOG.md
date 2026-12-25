@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Pictures whose components have different spacings decode, such as colour at half size (4:2:0, 4:2:2).
+  Each sample is repeated, unchanged, over the pixels it covers; nothing is smoothed.
+  `J2kOutputChannel.xRepeat` and `yRepeat` tell over how many, across and down: [colour at half
+  size](docs/guide/decode.md#colour-at-half-size).
+- When all components are spaced wider than the points of the file, `info.output` is the smaller picture:
+  16 by 16 points with every component at 2 by 2 are 8 by 8 pixels. `info.pixelSpacing` tells the points
+  from one pixel to the next; `info.image` and `region` stay in points.
+- `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
+
 ## 0.1.0 - 2026-12-25
 
 The first release: a JPEG 2000 decoder in plain Nim, with no C library and no package to add.
