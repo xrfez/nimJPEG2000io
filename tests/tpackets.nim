@@ -10,6 +10,8 @@
 ## asked of the wrong layer, every packet read with the first component's geometry or checked
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
+## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
+## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
 ##
 ## The pictures: a feature that refuses pictures read today (put into checkStyle by hand)
 ## misses the count; a refusal by a name outside the sets, or by none (j2fUnspecified), fails
@@ -573,16 +575,20 @@ proc testRefusals() =
     proc(s: var Style) =
       s.coding.precincts[0] = Precinct(x: 2, y: 2)
   )
-  doAssert names == PacketsUnsupportedFeatures, $names
-
-  doAssert refused(
+  names.incl refused(
+    proc(s: var Style) =
+      s.coding.blockFlags = {flagTerminateAll}
+  )
+  names.incl refused(
     proc(s: var Style) =
       s.coding.blockFlags = {flagBypass}
-  ) == j2fBypass
-  doAssert refused(
+  )
+  names.incl refused(
     proc(s: var Style) =
       s.coding.blockCoder = blockHt
-  ) == j2fHighThroughput
+  )
+  doAssert names == PacketsUnsupportedFeatures, $names
+
   # The order of the tile's packets is taken from the first component.
   doAssert refused(
     proc(s: var Style) =
@@ -594,6 +600,34 @@ proc testRefusals() =
   var small = sound
   small.components[0].style.coding.precincts[0] = Precinct(x: 3, y: 3)
   doAssert small.read().status == j2Ok
+
+proc testSeveralLengths() =
+  # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
+  # as one length, or as two that are added, it would be j2Ok and give a wrong picture.
+  let sound = tile(packed("1 1 1" & passCode(2) & "0 001 010") & body(3))
+  for (flags, coder, name) in [
+    ({flagTerminateAll}, blockMq, j2fTermAll),
+    ({flagTerminateAll, flagPredictable}, blockMq, j2fTermAll),
+    ({flagBypass}, blockMq, j2fBypass),
+    ({flagBypass, flagTerminateAll}, blockMq, j2fBypass),
+    ({}, blockHt, j2fHighThroughput),
+    ({}, blockHtMixed, j2fHighThroughput),
+  ]:
+    # `split` is asked after the markers. A name that came from it alone would be j2fSop here.
+    for sop in [false, true]:
+      var stream = sound
+      stream.components[0].style.coding.blockFlags = flags
+      stream.components[0].style.coding.blockCoder = coder
+      stream.components[0].style.packets.sop = sop
+      let got = stream.read()
+      doAssert got.status == j2UnsupportedFeature, $name & ": " & $got.status
+      doAssert got.feature == name, $name & ": " & $got.feature
+      doAssert got.blocks.list.len == 0, $name
+  # The other flags leave a block one length.
+  var others = sound
+  others.components[0].style.coding.blockFlags =
+    {flagReset, flagCausal, flagPredictable, flagSegmentation}
+  doAssert others.read().status == j2Ok
 
 proc testInvalidRequests() =
   let sound = opened(Example)
@@ -734,6 +768,7 @@ testPlannedBlocks()
 testCutInTheBody()
 testDamageKeepsWhatCame()
 testRefusals()
+testSeveralLengths()
 testInvalidRequests()
 testPictures()
 testTileInTwoParts()

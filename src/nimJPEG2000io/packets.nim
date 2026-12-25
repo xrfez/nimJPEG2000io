@@ -8,10 +8,14 @@ import
   ./[budget, coding, grid, layout, order, packetbits, segments, source, tables, types]
 
 const
-  PacketsUnsupportedFeatures* =
-    {j2fMultipleLayers, j2fPrecinctSizes, j2fSop, j2fEph, j2fPart2AnnexA}
+  PacketsUnsupportedFeatures* = {
+    j2fMultipleLayers, j2fPrecinctSizes, j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll,
+    j2fBypass, j2fHighThroughput,
+  }
     ## The features this module refuses. `j2fPrecinctSizes` only for a resolution of more than
     ## one precinct. `j2fPart2AnnexA` for a quantiser whose bit-planes T.800 does not give.
+    ## `j2fTermAll`, `j2fBypass` and `j2fHighThroughput` because a packet can then give a block
+    ## several lengths, and only one is stored.
 
   FirstLengthBits = 3 # T.800 B.10.7.1.
   MaxLengthBits = 48
@@ -177,9 +181,28 @@ func wantedCount(shape: PrecinctShape): int64 =
     let wanted = shape.bands[i].wanted
     result += max(wanted.x1 - wanted.x0, 0) * max(wanted.y1 - wanted.y0, 0)
 
+func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
+  ## Whether a packet can give a block more than one length (T.800 B.10.7.2), and the feature
+  ## that is the reason.
+  # `readLength` adds the lengths up and `keep` stores one span, so the ends of the segments
+  # would be lost and the picture wrong without an error. That `split` can cut a style is not
+  # enough to read it. A name goes from here when its lengths are read and stored one by one:
+  # `split`, then `add` for each run in order, also for a length of zero.
+  result = true
+  if flagBypass in coding.blockFlags:
+    feature = j2fBypass
+  elif flagTerminateAll in coding.blockFlags:
+    feature = j2fTermAll
+  elif coding.blockCoder != blockMq:
+    feature = j2fHighThroughput
+  else:
+    result = false
+
 func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
   var runs: Runs
-  if style.packets.layers != 1:
+  if severalLengths(style.coding, feature):
+    result = j2UnsupportedFeature
+  elif style.packets.layers != 1:
     feature = j2fMultipleLayers
     result = j2UnsupportedFeature
   elif style.packets.sop:
@@ -343,7 +366,8 @@ proc readLength(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Reads a length for each piece the style cuts the passes into (T.800 B.10.7.2). The pieces
-  ## lie one after another, so their sum is the block's part of the packet.
+  ## lie one after another, so their sum is the block's part of the packet. `severalLengths`
+  ## refuses the styles of more than one piece.
   length = 0
   result = split(style, 0, passes, runs, feature)
   if result == j2Ok:

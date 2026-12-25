@@ -6,12 +6,18 @@
 ## check of a block's link against the list, `block_kept_across_release` writes outside it. With
 ## `spans` reading its link after the `yield`, `list_released_while_read` reads outside the list;
 ## with one array left out of `CoeffBytes`, `coefficients_charge` fails.
+## `segments_keep_their_ends` fails when `add` does not note the pass, when a pass without bytes
+## keeps the segment of an earlier block, and when `join` lists segments for every style or
+## keeps an old count. Without its bounds, on the count and on the pass of a span,
+## `more_passes_than_a_block_can_have` writes past the list. `full_list` fails without the
+## refusal of more spans than a link can name, and with one more or one less.
 
-import std/assertions
+import std/[assertions, importutils, sequtils]
 import nimJPEG2000io/[budget, coding, segments, tables, types]
 
 const
   Ample = 1_000_000'i64
+  EachPass = Style(coding: CodingParams(blockFlags: {flagTerminateAll}))
   # T.800 J.10, octal offsets 0122 to 0141: header, 6 bytes, header, 3 bytes.
   Packets = [
     0xC7'u8, 0xD4, 0x0C, 0x01, 0x8F, 0x0D, 0xC8, 0x75, 0x5D, 0xC0, 0x7C, 0x21, 0x80,
@@ -40,6 +46,12 @@ proc joined(joint: BlockBytes, data: openArray[byte]): seq[byte] =
   else:
     plain(data, [joint.span])
 
+proc segmentsOf(joint: BlockBytes, data: openArray[byte]): seq[seq[byte]] =
+  for i in 0 ..< joint.segmentCount:
+    let part = [joint.segments[i]]
+    result.add (if joint.copied: plain(joint.storage, part)
+    else: plain(data, part))
+
 proc numbered(count: int): seq[byte] =
   for i in 0 ..< count:
     result.add byte(i mod 251)
@@ -59,10 +71,10 @@ block worked_example:
   doAssert low.band == LL and high.band == LH
   doAssert (high.width, high.height, high.planes, high.zeroPlanes) ==
     (1'i16, 4'i16, 10'i16, 7'i16)
-  doAssert list.join(low, Packets, joint, budget) == j2Ok
+  doAssert list.join(low, Style(), Packets, joint, budget) == j2Ok
   doAssert not joint.copied
   doAssert joint.joined(Packets) == @[0x01'u8, 0x8F, 0x0D, 0xC8, 0x75, 0x5D]
-  doAssert list.join(high, Packets, joint, budget) == j2Ok
+  doAssert list.join(high, Style(), Packets, joint, budget) == j2Ok
   doAssert joint.joined(Packets) == @[0x0F'u8, 0xB1, 0x76]
   doAssert joint.storage.len == 0, "one span is never copied"
   # Both blocks hold all the passes their planes allow.
@@ -76,7 +88,7 @@ block three_layers_one_without_bytes:
     list: BlockSpans
     joint: BlockBytes
     spec = makeBlock(64, 64, 8)
-  doAssert list.join(spec, data, joint, budget) == j2Ok
+  doAssert list.join(spec, Style(), data, joint, budget) == j2Ok
   doAssert joint.joined(data).len == 0, "a block nothing was sent for has no bytes"
   let parts = [Span(offset: 40, len: 7), Span(offset: 95, len: 5)]
   doAssert list.add(spec, 1, parts[0], budget) == j2Ok
@@ -85,7 +97,7 @@ block three_layers_one_without_bytes:
   doAssert list.add(spec, 2, parts[1], budget) == j2Ok
   doAssert spec.passes == 6
   doAssert list.spansOf(spec) == @parts
-  doAssert list.join(spec, data, joint, budget) == j2Ok
+  doAssert list.join(spec, Style(), data, joint, budget) == j2Ok
   doAssert joint.copied
   doAssert joint.joined(data) == plain(data, parts)
 
@@ -101,6 +113,20 @@ block default_style_is_one_piece:
         doAssert split(style, first, count, runs, feature) == j2Ok
         doAssert runs.count == 1
         doAssert runs.list[0] == Run(passes: count, raw: false, ends: false)
+
+block termination_ends_every_pass:
+  # T.800 Table D.8, its right half, and B.10.7.2: a length for each pass of the packet.
+  var
+    runs: Runs
+    feature: J2kFeature
+  for flags in [{flagTerminateAll}, {flagTerminateAll, flagPredictable, flagReset}]:
+    let style = Style(coding: CodingParams(blockFlags: flags))
+    for first in [0, 1, 9, 10, 108]:
+      for count in [1, 2, 10, 164]:
+        doAssert split(style, first, count, runs, feature) == j2Ok
+        doAssert runs.count == count
+        for i in 0 ..< count:
+          doAssert runs.list[i] == Run(passes: 1, raw: false, ends: true)
 
 block split_outside_the_syntax:
   var
@@ -118,7 +144,7 @@ block styles_not_built:
     doAssert result in SegmentsUnsupportedFeatures
 
   doAssert refused(CodingParams(blockFlags: {flagBypass})) == j2fBypass
-  doAssert refused(CodingParams(blockFlags: {flagTerminateAll})) == j2fTermAll
+  doAssert refused(CodingParams(blockFlags: {flagBypass, flagTerminateAll})) == j2fBypass
   doAssert refused(CodingParams(blockCoder: blockHt)) == j2fHighThroughput
   doAssert refused(CodingParams(blockCoder: blockHtMixed)) == j2fHighThroughput
 
@@ -149,7 +175,7 @@ block mixed_order_keeps_each_chain:
   for i in 0 ..< Blocks:
     doAssert specs[i].passes == Layers
     doAssert list.spansOf(specs[i]) == expected[i]
-    doAssert list.join(specs[i], data, joint, budget) == j2Ok
+    doAssert list.join(specs[i], Style(), data, joint, budget) == j2Ok
     doAssert joint.joined(data) == plain(data, expected[i])
   doAssert list.release(budget) == j2Ok
   doAssert joint.release(budget) == j2Ok
@@ -213,11 +239,11 @@ block spans_that_are_not_requests:
 
   let data = numbered(10)
   doAssert list.add(spec, 1, Span(offset: 2, len: 8), budget) == j2Ok
-  doAssert list.join(spec, data, joint, budget) == j2Ok
+  doAssert list.join(spec, Style(), data, joint, budget) == j2Ok
   let before = joint
-  doAssert list.join(spec, data.toOpenArray(0, 8), joint, budget) == j2CutData
+  doAssert list.join(spec, Style(), data.toOpenArray(0, 8), joint, budget) == j2CutData
   doAssert list.add(spec, 1, Span(offset: 0, len: 3), budget) == j2Ok
-  doAssert list.join(spec, data, joint, budget) == j2InvalidRequest,
+  doAssert list.join(spec, Style(), data, joint, budget) == j2InvalidRequest,
     "spans that overlap would join to more than there is"
   doAssert joint == before, "a refusal leaves the bytes alone"
 
@@ -246,13 +272,38 @@ block refused_memory:
   doAssert status == j2LimitReached
   doAssert held == 64, "held " & $held
   doAssert list.release(budget) == j2Ok
+  # A span is charged with its link and the number of its first pass.
+  for (memory, expected) in [(64 * 24, j2Ok), (64 * 24 - 1, j2LimitReached)]:
+    var exact = makeBudget(memory)
+    var other = makeBlock(4, 4, 1)
+    doAssert list.add(other, 1, Span(len: 1), exact) == expected
+    doAssert list.release(exact) == j2Ok
 
   budget = makeBudget()
   doAssert list.add(spec, 1, Span(len: 90), budget) == j2Ok
   doAssert list.add(spec, 1, Span(offset: 90, len: 90), budget) == j2Ok
   var none = makeBudget(0)
-  doAssert list.join(spec, data, joint, none) == j2LimitReached
+  doAssert list.join(spec, Style(), data, joint, none) == j2LimitReached
   doAssert joint == BlockBytes()
+
+block full_list:
+  # A list of 2^32 - 1 spans takes 103 GB, so its count is written here. The passes are more
+  # than the block has: what is let through ends as j2BadPacket, before anything is stored.
+  privateAccess(BlockSpans)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    spec = makeBlock(4, 4, 1)
+  for (used, expected) in [
+    (int(high(uint32)) - 1, j2BadPacket),
+    (int(high(uint32)), j2LimitReached),
+    (high(int), j2LimitReached),
+  ]:
+    list.used = used
+    doAssert list.add(spec, 2, Span(len: 1), budget) == expected, $used
+    doAssert list.add(spec, 2, Span(), budget) == j2BadPacket, "no bytes, no span"
+  doAssert spec == makeBlock(4, 4, 1)
+  doAssert list.add(spec, 1, Span(), budget) == j2Ok, "a full list still takes passes"
 
 block cleared_list:
   var
@@ -351,7 +402,119 @@ block joined_after_a_larger_block:
     doAssert list.add(large, 1, part, budget) == j2Ok
   for part in smallParts:
     doAssert list.add(small, 1, part, budget) == j2Ok
-  doAssert list.join(large, data, joint, budget) == j2Ok
+  doAssert list.join(large, Style(), data, joint, budget) == j2Ok
   doAssert joint.joined(data) == plain(data, largeParts)
-  doAssert list.join(small, data, joint, budget) == j2Ok
+  doAssert list.join(small, Style(), data, joint, budget) == j2Ok
   doAssert joint.joined(data) == plain(data, smallParts)
+
+proc feed(
+    list: var BlockSpans,
+    specs: var openArray[BlockSpec],
+    lengths: openArray[int],
+    layers: int,
+    budget: var Budget,
+): seq[seq[Span]] =
+  ## Brings each block the same passes, a run at a time as `split` cuts them, in `layers`
+  ## packets that visit all blocks. Returns the plain list of what each pass was given.
+  var
+    runs: Runs
+    feature: J2kFeature
+    offset = 0'i64
+  result = newSeq[seq[Span]](specs.len)
+  for layer in 0 ..< layers:
+    let
+      first = layer * lengths.len div layers
+      count = (layer + 1) * lengths.len div layers - first
+    for i in 0 ..< specs.len:
+      doAssert split(EachPass, specs[i].passes, count, runs, feature) == j2Ok
+      for run in 0 ..< runs.count:
+        let span =
+          Span(offset: offset, len: int64(lengths[(first + run + i) mod lengths.len]))
+        doAssert list.add(specs[i], runs.list[run].passes, span, budget) == j2Ok
+        result[i].add span
+        offset += span.len
+      offset += 5 # Bytes between two blocks that belong to neither.
+
+block segments_keep_their_ends:
+  let
+    data = numbered(4000)
+    most = numbered(109)
+  var
+    budget = makeBudget()
+    joint: BlockBytes
+  for lengths in [
+    @[1, 2, 0, 1, 0, 0, 2],
+    @[0, 0, 2, 1],
+    @[2, 0, 0],
+    @[0, 0, 0],
+    @[0, 1, 0],
+    @[1, 1, 1, 2, 2, 2, 0, 1, 2, 0],
+    most.mapIt(int(it) mod 3), # All the passes a block can have.
+  ]:
+    for layers in [1, 3]:
+      var
+        list: BlockSpans
+        specs = [makeBlock(4, 4, 37), makeBlock(4, 4, 37), makeBlock(4, 4, 37)]
+      let given = list.feed(specs, lengths, layers, budget)
+      for i, spec in specs:
+        let name = $lengths & ", layers " & $layers & ", block " & $i
+        doAssert spec.passes == lengths.len
+        doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+        doAssert joint.joined(data) == plain(data, given[i]), name
+        doAssert joint.segmentsOf(data) == given[i].mapIt(plain(data, [it])), name
+      # The default style ignores where the passes begin, also after a block that has a list.
+      doAssert list.join(specs[0], Style(), data, joint, budget) == j2Ok
+      doAssert joint.segmentCount == 0
+      doAssert joint.joined(data) == plain(data, given[0])
+      doAssert list.release(budget) == j2Ok
+  doAssert joint.release(budget) == j2Ok
+  doAssert budget.charge(costMemory, Ample) == j2Ok, "every charge was given back"
+
+block segments_of_a_single_span:
+  # Not copied: the segments lie in the data, as the block's bytes do.
+  let data = numbered(50)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    spec = makeBlock(4, 4, 5)
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert joint.segmentCount == 0, "no pass yet"
+  doAssert list.add(spec, 1, Span(), budget) == j2Ok
+  doAssert list.add(spec, 1, Span(offset: 30, len: 4), budget) == j2Ok
+  doAssert list.add(spec, 1, Span(), budget) == j2Ok
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert not joint.copied
+  doAssert joint.segmentsOf(data) == @[@[], @[30'u8, 31, 32, 33], @[]]
+
+  let before = joint
+  doAssert list.join(spec, EachPass, data.toOpenArray(0, 32), joint, budget) == j2CutData
+  doAssert joint == before, "a refusal leaves the segments alone"
+
+block more_passes_than_a_block_can_have:
+  # `passes` is the caller's to write: the list ends at the most any block has.
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    spec = makeBlock(4, 4, 37)
+  spec.passes = 110
+  doAssert list.join(spec, EachPass, [], joint, budget) == j2Ok
+  doAssert joint.segmentCount == 109 and joint.segments.len == 109
+
+  # So is `planes`: then `add` lets in more passes than there are segments.
+  let data = numbered(200)
+  spec = makeBlock(4, 4, 37)
+  spec.planes = 60
+  for i in 0 ..< 150:
+    doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert joint.segmentsOf(data) == data[0 ..< 109].mapIt(@[it])
+
+  # And a count below zero: the first five spans belong to no pass.
+  spec = makeBlock(4, 4, 37)
+  spec.passes = -5
+  for i in 0 ..< 8:
+    doAssert list.add(spec, 1, Span(offset: i, len: 1), budget) == j2Ok
+  doAssert list.join(spec, EachPass, data, joint, budget) == j2Ok
+  doAssert joint.segmentsOf(data) == @[@[5'u8], @[6'u8], @[7'u8]]
