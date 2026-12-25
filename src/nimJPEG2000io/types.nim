@@ -132,7 +132,9 @@ type
       ## A negative value is an invalid request.
     maxBytes*: int64
       ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
-      ## A negative value is an invalid request.
+      ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
+      ## output sample today (8 without a wavelet level), and up to 28 with the smallest
+      ## code-blocks. At 19 the default ends at 28 million samples, before DefaultMaxSamples.
     maxWork*: int64
       ## Maximum decoding work units. Zero means DefaultMaxWork.
       ## A negative value is an invalid request.
@@ -234,7 +236,8 @@ type
       ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
     output*: J2kRect
       ## Output rectangle of the request. Its position is absolute on the reduced reference grid,
-      ## not relative to the image origin. All zero for a request that is not valid.
+      ## not relative to the image origin. All zero for a request that is not valid. When the
+      ## picture is refused, a reduction is judged by mainLevels alone.
     outputChannels*: seq[J2kOutputChannel]
       ## One record per output channel, in output order, with the depth and sign of the component
       ## or palette column it comes from. Told also for a picture that is refused.
@@ -255,7 +258,8 @@ type
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.
-    box*: uint32 ## JP2 box type code at the failure, or zero when it is not known.
+    box*: uint32
+      ## Meant for the JP2 box type code at the failure. No call fills it yet: always zero.
 
 func limitInForce*(value, defaultLimit: int64): int64 {.inline, raises: [].} =
   ## The limit in force for one options field. Zero means `defaultLimit`.

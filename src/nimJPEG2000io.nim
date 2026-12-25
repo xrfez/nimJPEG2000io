@@ -173,7 +173,13 @@ proc planRequest(
   let channels = made.tellChannels(data, r.info, channelFeature)
   if channels != j2UnsupportedFeature:
     r.note channels
-  let planned = plan(made.canvas, made.styles, options, made.budget, made.plan, feature)
+  var planned = plan(made.canvas, made.styles, options, made.budget, made.plan, feature)
+  if options.reduce > r.info.mainLevels:
+    # The plan names what it refuses before it looks at the levels, and it goes by those of
+    # the tile, which can have more than the bound that `J2kOptions.reduce` promises.
+    made.plan = Plan()
+    if planned == j2Ok:
+      planned = j2InvalidRequest
   r.note(planned, feature)
   r.info.output = made.plan.output.rect
   r.note(channels, channelFeature)

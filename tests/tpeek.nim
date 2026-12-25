@@ -4,17 +4,19 @@
 ## Without the calls it does not compile. Seen to fail with each of these taken out of the entry
 ## module alone: that the first failure stays; a feature told only with a refusal; each charge of a
 ## list; the place of a profile, and that no byte of it is charged; the depth and the sign of a
-## palette's column; the refusals of the pixels, the channels and
-## the tiles, and that the layout's comes before the channels'; the status of a bad channel box, of
-## the plan, of a negative limit, of cut tile-parts and of a cut box; that cut and bad tile-parts
-## wait for the others; the brand of a motion file and the name of a JPX one; and in `outputSize`
-## the sample limit, the bound on the levels, either sum of the image's edges and the status of
-## the plan.
+## palette's column; the release of the list that the layout is made from; the refusals of the
+## pixels, the channels and the tiles, and that the layout's comes before the channels'; the status
+## of a bad channel box, of the plan, of a negative limit, of cut tile-parts and of a cut box; that
+## cut and bad tile-parts wait for the others; that a reduction above the levels leaves no output,
+## and is not valid for a tile with more of them; either brand of a motion file and the name of a
+## JPX one; and in `outputSize` the sample limit, the bound on the levels, either sum of the image's
+## edges and the status of the plan. Also with the tiles across and down swapped.
 
 import std/[assertions, strutils, tables]
 import nimJPEG2000io
-from nimJPEG2000io/channels import ChannelSource
-from nimJPEG2000io/grid import Component
+import
+  nimJPEG2000io/
+    [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile]
 import refpics
 
 const
@@ -78,16 +80,55 @@ proc expect(
   doAssert result.status == status and result.feature == feature,
     $result.status & " (" & $result.feature & ") instead of " & $status
 
-proc leastMemory(data: string): int64 =
-  ## The smallest `maxBytes` that is no limit for a peek at `data`.
+proc least(isEnough: proc(memory: int64): bool): int64 =
+  ## The smallest memory that is enough.
   var short = 0'i64
-  result = 1'i64 shl 24
+  result = 1'i64 shl 28
   while result - short > 1:
     let middle = (short + result) div 2
-    if data.peek(J2kOptions(maxBytes: middle)).status == j2LimitReached:
-      short = middle
-    else:
+    if isEnough(middle):
       result = middle
+    else:
+      short = middle
+
+proc leastMemory(data: string): int64 =
+  ## The smallest `maxBytes` that is no limit for a peek at `data`.
+  least(
+    proc(memory: int64): bool =
+      data.peek(J2kOptions(maxBytes: memory)).status != j2LimitReached
+  )
+
+proc listsAndTile(data: string, memory: int64): J2kStatus =
+  ## Whether `memory` holds what a decode of a bare codestream has when its tile starts: the
+  ## lists of the headers, those of `J2kInfo` and the layout's, and then the memory of the tile.
+  var
+    budget: Budget
+    wrapper: Wrapper
+    canvas: Canvas
+    styles: CodingSet
+    header: MainHeader
+    index: PartIndex
+    channels: Channels
+    request: Plan
+    format: PixelFormat
+    feature: J2kFeature
+  template bytes(): untyped =
+    data.toOpenArrayByte(0, data.high)
+
+  template step(call: untyped) =
+    if result == j2Ok:
+      result = call
+
+  result = initBudget(memory, DefaultMaxWork, DefaultMaxSamples, budget)
+  step unwrap(bytes, budget, wrapper)
+  step readMainHeader(bytes, wrapper.codestream, budget, canvas, styles, header)
+  step readParts(bytes, wrapper.codestream, canvas, header, budget, styles, index)
+  step readChannels(bytes, wrapper, canvas, budget, channels, feature)
+  let record = sizeof(J2kComponent) + 2 * sizeof(J2kOutputChannel)
+  step budget.charge(costMemory, int64(canvas.components.len) * record)
+  step plan(canvas, styles, J2kOptions(), budget, request, feature)
+  step pixelFormat(request.output, canvas.components, budget, format)
+  step checkTiles(canvas, styles, index, request, format, budget, feature)
 
 proc workedExample() =
   for (data, wrapper) in {Example: j2wCodestream, file(): j2wJp2}:
@@ -274,6 +315,10 @@ proc referencePictures() =
   doAssert unseen.len == 0, "not in the manifest: " & $unseen
   doAssert whole > 60
 
+proc tilesOfAGrid() =
+  let across = siz(2, 9, @[Grey8], tileWidth = 1).stream.peek.info
+  doAssert across.tilesAcross == 2 and across.tilesDown == 1
+
 proc offsets() =
   ## The picture lies at 5, 3 on the reference grid and its tiles start at 2, 1.
   let info = peekJ2k(reference("grey53offset.jp2", 0).fileBytes).info
@@ -281,6 +326,34 @@ proc offsets() =
   doAssert info.firstTile == J2kRect(x: 2, y: 1, width: 32, height: 24)
   doAssert info.tilesAcross == 2 and info.tilesDown == 2
   doAssert info.output == info.image, "the output's position is absolute"
+
+proc moreThanTheLevels() =
+  ## No pixels come of a reduction above the levels, also when something else is refused.
+  let data = reference("grey53offset.jp2", 0).fileBytes
+  let most = peekJ2k(data, J2kOptions(reduce: 2))
+  doAssert most.feature == j2fMultipleTiles and most.info.output.width == 15
+  let past = peekJ2k(data, J2kOptions(reduce: 3))
+  doAssert past.feature == j2fMultipleTiles, "the picture is refused all the same"
+  doAssert past.info.output == J2kRect() and past.info.pixelStride == 1
+  for r in references():
+    if r.reduction == 0:
+      let file = r.fileBytes
+      for reduce in 0 .. 6:
+        let options = J2kOptions(reduce: reduce)
+        let info = peekJ2k(file, options).info
+        let bytes = info.output.width * info.output.height * info.pixelStride
+        doAssert outputSize(info, options) == bytes, r.file & " at " & $reduce
+  # A tile with a level more than the main header gives does not raise the bound.
+  let own =
+    "\xFF\x52\x00\x0C\x00\x00\x00\x01\x00\x02\x04\x04\x00\x01" &
+    "\xFF\x5C\x00\x0A\x40\x48\x48\x50\x48\x48\x50\x48"
+  let deeper =
+    Example[0 ..< SotAt + 6] & be(0x1E + own.len, 4) & Example[
+      SotAt + 10 ..< SotAt + 12
+    ] & own & Example[SotAt + 12 .. ^1]
+  deeper.expect(j2Ok, options = J2kOptions(reduce: 1))
+  let r = deeper.expect(j2InvalidRequest, options = J2kOptions(reduce: 2))
+  doAssert r.info.output == J2kRect() and r.info.mainLevels == 1
 
 proc regions() =
   let data = reference("rgb53.jp2", 0).fileBytes
@@ -433,6 +506,26 @@ proc listsAreCharged() =
     )
   doAssert enough in lists .. lists + 1000, $enough & " instead of " & $lists
 
+proc tileIsAddedToTheLists() =
+  ## Nothing else is still held when the memory of the tile is tried: not the list that the
+  ## layout of the pixels was made from.
+  for count in [1, 3, 200]:
+    var components: seq[string]
+    for _ in 0 ..< count:
+      components.add Grey8
+    let data = siz(1, 9, components).stream
+    let needed = least(
+      proc(memory: int64): bool =
+        data.listsAndTile(memory) == j2Ok
+    )
+    doAssert data.leastMemory == needed, $count & " components"
+
+proc memoryOfASample() =
+  ## The doc of `maxBytes` gives 16 to 19 bytes. This picture has one level.
+  let data = siz(1000, 1000, @[Grey8, Grey8, Grey8]).stream
+  let bytes = data.leastMemory
+  doAssert bytes in 16 * 3_000_000'i64 .. 19 * 3_000_000'i64, $bytes
+
 proc limits() =
   for options in [
     J2kOptions(maxHeight: 8),
@@ -499,6 +592,7 @@ proc paletteColumns() =
 proc brands() =
   for (brand, feature, wrapper) in [
     ("mjp2", j2fMotionJpeg2000, j2wUnknown),
+    ("mj2s", j2fMotionJpeg2000, j2wUnknown),
     ("jph ", j2fHighThroughput, j2wUnknown),
     ("abcd", j2fUnspecified, j2wUnknown),
   ]:
@@ -602,12 +696,16 @@ proc inventedInfo() =
 proc main*() =
   workedExample()
   referencePictures()
+  tilesOfAGrid()
   offsets()
+  moreThanTheLevels()
   regions()
   badRequests()
   prefixes()
   hugeClaims()
   listsAreCharged()
+  tileIsAddedToTheLists()
+  memoryOfASample()
   limits()
   profiles()
   colours()
