@@ -90,10 +90,12 @@ proc checkTiles(r: Outcome) {.raises: [].} =
       usable += int(not unusable)
       inc number
     doAssert usable == int(tile.usable), "the usable parts are miscounted"
-    # A tile can also lose its styles, which only a limit on memory does, or have its damaged
-    # part where the walk ends.
+    # A tile can also lose its styles, when a limit keeps them from being sorted, or have its
+    # damaged part where the walk ends.
+    doAssert not tile.stylesLost or r.styles.tiles.len == 0, "styles kept and lost"
     if unusable or r.status in {j2Ok, j2CutData}:
-      doAssert r.index.decodable(tile.tile) != unusable, "the tile and its parts differ"
+      doAssert r.index.decodable(tile.tile) == not (unusable or tile.stylesLost),
+        "the tile and its parts differ"
     if unusable:
       doAssert r.status in {j2UnsupportedFeature, j2BadHeader, j2LimitReached},
         "an unusable part without a word"
@@ -103,6 +105,9 @@ proc checkTiles(r: Outcome) {.raises: [].} =
   for i, own in r.styles.tiles:
     doAssert r.index.find(own.id) >= 0, "styles of a tile without a part"
     doAssert own.header.hasSettings
+    doAssert own.header.overrideBytes == 0, "a charge with two owners"
+    for region in own.header.regions:
+      doAssert region.id == 0, "a region of a component that is not there"
     doAssert i == 0 or r.styles.tiles[i - 1].id < own.id, "styles out of order"
 
 proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
