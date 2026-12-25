@@ -11,3 +11,6 @@ See the [architecture](docs/architecture.md).
     nim test           # the test suite
 
 Dependencies are pinned in `atlas.lock`; fetch them with `atlas rep atlas.lock`.
+
+Without Nim on your machine: [contrib/devcontainer](contrib/devcontainer/README.md) is a small container that has
+what is needed, for your editor or for Docker alone.
