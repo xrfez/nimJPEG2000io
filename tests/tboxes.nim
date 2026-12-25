@@ -1,7 +1,8 @@
 ## Without boxes.nim the import fails. Broken on purpose, one at a time, each seen to fail
 ## here: the bound of the parent for a box and for its header, the bytes a cut parent lacks,
-## the least length of a header, LBox=0 kept to the top level, the end of the data, `done` on a
-## cut header, the end of the walk after a cut, and the work charge.
+## the least length of a header, LBox=0 kept to the top level and to parents that run to the end
+## of the file, the mark on such a box, a child of such a parent that is cut and not bad, the
+## end of the data, `done` on a cut header, the end of the walk after a cut, and the work charge.
 
 import std/assertions
 import nimJPEG2000io/[boxes, budget, types]
@@ -24,8 +25,10 @@ const
   Codestream = 0x6A703263'u32
   Sentinel = Box(kind: 0xFFFFFFFF'u32, content: Span(offset: -1, len: -1))
 
-func box(kind: uint32, offset, len: int, missing = 0'u64): Box =
-  Box(kind: kind, content: Span(offset: offset, len: len), missing: missing)
+func box(kind: uint32, offset, len: int, missing = 0'u64, toEnd = false): Box =
+  Box(
+    kind: kind, content: Span(offset: offset, len: len), missing: missing, toEnd: toEnd
+  )
 
 func parent(len: int, missing = 0'u64): Box =
   ## A box whose content is the first `len` bytes of the data.
@@ -80,13 +83,15 @@ proc checkWalk(
         "a cut header gives no box"
     else:
       let stop = min(data.len, want.stop)
+      let last = toEnd and i == expected.high
       let missing =
-        if toEnd and i == expected.high:
+        if last:
           0
         else:
           want.stop - stop
       doAssert not done
-      doAssert got == box(want.kind, want.content, stop - want.content, uint64(missing))
+      doAssert got ==
+        box(want.kind, want.content, stop - want.content, uint64(missing), last)
       doAssert status == (if missing > 0: j2CutData else: j2Ok)
     if status == j2CutData:
       break
@@ -158,7 +163,7 @@ block jp2Prefixes:
       checkPrefix(data.toOpenArray(0, cut - 1), short == 0, stream)
 
 block lengths:
-  checkBox(header(0), j2Ok, box(Codestream, 8, 0))
+  checkBox(header(0), j2Ok, box(Codestream, 8, 0, toEnd = true))
   checkBox(header(8), j2Ok, box(Codestream, 8, 0))
   checkBox(header(9), j2CutData, box(Codestream, 8, 0, 1))
   checkBox(header(15), j2CutData, box(Codestream, 8, 0, 7))
@@ -223,6 +228,50 @@ block cutParent:
     data.toOpenArray(0, 11), parent(12, 3), j2BadBox, Sentinel, "15 bytes, no XLBox"
   )
 
+block parentToTheEnd:
+  # T.800 I.4: a box of length 0 may stand in a box of length 0. Neither says how long it is,
+  # so what the data lacks there is cut and not bad (the parent's end is the file's).
+  func openParent(len: int): Box =
+    box(0, 0, len, toEnd = true)
+
+  let last = header(0) & @[1'u8, 2, 3]
+  checkChild(
+    last, openParent(11), j2Ok, box(Codestream, 8, 3, toEnd = true), "to the end"
+  )
+  checkChild(last, parent(11), j2BadBox, Sentinel, "the parent has a length")
+  checkChild(last, parent(11, 5), j2BadBox, Sentinel, "a cut parent has one too")
+  checkChild(
+    header(20) & @[1'u8], openParent(9), j2CutData, box(Codestream, 8, 1, 11), "cut"
+  )
+  checkChild(
+    header(1, high(uint64)),
+    openParent(16),
+    j2CutData,
+    box(Codestream, 16, 0, high(uint64) - 16),
+    "the longest child",
+  )
+  for len in 1 .. 7:
+    let short = header(8)
+    checkChild(
+      short.toOpenArray(0, len - 1), openParent(len), j2CutData, Sentinel, "cut header"
+    )
+  checkChild(header(8), openParent(8), j2Ok, box(Codestream, 8, 0), "with its length")
+  for short in 2'u32 .. 7'u32:
+    checkChild(header(short), openParent(8), j2BadBox, Sentinel, "reserved length")
+  checkChild(header(1), openParent(16), j2BadBox, Sentinel, "XLBox 0")
+
+  # Three boxes of length 0, each in the one before.
+  let nested = header(0) & header(0) & header(0) & @[9'u8]
+  var cursor: BoxCursor
+  var outer = Sentinel
+  doAssert initBoxCursor(nested, cursor) == j2Ok
+  for level in 1 .. 3:
+    var budget = workBudget(1)
+    var done = false
+    doAssert cursor.next(nested, budget, outer, done) == j2Ok and not done
+    doAssert outer == box(Codestream, 8 * level, 25 - 8 * level, toEnd = true)
+    doAssert initBoxCursor(nested, outer, cursor) == j2Ok
+
 block cursorSetup:
   let data = header(8)
   var cursor: BoxCursor
@@ -239,7 +288,11 @@ block cursorSetup:
   doAssert initBoxCursor(toEnd, cursor) == j2Ok
   doAssert initBoxCursor(toEnd, box(0, 8, 1), cursor) == j2CutData
   checkNext(
-    toEnd, cursor, j2Ok, box(Codestream, 8, 0), "a refused parent keeps the cursor"
+    toEnd,
+    cursor,
+    j2Ok,
+    box(Codestream, 8, 0, toEnd = true),
+    "a refused parent keeps the cursor",
   )
 
 block shortenedBuffer:

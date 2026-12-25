@@ -8,7 +8,8 @@
 ## and of 'lbl ', that a label counts only inside, the start on the content, and the cursor
 ## that is over after a refused start. A numerator of 0 let through, a short uuid box that ends
 ## the walk, a last one cut inside its id that is passed over, and an XML box that keeps the id
-## it was given: each seen to fail.
+## it was given: each seen to fail. And an association box that runs to the end of the file,
+## whose mark the walk inside it does not get.
 
 import std/[assertions, math, options, strutils]
 import nimJPEG2000io/[budget, jp2, metadata, types]
@@ -397,9 +398,8 @@ proc tree(data: string, cursor: var MetadataCursor, status = j2Ok): string =
         result.add "uuid:" & text & " "
       of mkAssociation:
         var inner: MetadataCursor
-        doAssert initMetadataCursor(
-          data.toOpenArrayByte(0, data.high), item.data, inner
-        ) == j2Ok
+        doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), item, inner) ==
+          j2Ok
         result.add "asoc[" & tree(data, inner, status) & "] "
 
 proc fileTree(data: string, status = j2Ok): string =
@@ -461,6 +461,7 @@ block cutAssociations:
 
 block childPastTheEnd:
   # Inside a whole box, a child that passes its end is a bad length, not missing bytes.
+  # So is a box of length 0: only one that runs to the end of the file may hold such a box.
   let
     lying = be(200, 4) & "xml " & "<a/>"
     short = "\0\0\0"
@@ -468,6 +469,23 @@ block childPastTheEnd:
   for child in [lying, short, endless]:
     let file = Start & box("asoc", box("lbl ", "x") & child) & box("xml ", "y")
     doAssert fileTree(file, j2BadBox) == "asoc[lbl:x !] xml:y ", child
+    let last = Start & box("asoc", box("lbl ", "x") & child)
+    doAssert fileTree(last, j2BadBox) == "asoc[lbl:x !] ", child
+
+block associationToTheEnd:
+  # It has no written length, so what is missing inside it was cut (T.800 I.4).
+  let
+    label = box("lbl ", "x")
+    inner = box("asoc", box("lbl ", "y") & box("xml ", "<a/>"))
+    before = Start & lastBox("asoc", label)
+  doAssert fileTree(before & inner) == "asoc[lbl:x asoc[lbl:y xml:<a/> ] ] "
+  for len in 1 ..< inner.len:
+    doAssert fileTree(before & inner[0 ..< len], j2CutData) == "asoc[lbl:x !] ", $len
+  # Its last child may have the length 0 too, and hold such a box in turn.
+  let deep = lastBox("asoc", box("lbl ", "y") & lastBox("xml ", "<a/>"))
+  doAssert fileTree(before & deep) == "asoc[lbl:x asoc[lbl:y xml:<a/> ] ] "
+  doAssert fileTree(before & lastBox("uuid", Id[0 .. 14]), j2CutData) == "asoc[lbl:x !] "
+  doAssert fileTree(before & be(7, 4) & "xml ", j2BadBox) == "asoc[lbl:x !] "
 
 block spanOutside:
   let data = box("xml ", "<a/>")
@@ -480,7 +498,8 @@ block spanOutside:
     var cursor: MetadataCursor
     doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), j2wJp2, cursor) ==
       j2Ok
-    doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), content, cursor) ==
+    let outside = MetadataBox(kind: mkAssociation, data: content)
+    doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), outside, cursor) ==
       status
     doAssert drain(data, cursor) == Walked(items: @[], status: j2Ok), "over"
 
@@ -502,6 +521,6 @@ block deepAssociations:
     doAssert cursor.next(data.toOpenArrayByte(0, data.high), budget, item, done) == j2Ok
     if not done:
       inc levels
-      doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), item.data, cursor) ==
+      doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), item, cursor) ==
         j2Ok
   doAssert levels == Depth

@@ -1,9 +1,12 @@
 ## Without jp2.nim the import fails. Broken on purpose, one at a time, each seen to fail here: the
 ## comparison of both beginnings, the four bytes a bare one needs, a walk past jp2c, the reset of
 ## the wrapper, the place and length of ftyp, its charge, its version kept out of the brands, a cut
-## list, the refusal of JPX alone and its name, the place and length of ihdr, the lengths of a
+## list, a file that names JPX alone and the form it gets, the place and length of ihdr, the lengths of a
 ## colour box, which colour box counts, one record a box type, a cut child left out, the ends of a
 ## whole and of a cut jp2h, a missing ihdr, jp2h before jp2c, the first of each, and the cut flag.
+## A jp2h that runs to the end of the file and lacks ihdr, and an ihdr and a colr that do so.
+## Of the walk over the colours: the methods given, the sign of the precedence, a short box passed
+## over or cut, the header it starts from, the end after a fault and none after a limit.
 ## Also the brand word, the walk of a file of another brand, its limit and its dropped codestream.
 ## With the check for the end of the file removed the walk never ends, so this file runs out of
 ## time.
@@ -154,15 +157,29 @@ block everyPrefix:
         doAssert wrapper.codestream == Span(offset: content, len: len - content)
         doAssert wrapper.cut == (len < data.len and not toEnd), $len
 
+block headerToTheEnd:
+  # A jp2h box without a length holds the rest of the file, so there is no codestream. At
+  # whatever byte it ends, that is cut data and no bad box (T.800 I.4).
+  let before = Signature & FileType
+  for last in [Grey, lastBox("colr", Grey[8 .. ^1]), lastBox("cdef", "\x00\x00")]:
+    let data = before & lastBox("jp2h", ImageHeader & last)
+    for len in 0 .. data.len:
+      discard refused(data[0 ..< len], j2CutData)
+    doAssert (refused(data, j2CutData).colour.number == 17) == (last[4 .. 7] == "colr")
+  let endless = before & lastBox("jp2h", lastBox("ihdr", ImageHeader[8 .. ^1]))
+  for len in 0 .. endless.len:
+    doAssert (refused(endless[0 ..< len], j2CutData).header.height == 9) ==
+      (len == endless.len), $len
+  discard refused(endless & "\x00", j2BadBox) # An ihdr that is too long stays bad.
+  discard refused(before & lastBox("jp2h", Grey), j2BadBox)
+
 block fileTypes:
   const Jpx = "jpx " & be(0, 4)
   doAssert sound(typed(Jpx & "jpx jp2 jpxb")).form == j2wJp2, "only in the list"
   doAssert sound(typed("jp2 " & be(7, 4))).form == j2wJp2, "no list, another version"
-  doAssert refused(typed(Jpx & "jpx "), j2UnsupportedFeature).form == j2wJpx
-  doAssert refused(typed("abcd" & be(0, 4) & "jpx "), j2UnsupportedFeature).form ==
-    j2wJpx
-  doAssert refused(typed("jpx jp2 jpx "), j2UnsupportedFeature).form == j2wJpx,
-    "the version is not a brand"
+  doAssert sound(typed(Jpx & "jpx ")).form == j2wJpx, "tjpx has the rest"
+  doAssert sound(typed("abcd" & be(0, 4) & "jpx ")).form == j2wJpx
+  doAssert sound(typed("jpx jp2 jpx ")).form == j2wJpx, "the version is not a brand"
   for bad in ["", "jp2 ", "jp2 " & be(0, 4) & "jp2 j", "jp2 " & be(0, 4) & "jp"]:
     doAssert refused(typed(bad), j2BadBox) == Wrapper()
   for second in [Header, box("free", FileType[8 .. ^1])]:
@@ -174,16 +191,6 @@ block fileTypes:
 
 block otherBrands:
   # The picture is told, and the brand is the reason whatever else is wrong.
-  const Jpx = "jpx " & be(0, 4) & "jpx jpxb"
-  let jpx = refused(typed(Jpx), j2UnsupportedFeature)
-  doAssert jpx.form == j2wJpx and jpx.brand == Jpx2
-  doAssert jpx.header.width == 1 and jpx.header.height == 9
-  doAssert jpx.colour == Colour(kind: ckEnumerated, number: 17)
-  let recorded = box("jp2h", ImageHeader & box("cdef", "ab"))
-  let got =
-    refused(Signature & box("ftyp", Jpx) & recorded & Stream, j2UnsupportedFeature)
-  doAssert got.channelDefinitions.len == 2
-
   for (name, brand) in [("mjp2", Mjp2), ("jph ", Jph)]:
     let fileType = box("ftyp", name & be(0, 4) & name)
     let whole = refused(Signature & fileType & Header & Stream, j2UnsupportedFeature)
@@ -201,21 +208,25 @@ block otherBrands:
       Header[0 .. ^2],
     ]:
       doAssert refused(before & rest, j2UnsupportedFeature).brand == brand
+    let recorded = box("jp2h", ImageHeader & box("cdef", "ab"))
+    doAssert refused(before & recorded & Stream, j2UnsupportedFeature).channelDefinitions.len ==
+      2
 
   # Cut at every byte after ftyp: also in jp2h, and in jp2c.
-  let data = typed(Jpx)
-  for len in Signature.len + 8 + Jpx.len .. data.len:
-    doAssert refused(data[0 ..< len], j2UnsupportedFeature).brand == Jpx2, $len
+  const Other = "mjp2" & be(0, 4) & "mjp2mjp3"
+  let data = typed(Other)
+  for len in Signature.len + 8 + Other.len .. data.len:
+    doAssert refused(data[0 ..< len], j2UnsupportedFeature).brand == Mjp2, $len
 
   # A limit of the caller stays one: the signature, ftyp and its four words, then jp2h.
   var wrapper: Wrapper
   doAssert data.unwrapped(wrapper, 2 + 4) == j2LimitReached
-  doAssert wrapper.brand == Jpx2 and wrapper.codestream == Span()
+  doAssert wrapper.brand == Mjp2 and wrapper.codestream == Span()
 
   # ftyp's own faults are answered as for any brand.
   doAssert refused(typed("mjp2"), j2BadBox) == Wrapper()
-  for (len, brand) in [(11, 0'u32), (12, Jpx2)]:
-    let cutType = (Signature & box("ftyp", Jpx))[0 ..< Signature.len + len]
+  for (len, brand) in [(11, 0'u32), (12, Mjp2)]:
+    let cutType = (Signature & box("ftyp", Other))[0 ..< Signature.len + len]
     doAssert refused(cutType, j2CutData) == Wrapper(brand: brand), "the brand if whole"
 
 block imageHeader:
@@ -291,6 +302,127 @@ block colours:
     doAssert got.header.height == 9 and got.colour == Colour(), "what was read stays"
     doAssert colour(Grey & bad).number == 17,
       "colour boxes after the chosen one are ignored"
+
+type Walked = object ## What a walk over the colours gave, and how it ended.
+  specs: seq[ColourSpec]
+  status: J2kStatus
+
+proc walkColours(data: string, wrapper: Wrapper, work = int64(AmpleWork)): Walked =
+  const Untouched = ColourSpec(meth: 99)
+  result = Walked(specs: @[], status: j2Ok)
+  var
+    budget: Budget
+    cursor: ColourCursor
+    done = false
+  doAssert initBudget(0, work, 0, budget) == j2Ok
+  doAssert initColourCursor(data.toOpenArrayByte(0, data.high), wrapper, cursor) == j2Ok
+  while result.status == j2Ok and not done:
+    var spec = Untouched
+    result.status = cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done)
+    if result.status == j2Ok and not done:
+      result.specs.add spec
+    else:
+      doAssert spec == Untouched, "no colour beside an end or a fault"
+  doAssert done == (result.status != j2LimitReached)
+  if done:
+    var spec = Untouched
+    doAssert cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done) == j2Ok
+    doAssert done and spec == Untouched, "the end is the end, after a fault too"
+
+func numbered(number: uint32, precedence = 0'i8, approximation = 0'u8): ColourSpec =
+  ColourSpec(
+    meth: 1,
+    precedence: precedence,
+    approximation: approximation,
+    colour: Colour(kind: ckEnumerated, number: number),
+  )
+
+block everyColour:
+  let
+    boxes =
+      enumerated(17) & box("abcd", Grey[8 .. ^1]) & box("colr", "\x02\xFF\x03ICC") &
+      box("colr", "\x01\x02\x01" & be(12, 4) & "more") & box("cdef", "\0\0") &
+      box("colr", "\x03\x80\x04any")
+    data = file(ImageHeader & boxes)
+    wrapper = sound(data)
+    got = data.walkColours(wrapper)
+  doAssert got.status == j2Ok and got.specs.len == 4
+  doAssert wrapper.colour == Colour(kind: ckEnumerated, number: 17), "the one kept"
+  doAssert got.specs[0] == numbered(17)
+  doAssert got.specs[2] == numbered(12, 2, 1)
+  for (i, meth, precedence, approximation, icc) in [
+    (1, 2'u8, -1'i8, 3'u8, "ICC"), (3, 3'u8, -128'i8, 4'u8, "any")
+  ]:
+    let spec = got.specs[i]
+    doAssert spec.meth == meth and spec.precedence == precedence
+    doAssert spec.approximation == approximation and spec.colour.kind == ckProfile
+    doAssert data.text(spec.colour.profile) == icc
+
+  # A JP2 file has no other methods, and a box too short for its fields says nothing.
+  let odd =
+    box("colr", "\x04\x00\x00vendor") & box("colr", "\x00") & box("colr", "") &
+    box("colr", "\x01\x00\x00\x00\x00\x00") & profile("") & box("colr", "\x03\x00\x00")
+  let oddFile = file(ImageHeader & Grey & odd & enumerated(16))
+  doAssert oddFile.walkColours(sound(oddFile)) ==
+    Walked(specs: @[numbered(17), numbered(16)], status: j2Ok)
+  doAssert sound(file(ImageHeader & box("colr", "\x03\x00\x00any"))).colour.kind ==
+    ckNone, "method 3 is not for a reader of JP2"
+
+  # Without a header there is nothing to walk, and no work.
+  for none in [Example, ""]:
+    var nothing: Wrapper
+    discard none.unwrapped(nothing)
+    doAssert none.walkColours(nothing, work = 0) == Walked(specs: @[], status: j2Ok)
+
+block coloursOfADamagedHeader:
+  let
+    before = Signature & FileType
+    first = ImageHeader & Grey
+    whole = before & box("jp2h", first & enumerated(16) & enumerated(18))
+    second = before.len + 8 + first.len
+  # The colours before the cut stay.
+  for len in second .. whole.len:
+    let
+      data = whole[0 ..< len]
+      got = data.walkColours(refused(data, j2CutData))
+      count = 1 + (len - second) div Grey.len
+    doAssert got.specs == @[numbered(17), numbered(16), numbered(18)][0 ..< count], $len
+    doAssert got.status == (if len == whole.len: j2Ok else: j2CutData), $len
+  # So do those before a bad length.
+  let bad = file(first & be(7, 4) & "colr")
+  doAssert bad.walkColours(refused(bad, j2BadBox)) ==
+    Walked(specs: @[numbered(17)], status: j2BadBox)
+  # One that runs to the end of the file is cut when it is too short.
+  let last = before & lastBox("jp2h", first & lastBox("colr", Grey[8 .. ^2]))
+  doAssert last.walkColours(refused(last, j2CutData)) ==
+    Walked(specs: @[numbered(17)], status: j2CutData)
+
+block workOfTheColours:
+  # One unit a box, and a walk that a limit stops can go on.
+  let data = file(ImageHeader & Grey & box("cdef", "") & enumerated(16))
+  let wrapper = sound(data)
+  doAssert data.walkColours(wrapper, work = 4).specs.len == 2
+  doAssert data.walkColours(wrapper, work = 3) ==
+    Walked(specs: @[numbered(17)], status: j2LimitReached)
+  var
+    cursor: ColourCursor
+    spec: ColourSpec
+    done = false
+    numbers: seq[uint32] = @[]
+  doAssert initColourCursor(data.toOpenArrayByte(0, data.high), wrapper, cursor) == j2Ok
+  while not done:
+    var budget: Budget
+    doAssert initBudget(0, 1, 0, budget) == j2Ok
+    if cursor.next(data.toOpenArrayByte(0, data.high), budget, spec, done) == j2Ok and
+        not done:
+      numbers.add spec.colour.number
+  doAssert numbers == @[17'u32, 16]
+  # A walk that was never started is over.
+  var
+    unstarted: ColourCursor
+    budget: Budget
+  doAssert initBudget(0, 0, 0, budget) == j2Ok
+  doAssert unstarted.next([1'u8, 2], budget, spec, done) == j2Ok and done
 
 block recordedBoxes:
   const Kinds = ["bpcc", "pclr", "cmap", "cdef", "res "]
