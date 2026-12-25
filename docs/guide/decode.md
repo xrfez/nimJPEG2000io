@@ -74,8 +74,8 @@ for y in 0 ..< int(output.height):
 When every component has the coarser grid, the picture itself is smaller: `info.pixelSpacing` is above 1,
 and `info.output` counts pixels, not the points of `info.image`.
 
-Most such files are sYCC: `info.colourSpaces` says `j2cSycc`. The three channels are brightness and two colour
-differences, not R, G and B, and they are not converted: convert them yourself before you show them.
+Look at `info.colourSpaces` before you show such a picture: it is often `j2cSycc`. The three channels are then
+brightness and two colour differences, not R, G and B, and they are not converted: convert them yourself.
 
 ## Eight bits for a screen
 
