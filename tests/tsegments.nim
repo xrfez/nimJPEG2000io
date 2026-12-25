@@ -1,7 +1,8 @@
 ## Checks the records of a code-block, its cuts into segments and its bytes in one piece
 ## (T.800 B.10.5-B.10.7, D.4 and the worked example J.10).
 ## Seen to fail with each condition and each charge of segments.nim taken out alone, with old
-## coefficients left in the arrays, and with a layer without bytes given a span.
+## coefficients left in the arrays, with a layer without bytes given a span, and with a list
+## that charges only the difference when it grows or grows to just what is needed.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, segments, tables, types]
@@ -238,7 +239,9 @@ block refused_memory:
     var other = makeBlock(4, 4, 1)
     status = list.add(other, 1, Span(offset: held, len: 1), budget)
     held += int(status == j2Ok)
-  doAssert status == j2LimitReached and held > 0
+  # 64 spans of 24 bytes fit. Growing to 128 needs 3072 bytes beside the 1536 still held.
+  doAssert status == j2LimitReached
+  doAssert held == 64, "held " & $held
   doAssert list.release(budget) == j2Ok
 
   budget = makeBudget()
@@ -257,13 +260,10 @@ block cleared_list:
   doAssert list.add(old, 1, Span(len: 1), budget) == j2Ok
   list.clear()
   doAssert list.spansOf(old).len == 0
-  doAssert list.add(old, 1, Span(len: 1), budget) == j2InvalidRequest
-  doAssert old.passes == 1
   doAssert list.add(fresh, 1, Span(offset: 7, len: 2), budget) == j2Ok
   doAssert list.spansOf(fresh) == @[Span(offset: 7, len: 2)]
   doAssert list.release(budget) == j2Ok
   doAssert list.spansOf(fresh).len == 0
-  doAssert list.add(fresh, 1, Span(len: 1), budget) == j2InvalidRequest
 
 block coefficients_start_clean:
   var
@@ -286,7 +286,7 @@ block coefficients_start_clean:
     doAssert coeff.width == spec.width and coeff.height == spec.height
     for i in 0 ..< int(spec.width) * int(spec.height):
       doAssert coeff.magnitude[i] == 0 and not coeff.negative[i]
-      doAssert coeff.known[i] == uint8(spec.zeroPlanes)
+      doAssert coeff.known[i] == uint16(spec.zeroPlanes)
   doAssert addr(coeff.magnitude[0]) == storage, "the arrays are allocated once"
   doAssert coeff.release(budget) == j2Ok
   doAssert budget.charge(costMemory, Ample) == j2Ok, "charged once, given back once"

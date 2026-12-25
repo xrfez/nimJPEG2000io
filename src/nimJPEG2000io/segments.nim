@@ -23,7 +23,7 @@ type
     planes*: int16 ## Mb: the bit-planes the band can have (T.800 E-2).
     zeroPlanes*: int16 ## The empty ones at the top, which no pass codes (T.800 B.10.5).
     passes*: int16 ## Coding passes so far. Zero until a packet includes the block.
-    first, last: int ## Links to its spans.
+    first, last: int ## Links to its spans: an index plus one, zero for none.
 
   SpanLink = object
     span: Span
@@ -61,8 +61,9 @@ type
     width*, height*: int
     negative*: seq[bool]
     magnitude*: seq[int64] ## Bit-plane 0 of the band is bit 0.
-    known*: seq[uint8]
+    known*: seq[uint16]
       ## Nb: how many planes from the top are decoded, the empty ones included (T.800 D.2.1).
+      ## Wider than a byte: a region of interest can bring more than 255 planes (T.800 H.1).
 
 proc grow[T](storage: var seq[T], needed: int64, budget: var Budget): J2kStatus =
   if needed <= storage.len:
@@ -129,8 +130,11 @@ proc add*(
 ): J2kStatus {.raises: [].} =
   ## Adds the next coding passes of a block, at least one, and the bytes that carry them. An
   ## empty span adds the passes alone. Returns `j2BadPacket` for more passes than the block's
-  ## planes have. Memory is charged before the list grows. A block from before `clear` is refused.
-  if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
+  ## planes have, `j2InvalidRequest` for less than one pass or a negative offset or length, and
+  ## `j2LimitReached` when the list cannot grow: memory is charged before it does.
+  ## A block from before `clear` or `release` is not recognised: it reads and extends the spans
+  ## of other blocks, or reaches outside the list. Start it anew with `initBlock` first.
+  if passes < 1 or span.offset < 0 or span.len < 0:
     result = j2InvalidRequest
   elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
     result = j2BadPacket
@@ -159,11 +163,13 @@ iterator spans*(list: BlockSpans, spec: BlockSpec): Span {.raises: [].} =
 
 proc clear*(list: var BlockSpans) {.raises: [].} =
   ## Forgets all spans and keeps the storage and its charge. Start every block anew with
-  ## `initBlock` before it is used with the list again.
+  ## `initBlock` before it is used with the list again: nothing refuses an old one, and it
+  ## reads and extends the spans of other blocks.
   list.used = 0
 
 proc release*(list: var BlockSpans, budget: var Budget): J2kStatus {.raises: [].} =
-  ## Drops the list and returns its charge to the budget that `add` was given.
+  ## Drops the list and returns its charge to the budget that `add` was given. Start every
+  ## block anew with `initBlock` before it is used with a list again.
   result = budget.releaseMemory(int64(list.links.len) * sizeof(SpanLink))
   if result == j2Ok:
     list = BlockSpans()
@@ -226,7 +232,9 @@ proc join*(
 ): J2kStatus {.raises: [].} =
   ## Gives the block's bytes in one piece for the arithmetic decoder. A block with one span or
   ## none is not copied: `joined.span` then lies in `data`. The storage grows to the largest
-  ## block, charged before it grows. Returns `j2CutData` for a span outside `data`.
+  ## block, charged before it grows. Returns `j2CutData` for a span outside `data`,
+  ## `j2InvalidRequest` for spans that overlap and together hold more than `data`, and
+  ## `j2LimitReached` when the storage cannot grow.
   var
     parts: int
     whole: Span
@@ -249,7 +257,7 @@ proc release*(joined: var BlockBytes, budget: var Budget): J2kStatus {.raises: [
   if result == j2Ok:
     joined = BlockBytes()
 
-const CoeffBytes = MaxBlockSamples * (sizeof(bool) + sizeof(int64) + sizeof(uint8))
+const CoeffBytes = MaxBlockSamples * (sizeof(bool) + sizeof(int64) + sizeof(uint16))
 
 proc start*(
     coeff: var Coeff, spec: BlockSpec, budget: var Budget
@@ -263,11 +271,11 @@ proc start*(
     if result == j2Ok:
       coeff.negative = newSeq[bool](MaxBlockSamples)
       coeff.magnitude = newSeq[int64](MaxBlockSamples)
-      coeff.known = newSeq[uint8](MaxBlockSamples)
+      coeff.known = newSeq[uint16](MaxBlockSamples)
   if result == j2Ok:
     coeff.width = spec.width
     coeff.height = spec.height
-    let known = uint8(spec.zeroPlanes)
+    let known = uint16(spec.zeroPlanes)
     for i in 0 ..< coeff.width * coeff.height:
       coeff.negative[i] = false
       coeff.magnitude[i] = 0
