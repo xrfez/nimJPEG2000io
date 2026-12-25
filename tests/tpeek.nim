@@ -15,6 +15,8 @@
 ## The regions of interest: seen to fail with the refusal of a shift taken out of
 ## `layout.tileComponent`, and with a shift of 0 refused there too.
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
+## And with one of the block styles that are read refused by the passes, or one of the others let
+## through by the packets.
 
 import std/[assertions, strutils, tables]
 import nimJPEG2000io
@@ -161,6 +163,7 @@ proc workedExample() =
 
 const Refused = {
   # What stands in the way of each reference picture that cannot be decoded.
+  # Of the block styles only the bypass and TERMALL do, also in a picture that has others too.
   "rgb53thin": j2fMultipleTiles,
   "rgb97thin": j2fMultipleTiles,
   "rgb53tiles": j2fMultipleTiles,
@@ -200,15 +203,11 @@ const Refused = {
   "grey53bypasstermall": j2fBypass,
   "grey53allstyles": j2fBypass,
   "grey53allstyles64": j2fBypass,
-  "grey53reset": j2fReset,
   "grey53termall": j2fTermAll,
   "grey53termalllayers": j2fTermAll,
   "grey53termallcausal": j2fTermAll,
   "grey53termallpterm": j2fTermAll,
   "grey53resettermall": j2fTermAll,
-  "grey53causal": j2fVerticallyCausal,
-  "grey53causal64": j2fVerticallyCausal,
-  "grey53segsym": j2fSegmentationSymbols,
   "grey53sop": j2fSop,
   "grey53eph": j2fEph,
   "grey53sopeph": j2fMultipleLayers,
