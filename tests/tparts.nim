@@ -11,7 +11,7 @@
 ## with `partsOf` stopping after the first part.
 ## `referencePictures` was also seen to fail with readable pictures refused by hand in markers.nim
 ## or parts.nim: by a name of the set it misses the count, by another, or by none
-## (j2fUnspecified), the name.
+## (j2fUnspecified), the name; and with a walk that ends at a refused part.
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
@@ -759,4 +759,4 @@ block referencePictures:
         inc refused
       else:
         inc whole
-  doAssert whole >= 82, $whole & " pictures read, " & $refused & " refused"
+  doAssert whole >= 84, $whole & " pictures read, " & $refused & " refused"
