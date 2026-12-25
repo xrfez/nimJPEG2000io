@@ -4,7 +4,9 @@
 ## resolution box, which of two counts, the stop when both are read, the reset of the record,
 ## the quiet end at a bad box, the limit, the empty walk of a bare codestream, the type of an
 ## XML and of a UUID box, the least length of a UUID box, the place of its data, and the end of
-## the walk after a fault but not after a limit.
+## the walk after a fault but not after a limit. For the association boxes: the type of 'asoc'
+## and of 'lbl ', that a label counts only inside, the start on the content, and the cursor
+## that is over after a refused start.
 
 import std/[assertions, math, options, strutils]
 import nimJPEG2000io/[budget, jp2, metadata, types]
@@ -215,15 +217,13 @@ func xml(text: string): Item =
 func uuid(id, text: string): Item =
   Item(kind: mkUuid, id: id, text: text)
 
-proc walk(data: string, form = j2wJp2, work = int64(Ample)): Walked =
+proc drain(data: string, cursor: var MetadataCursor, work = int64(Ample)): Walked =
   ## Walks to the end, and once past it.
   result = Walked(items: @[], status: j2Ok)
   const Untouched = MetadataBox(kind: mkUuid, data: Span(offset: -1, len: -1))
   var
     budget = workBudget(work)
-    cursor: MetadataCursor
     done = false
-  doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), form, cursor) == j2Ok
   while result.status == j2Ok and not done:
     var item = Untouched
     result.status = cursor.next(data.toOpenArrayByte(0, data.high), budget, item, done)
@@ -242,6 +242,12 @@ proc walk(data: string, form = j2wJp2, work = int64(Ample)): Walked =
     var item = Untouched
     doAssert cursor.next(data.toOpenArrayByte(0, data.high), budget, item, done) == j2Ok
     doAssert done and item == Untouched, "the end is the end, after a fault too"
+
+proc walk(data: string, form = j2wJp2, work = int64(Ample)): Walked =
+  ## Walks the top level.
+  var cursor: MetadataCursor
+  doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), form, cursor) == j2Ok
+  result = drain(data, cursor, work)
 
 proc sound(data: string): seq[Item] =
   let got = walk(data)
@@ -369,3 +375,112 @@ block onwardAfterALimit:
       else:
         doAssert status == j2LimitReached and not done
   doAssert starts == @[8'i64, 28]
+
+proc tree(data: string, cursor: var MetadataCursor, status = j2Ok): string =
+  ## Every box from here down, each association with what it holds. Every walk must end
+  ## with `status` or j2Ok; a fault is written where it ends a walk.
+  result = ""
+  var
+    budget = workBudget(Ample)
+    item: MetadataBox
+    done = false
+  while not done:
+    let got = cursor.next(data.toOpenArrayByte(0, data.high), budget, item, done)
+    doAssert got in {j2Ok, status}, $got
+    if got != j2Ok:
+      result.add "!"
+    elif not done:
+      let text = data[int(item.data.offset) ..< int(item.data.offset + item.data.len)]
+      case item.kind
+      of mkXml:
+        result.add "xml:" & text & " "
+      of mkLabel:
+        result.add "lbl:" & text & " "
+      of mkUuid:
+        result.add "uuid:" & text & " "
+      of mkAssociation:
+        var inner: MetadataCursor
+        doAssert initMetadataCursor(
+          data.toOpenArrayByte(0, data.high), item.data, inner
+        ) == j2Ok
+        result.add "asoc[" & tree(data, inner, status) & "] "
+
+proc fileTree(data: string, status = j2Ok): string =
+  var cursor: MetadataCursor
+  doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), j2wJp2, cursor) == j2Ok
+  result = tree(data, cursor, status)
+
+const
+  # As GMLJP2 lays its XML out (T.801 M.11.11 and M.11.13).
+  Instance = box("asoc", box("lbl ", "a.gml") & box("xml ", "<gml/>"))
+  Association = box("asoc", box("lbl ", "gml.data") & Instance)
+  Seen = "asoc[lbl:gml.data asoc[lbl:a.gml xml:<gml/> ] ] "
+
+block associations:
+  let file = Start & Association & Header & box("jp2c", Stream) & Association
+  doAssert fileTree(file) == Seen & Seen
+  doAssert fileTree(Start & lastBox("asoc", Instance)) ==
+    "asoc[asoc[lbl:a.gml xml:<gml/> ] ] "
+
+  # Other boxes inside are passed over, and a label outside an association box.
+  let others = box(
+    "asoc",
+    box("nlst", "\0\0\0\0") & box("uuid", Id & "u") & box("free", "x") &
+      box("jp2c", Stream) & extendedBox("lbl ", "long"),
+  )
+  doAssert fileTree(Start & box("lbl ", "top") & others) == "asoc[uuid:u lbl:long ] "
+  doAssert fileTree(Start & box("asoc", "")) == "asoc[] "
+
+block cutAssociations:
+  # The top level gives no box that is not whole.
+  let before = Start & box("xml ", "<a/>")
+  for len in 1 ..< Association.len:
+    let got = walk(before & Association[0 ..< len])
+    doAssert got == Walked(items: @[xml("<a/>")], status: j2CutData), $len
+
+block childPastTheEnd:
+  # Inside a whole box, a child that passes its end is a bad length, not missing bytes.
+  let
+    lying = be(200, 4) & "xml " & "<a/>"
+    short = "\0\0\0"
+    endless = lastBox("xml ", "<a/>")
+  for child in [lying, short, endless]:
+    let file = Start & box("asoc", box("lbl ", "x") & child) & box("xml ", "y")
+    doAssert fileTree(file, j2BadBox) == "asoc[lbl:x !] xml:y ", child
+
+block spanOutside:
+  let data = box("xml ", "<a/>")
+  for (content, status) in [
+    (Span(offset: 0, len: 13), j2CutData),
+    (Span(offset: high(int64), len: 1), j2CutData),
+    (Span(offset: -1, len: 2), j2InvalidRequest),
+    (Span(offset: 2, len: -1), j2InvalidRequest),
+  ]:
+    var cursor: MetadataCursor
+    doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), j2wJp2, cursor) ==
+      j2Ok
+    doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), content, cursor) ==
+      status
+    doAssert drain(data, cursor) == Walked(items: @[], status: j2Ok), "over"
+
+block deepAssociations:
+  # A million boxes, each inside the one before: one unit of work for each start.
+  const Depth = 1_000_000
+  var data = newStringOfCap(8 * Depth)
+  for level in 0 ..< Depth:
+    data.add be(uint64(8 * (Depth - level)), 4)
+    data.add "asoc"
+  var
+    cursor: MetadataCursor
+    item: MetadataBox
+    done = false
+    levels = 0
+  doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), j2wJp2, cursor) == j2Ok
+  while not done:
+    var budget = workBudget(1)
+    doAssert cursor.next(data.toOpenArrayByte(0, data.high), budget, item, done) == j2Ok
+    if not done:
+      inc levels
+      doAssert initMetadataCursor(data.toOpenArrayByte(0, data.high), item.data, cursor) ==
+        j2Ok
+  doAssert levels == Depth

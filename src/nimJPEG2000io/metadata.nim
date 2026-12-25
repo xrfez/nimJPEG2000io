@@ -1,5 +1,5 @@
-## Reads what a JP2 file says beside the picture: its resolutions, and its XML and UUID boxes
-## one at a time. Nothing here decides whether the picture can be decoded. Spans are byte
+## Reads what a JP2 file says beside the picture: its resolutions, and its XML, UUID and
+## association boxes one at a time. Nothing here decides whether the picture can be decoded. Spans are byte
 ## ranges within the caller's buffer.
 
 import std/[math, options]
@@ -11,6 +11,9 @@ const
   DisplayBox = 0x7265_7364'u32 # 'resd'
   XmlBox = 0x786D_6C20'u32 # 'xml '
   UuidBox = 0x7575_6964'u32 # 'uuid'
+  # Box types of JPX (T.801 M.11.11 and M.11.13), which GMLJP2 puts its XML into.
+  AssociationBox = 0x6173_6F63'u32 # 'asoc'
+  LabelBox = 0x6C62_6C20'u32 # 'lbl '
 
   ResolutionLen = 10 # T.800 Tables I.20 and I.21: four fields of 16 bits and two of 8.
   IdLen = 16 # T.800 Table I.23.
@@ -36,15 +39,22 @@ type
     ## The boxes that a metadata walk gives.
     mkXml
     mkUuid
+    mkAssociation ## Holds further boxes that belong together.
+    mkLabel ## Names the association box that it stands in.
 
-  MetadataBox* = object ## One XML or UUID box.
+  MetadataBox* = object ## One box that a metadata walk gives.
     kind*: MetadataKind
-    id*: array[IdLen, byte] ## 16 bytes that say what a UUID box holds. All zero for XML.
-    data*: Span ## The content, for a UUID box what follows the id. Unchecked.
+    id*: array[IdLen, byte]
+      ## 16 bytes that say what a UUID box holds. All zero for the others.
+    data*: Span
+      ## The content, for a UUID box what follows the id. Unchecked: a label should be UTF-8
+      ## text, and is given as it is.
 
   MetadataCursor* = object
-    ## A walk over the XML and UUID boxes of a file. One that was never started is over.
+    ## A walk over the metadata boxes of a file, or of one association box. One that was
+    ## never started is over.
     boxes: BoxCursor
+    inside: bool # On the content of an association box, where a label counts too.
 
 func density(numerator, denominator: uint16, exponent: uint8): Density =
   ## Takes a denominator other than 0, and the exponent's byte. The division comes last, so
@@ -126,6 +136,18 @@ proc initMetadataCursor*(
   else:
     result = initBoxCursor(data, cursor.boxes)
 
+proc initMetadataCursor*(
+    data: openArray[byte], content: Span, cursor: var MetadataCursor
+): J2kStatus {.raises: [].} =
+  ## Starts a walk over the boxes inside an association box, whose `content` is the `data` of
+  ## an `mkAssociation` box that a walk over the same `data` gave. A walk does not go down by
+  ## itself: start one for each association box that is of interest, as deep as wanted.
+  ##
+  ## A span that passes the end of `data` is `j2CutData`, a negative one `j2InvalidRequest`,
+  ## and the walk is then over.
+  cursor = MetadataCursor(inside: true)
+  result = initBoxCursor(data, Box(content: content), cursor.boxes)
+
 proc readUuid(
     data: openArray[byte], content: Span, item: var MetadataBox
 ): J2kStatus {.raises: [].} =
@@ -147,9 +169,12 @@ proc next*(
     item: var MetadataBox,
     done: var bool,
 ): J2kStatus {.raises: [].} =
-  ## Gives the next XML or UUID box of the file's top level, in the file's order, before the
-  ## codestream and after it. Those inside other boxes are not given. Pass the same `data`
-  ## throughout the walk.
+  ## Gives the next box of the walk, in the file's order. Pass the same `data` throughout.
+  ##
+  ## A walk over the file gives the XML, UUID and association boxes of its top level, before
+  ## the codestream and after it. A walk over an association box gives the XML, UUID, label
+  ## and association boxes directly inside it. Boxes of other types, and boxes inside other
+  ## boxes, are passed over, and nothing tells that they were there.
   ##
   ## Costs one unit of work for each box on the way, the ones passed over too, and no memory.
   ##
@@ -173,6 +198,13 @@ proc next*(
       of XmlBox:
         item = MetadataBox(kind: mkXml, data: box.content)
         found = true
+      of AssociationBox:
+        item = MetadataBox(kind: mkAssociation, data: box.content)
+        found = true
+      of LabelBox:
+        if cursor.inside:
+          item = MetadataBox(kind: mkLabel, data: box.content)
+          found = true
       of UuidBox:
         result = readUuid(data, box.content, item)
         found = result == j2Ok
