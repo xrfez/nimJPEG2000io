@@ -105,6 +105,42 @@ func inBits*(got: Decoded, bits: int): seq[byte] =
       if bits == 16 and channel.bytes == 1:
         result.add if channel.signed and got.pixels[last] >= 0x80: 0xFF else: 0x00
 
+func sampleBytes(
+    got: Decoded, x, y: int64, channel: J2kOutputChannel, bits: int
+): seq[byte] =
+  ## The sample of `channel` in the pixel at column `x` and row `y`, in `bits` bits.
+  let info = got.r.info
+  let first = (y * info.output.width + x) * info.pixelStride + channel.offset
+  result = got.pixels[first ..< first + channel.bytes]
+  if bits == 16 and channel.bytes == 1:
+    result.add if channel.signed and result[0] >= 0x80: 0xFF else: 0x00
+
+func storedSamples*(got: Decoded, bits: int): seq[byte] =
+  ## The samples at their own pixels, each channel in rows of its own and one channel after the
+  ## other, as the reference files keep a picture with channels not spaced 1x1: in every
+  ## `xRepeat`-th column and `yRepeat`-th row, counted from 0 on the output grid.
+  let output = got.r.info.output
+  result = @[]
+  for channel in got.r.info.outputChannels:
+    for y in 0 ..< output.height:
+      if (output.y + y) mod channel.yRepeat == 0:
+        for x in 0 ..< output.width:
+          if (output.x + x) mod channel.xRepeat == 0:
+            result.add got.sampleBytes(x, y, channel, bits)
+
+func repeatsItsSamples*(got: Decoded): bool =
+  ## Whether every pixel of a picture whose output starts at 0 shows the sample at the pixel
+  ## where that sample stands itself: the last one at or before it in both directions.
+  let output = got.r.info.output
+  result = output.x == 0 and output.y == 0
+  for channel in got.r.info.outputChannels:
+    for y in 0 ..< output.height:
+      for x in 0 ..< output.width:
+        let own = (x - x mod channel.xRepeat, y - y mod channel.yRepeat)
+        if got.sampleBytes(x, y, channel, 8) !=
+            got.sampleBytes(own[0], own[1], channel, 8):
+          return false
+
 proc decode*(
     decoder: var J2kDecoder, data: openArray[byte], options = J2kOptions()
 ): Decoded =

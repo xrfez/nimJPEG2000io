@@ -1,9 +1,11 @@
 ## Checks how channels are packed into pixels and rows, the sample limit, and which layouts are
 ## named as not built. Without pixels.nim the import fails. Dropping a rectangle, channel, depth,
-## overflow or budget check accepts a layout refused here. Dropping the limit of 16 bits or the
-## check of the spacing in `refusal`, or a name from PixelsUnsupportedFeatures, fails
-## testRefusals, and refusing any other depth, sign, mix or count fails testAccepted. Comparing a
-## spacing with the first channel's instead of 1 by 1 accepts a grid shared by all. Taking a
+## overflow or budget check accepts a layout refused here. Dropping the limit of 16 bits in
+## `refusal`, or a name from PixelsUnsupportedFeatures, fails testRefusals, and refusing any other
+## depth, sign, mix, count or spacing fails testAccepted. Repeats left at zero fail
+## testMixedChannels; taken from the first component instead of the channel's own, not divided by
+## the pixel spacing, or not compared by `describes`, they fail testRepeats, and read for a
+## component that is not there they end it with an IndexDefect. Taking a
 ## channel's depth from its component instead of its source, or judging a component that no
 ## channel needs, fails testSources. Filling the format only on success loses the layout of a
 ## picture past a limit. A list not charged, made past its limit or kept charged by a refusal
@@ -32,7 +34,7 @@ proc sampleBudget(samples: int64): Budget =
 
 proc formatOf(output: Rect, channels: openArray[Component]): PixelFormat =
   var budget = sampleBudget(high(int64))
-  doAssert pixelFormat(output, channels, budget, result) == j2Ok
+  doAssert pixelFormat(output, channels, 1, budget, result) == j2Ok
 
 proc testMixedChannels() =
   let format = formatOf(
@@ -40,8 +42,12 @@ proc testMixedChannels() =
   )
   doAssert format.channels ==
     @[
-      J2kOutputChannel(offset: 0, depth: 12, signed: true, bytes: 2),
-      J2kOutputChannel(offset: 2, depth: 8, signed: false, bytes: 1),
+      J2kOutputChannel(
+        offset: 0, depth: 12, signed: true, bytes: 2, xRepeat: 1, yRepeat: 1
+      ),
+      J2kOutputChannel(
+        offset: 2, depth: 8, signed: false, bytes: 1, xRepeat: 1, yRepeat: 1
+      ),
     ], "Channels follow each other without padding"
   doAssert format.pixelStride == 3
   doAssert format.width == 10 and format.height == 4,
@@ -59,17 +65,18 @@ proc testSources() =
     ChannelSource(component: 0, column: 0, depth: 3),
   ]
   let components = [channel(12, signed = true), channel(38), channel(3)]
+  let dense = [channel(8), channel(8)] # The components of `sources`.
   var budget = sampleBudget(24)
   var format: PixelFormat
-  doAssert pixelFormat(sized(4, 2), sources, budget, format) == j2Ok
+  doAssert pixelFormat(sized(4, 2), dense, sources, 1, budget, format) == j2Ok
   doAssert format == formatOf(sized(4, 2), components)
   doAssert budget.charge(costOutputSamples, 1) == j2LimitReached,
     "Each channel's samples are charged"
   let none: seq[ChannelSource] = @[]
-  doAssert pixelFormat(sized(4, 2), none, budget, format) == j2BadHeader
+  doAssert pixelFormat(sized(4, 2), dense, none, 1, budget, format) == j2BadHeader
   for depth in [low(int64), 0, 39, high(int64)]:
     let odd = [ChannelSource(column: 0, depth: depth)]
-    doAssert pixelFormat(sized(1, 1), odd, budget, format) == j2BadHeader
+    doAssert pixelFormat(sized(1, 1), dense, odd, 1, budget, format) == j2BadHeader
 
   # What is not built is named for a source and for the component it comes from.
   var feature = j2fUnspecified
@@ -85,8 +92,9 @@ proc testSources() =
   doAssert refusal([far, channel(8)], [direct, deep], feature) == j2UnsupportedFeature
   doAssert feature == j2fSampleDepth
   let sparse = ChannelSource(component: 0, column: 0, depth: 8)
-  doAssert refusal([channel(8, dy = 2)], [sparse], feature) == j2UnsupportedFeature
-  doAssert feature == j2fSubsampling
+  feature = j2fUnspecified
+  doAssert refusal([channel(8, dy = 2)], [sparse], feature) == j2Ok
+  doAssert feature == j2fUnspecified
   doAssert refusal([channel(17)], [sparse], feature) == j2UnsupportedFeature
   doAssert feature == j2fSampleDepth
 
@@ -105,8 +113,11 @@ proc testDepths() =
     for signed in [false, true]:
       let format = formatOf(sized(3, 2), [channel(depth, signed)])
       doAssert format.channels ==
-        @[J2kOutputChannel(depth: depth, signed: signed, bytes: bytes)],
-        "Wrong width for depth " & $depth
+        @[
+          J2kOutputChannel(
+            depth: depth, signed: signed, bytes: bytes, xRepeat: 1, yRepeat: 1
+          )
+        ], "Wrong width for depth " & $depth
       doAssert format.pixelStride == bytes and format.rowStride == 3 * bytes and
         format.totalBytes == 6 * bytes
 
@@ -128,7 +139,7 @@ proc testSampleLimit() =
   for (limit, expected) in {23'i64: j2LimitReached, 24'i64: j2Ok, 25'i64: j2Ok}:
     var budget = sampleBudget(limit)
     var format: PixelFormat
-    doAssert pixelFormat(sized(4, 3), channels, budget, format) == expected,
+    doAssert pixelFormat(sized(4, 3), channels, 1, budget, format) == expected,
       "Wrong outcome at limit " & $limit
     doAssert format == formatOf(sized(4, 3), channels),
       "The layout is the same on both sides of the limit"
@@ -146,15 +157,15 @@ proc testLayoutPastLimit() =
   var budget = sampleBudget(limit)
   # What an earlier picture left in the record must not show through.
   var format = formatOf(sized(1, 1), [channel(38)])
-  doAssert pixelFormat(sized(20_000, 20_000), rgb, budget, format) == j2LimitReached
+  doAssert pixelFormat(sized(20_000, 20_000), rgb, 1, budget, format) == j2LimitReached
   doAssert format ==
     PixelFormat(
       width: 20_000,
       height: 20_000,
       channels: @[
-        J2kOutputChannel(offset: 0, depth: 8, bytes: 1),
-        J2kOutputChannel(offset: 1, depth: 8, bytes: 1),
-        J2kOutputChannel(offset: 2, depth: 8, bytes: 1),
+        J2kOutputChannel(offset: 0, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
+        J2kOutputChannel(offset: 1, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
+        J2kOutputChannel(offset: 2, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
       ],
       pixelStride: 3,
       rowStride: 60_000,
@@ -175,13 +186,14 @@ proc testOverflow() =
   ]:
     var budget = sampleBudget(high(int64))
     var format = formatOf(sized(1, 1), [channel(16), channel(16)])
-    doAssert pixelFormat(output, [channel(depth)], budget, format) == j2LimitReached,
+    doAssert pixelFormat(output, [channel(depth)], 1, budget, format) == j2LimitReached,
       "A size beyond int64 must not wrap"
     doAssert format ==
       PixelFormat(
         width: output.x1,
         height: output.y1,
-        channels: @[J2kOutputChannel(depth: depth, bytes: bytes)],
+        channels:
+          @[J2kOutputChannel(depth: depth, bytes: bytes, xRepeat: 1, yRepeat: 1)],
         pixelStride: bytes,
         rowStride: rowStride,
         totalBytes: 0,
@@ -195,7 +207,7 @@ proc testEmptyRectangle() =
   ]:
     var budget = sampleBudget(0)
     var format: PixelFormat
-    doAssert pixelFormat(output, [channel(8), channel(16)], budget, format) == j2Ok,
+    doAssert pixelFormat(output, [channel(8), channel(16)], 1, budget, format) == j2Ok,
       "An empty picture needs no samples"
     doAssert format.totalBytes == 0
     doAssert format.pixelStride == 3 and format.channels.len == 2,
@@ -216,13 +228,13 @@ proc testInvalidInput() =
     Rect(x0: 1, x1: low(int64), y1: 1),
     Rect(y0: 1, x1: 1, y1: low(int64)),
   ]:
-    doAssert pixelFormat(output, [channel(8)], budget, format) == j2InvalidRequest,
+    doAssert pixelFormat(output, [channel(8)], 1, budget, format) == j2InvalidRequest,
       "Not a rectangle on the grid: " & $output
   let none: seq[Component] = @[]
-  doAssert pixelFormat(sized(1, 1), none, budget, format) == j2BadHeader,
+  doAssert pixelFormat(sized(1, 1), none, 1, budget, format) == j2BadHeader,
     "A picture has at least one channel"
   for depth in [low(int64), -1, 0, 39, high(int64)]:
-    doAssert pixelFormat(sized(1, 1), [channel(8), channel(depth)], budget, format) ==
+    doAssert pixelFormat(sized(1, 1), [channel(8), channel(depth)], 1, budget, format) ==
       j2BadHeader, "No such depth: " & $depth
   doAssert format == before, "Invalid input leaves the format unchanged"
   doAssert budget.charge(costOutputSamples, 100) == j2Ok,
@@ -240,17 +252,17 @@ proc testListCharged() =
   var budget: Budget
   var format: PixelFormat
   doAssert initBudget(listed, 0, high(int64), budget) == j2Ok
-  doAssert pixelFormat(sized(4, 3), channels, budget, format) == j2Ok
+  doAssert pixelFormat(sized(4, 3), channels, 1, budget, format) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "The list is not charged"
   doAssert initBudget(listed - 1, 0, high(int64), budget) == j2Ok
-  doAssert pixelFormat(sized(4, 3), channels, budget, format) == j2LimitReached
+  doAssert pixelFormat(sized(4, 3), channels, 1, budget, format) == j2LimitReached
   doAssert format.channels.len == 0, "A list past the limit was made"
   doAssert format.pixelStride == 11 and format.totalBytes == 132,
     "The sizes are told without the list"
   doAssert budget.charge(costMemory, listed - 1) == j2Ok
   # Past the sample limit the list is told and not kept charged.
   doAssert initBudget(listed, 0, 35, budget) == j2Ok
-  doAssert pixelFormat(sized(4, 3), channels, budget, format) == j2LimitReached
+  doAssert pixelFormat(sized(4, 3), channels, 1, budget, format) == j2LimitReached
   doAssert format.channels.len == 3
   doAssert budget.charge(costMemory, listed) == j2Ok, "A refusal kept memory"
 
@@ -258,12 +270,12 @@ proc testDescribes() =
   let channels = [channel(12, signed = true), channel(8)]
   let output = Rect(x0: 5, y0: 7, x1: 15, y1: 11)
   let format = formatOf(output, channels)
-  doAssert format.describes(output, channels)
+  doAssert format.describes(output, channels, 1)
   template differs(change: untyped) =
     block:
       var other {.inject.} = format
       change
-      doAssert not other.describes(output, channels), astToStr(change)
+      doAssert not other.describes(output, channels, 1), astToStr(change)
 
   differs(inc other.width)
   differs(inc other.height)
@@ -279,13 +291,13 @@ proc testDescribes() =
   differs(other.channels.add other.channels[1])
   # What `pixelFormat` refuses is described by nothing.
   let none: seq[Component] = @[]
-  doAssert not PixelFormat().describes(Rect(), none)
-  doAssert not PixelFormat().describes(Rect(x0: 1), channels)
+  doAssert not PixelFormat().describes(Rect(), none, 1)
+  doAssert not PixelFormat().describes(Rect(x0: 1), channels, 1)
   let wide = sized(high(int64), 2)
   var budget = sampleBudget(high(int64))
   var past: PixelFormat
-  doAssert pixelFormat(wide, [channel(8)], budget, past) == j2LimitReached
-  doAssert not past.describes(wide, [channel(8)])
+  doAssert pixelFormat(wide, [channel(8)], 1, budget, past) == j2LimitReached
+  doAssert not past.describes(wide, [channel(8)], 1)
 
 proc doRefuse(channels: openArray[Component], expected: J2kFeature) =
   var feature = j2fUnspecified
@@ -314,6 +326,12 @@ proc testAccepted() =
   for depth in 1'i64 .. 16:
     for signed in [false, true]:
       doAccept([channel(depth, signed)])
+  # Any spacing, also one that all channels share.
+  for (dx, dy) in {2'i64: 1'i64, 1'i64: 2'i64, 2'i64: 2'i64, 255'i64: 3'i64}:
+    let sparse = channel(8, dx = dx, dy = dy)
+    doAccept([sparse])
+    doAccept([sparse, sparse, sparse])
+    doAccept([channel(16), sparse, channel(1)])
   # Not a picture, which is for `pixelFormat` to say.
   let none: seq[Component] = @[]
   doAccept(none)
@@ -324,17 +342,55 @@ proc testRefusals() =
     for signed in [false, true]:
       doRefuse([channel(depth, signed)], j2fSampleDepth)
       doRefuse([grey, grey, channel(depth, signed)], j2fSampleDepth)
-  doRefuse([grey, channel(8, dx = 2), grey], j2fSubsampling)
-  doRefuse([grey, grey, channel(8, dy = 2)], j2fSubsampling)
-  # Also when all channels share the spacing.
-  for (dx, dy) in {2'i64: 1'i64, 1'i64: 2'i64, 2'i64: 2'i64}:
-    let sparse = channel(8, dx = dx, dy = dy)
-    doRefuse([sparse], j2fSubsampling)
-    doRefuse([sparse, sparse, sparse], j2fSubsampling)
-  # With both reasons, the depth is named first, whichever channel comes first.
+  # A spaced component is refused for its depth alone.
   doRefuse([channel(8, dx = 2), channel(17)], j2fSampleDepth)
+  doRefuse([channel(17, dx = 3, dy = 2)], j2fSampleDepth)
 
-  doAssert PixelsUnsupportedFeatures == {j2fSampleDepth, j2fSubsampling}
+  doAssert PixelsUnsupportedFeatures == {j2fSampleDepth}
+
+proc testRepeats() =
+  # T.800 J.14.3: luminance spaced 2 by 2 and colour 4 by 2 and 2 by 4 on pixels 2 points apart.
+  let
+    components = [
+      channel(8, dx = 2, dy = 2),
+      channel(8, dx = 4, dy = 2),
+      channel(12, dx = 2, dy = 4),
+    ]
+    output = sized(5, 3)
+  var budget = sampleBudget(high(int64))
+  var format: PixelFormat
+  doAssert pixelFormat(output, components, 2, budget, format) == j2Ok
+  doAssert format.channels ==
+    @[
+      J2kOutputChannel(offset: 0, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
+      J2kOutputChannel(offset: 1, depth: 8, bytes: 1, xRepeat: 2, yRepeat: 1),
+      J2kOutputChannel(offset: 2, depth: 12, bytes: 2, xRepeat: 1, yRepeat: 2),
+    ]
+  doAssert format.describes(output, components, 2)
+  doAssert not format.describes(output, components, 1),
+    "Repeats of another pixel spacing"
+  # A channel's repeats are those of its component, wherever it stands.
+  let sources = [
+    ChannelSource(component: 2, column: NoColumn, depth: 12),
+    ChannelSource(component: 1, column: 0, depth: 8),
+    ChannelSource(component: 3, column: NoColumn, depth: 8),
+  ]
+  doAssert pixelFormat(output, components, sources, 2, budget, format) == j2Ok
+  doAssert format.channels ==
+    @[
+      J2kOutputChannel(offset: 0, depth: 12, bytes: 2, xRepeat: 1, yRepeat: 2),
+      J2kOutputChannel(offset: 2, depth: 8, bytes: 1, xRepeat: 2, yRepeat: 1),
+      J2kOutputChannel(offset: 3, depth: 8, bytes: 1),
+    ], "No repeats for a component that is not there"
+  doAssert format.describes(output, components, sources, 2)
+  var other = format
+  inc other.channels[1].xRepeat
+  doAssert not other.describes(output, components, sources, 2)
+  other = format
+  inc other.channels[0].yRepeat
+  doAssert not other.describes(output, components, sources, 2)
+  # Every pixel has a sample of its own: 1 by 1.
+  doAssert formatOf(output, [channel(8)]).channels[0].xRepeat == 1
 
 proc main*() =
   testMixedChannels()
@@ -350,6 +406,7 @@ proc main*() =
   testInvalidInput()
   testAccepted()
   testRefusals()
+  testRepeats()
 
 when isMainModule:
   main()

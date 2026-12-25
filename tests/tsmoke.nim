@@ -1,8 +1,8 @@
 ## The package's public entry point compiles and answers: a first user, who sees nothing but
 ## `import nimJPEG2000io`, asks about the worked example of T.800 J.10.
 ## Without the calls it does not compile; seen to fail with the sample sizes swapped, and with
-## `written` left at zero. Also with `pixelSpacing` not filled, and with a picture spaced 2 by 2
-## told in points of the reference grid.
+## `written` left at zero. Also with `pixelSpacing` not filled, with a picture spaced 2 by 2
+## told in points of the reference grid, and with `refusal` refusing that picture.
 
 import nimJPEG2000io
 
@@ -46,10 +46,14 @@ proc main*() =
   spaced[SpacingAt] = 2
   spaced[SpacingAt + 1] = 2
   let sparse = peekJ2k(spaced)
-  doAssert sparse.feature == j2fSubsampling and sparse.info.pixelSpacing == 2
+  doAssert sparse.ok and sparse.info.pixelSpacing == 2
   doAssert sparse.info.image == J2kRect(width: 1, height: 9)
   doAssert sparse.info.output == J2kRect(width: 1, height: 5)
   doAssert outputSize(sparse.info) == 5
+  # Its one sample covers one pixel: the grid of pixels is its own.
+  let channel = sparse.info.outputChannels[0]
+  doAssert channel.xRepeat == 1 and channel.yRepeat == 1
+  doAssert decoder.decodeJ2k(spaced, pixels).written == 5
 
   doAssert peekJ2k([1'u8, 2, 3]).status == j2NotJpeg2000
 

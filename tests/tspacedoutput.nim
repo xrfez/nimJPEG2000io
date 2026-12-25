@@ -1,22 +1,21 @@
 ## Checks the rows of pictures with components that have fewer samples than there are pixels: every
 ## byte against a writer that follows the rule pixel by pixel, a part against the crop of the whole,
-## the bytes around the output, the memory, and what is refused.
-##
-## `emit` still refuses such pictures by their spacing, so these tests call what it runs after
-## `refusal`, `emitAccepted`.
+## the bytes around the output, the memory, and what is refused. Most of them call the part of
+## `emit` that follows `refusal`, `emitAccepted`, whose charges they count.
 ##
 ## Without `writeSpaced` nothing here passes. Seen to fail with each of these taken out alone.
 ## In output.nim: every check of `holdsShown` and `checkSpacedPlanes` (testMismatches), the zeros
 ## of a component without samples (testNoSample) and the test for one in `nextRow`
 ## (testRowsOnce), a new row for the first pixel row (testSpacings), the empty list of indices of a
-## channel that needs none (testSpacings), and the one spacing of a transform (testRefusal). In
+## channel that needs none (testSpacings), and the one spacing of a transform (testRefusal). With
+## the refusal of a spacing put back into `pixels.refusal`, testRefusal fails. In
 ## rows.nim: every check of a spacing, and the width of zero for an output without rows
 ## (testCounts).
 
 import std/[assertions, math]
 import
   nimJPEG2000io/[budget, channels, coding, colour, grid, pixels, rows, synthesis, types]
-import nimJPEG2000io/output {.all.} # `emitAccepted`
+import nimJPEG2000io/output {.all.} # `emitAccepted`, `nextRow`
 
 const
   Canary = 0xA5'u8
@@ -196,7 +195,10 @@ proc plainBytes[T](picture: Picture, output: Rect, sample: typedesc[T]): seq[byt
 
 proc formatOf(picture: Picture, output: Rect): PixelFormat =
   var budget = unlimited()
-  doAssert pixelFormat(output, picture.channels.sources, budget, result) == j2Ok
+  doAssert pixelFormat(
+    output, picture.components, picture.channels.sources, picture.spacing, budget,
+    result,
+  ) == j2Ok
 
 proc run[T](
     scratch: var RowScratch,
@@ -367,6 +369,15 @@ proc testPalette() =
   both.channels.sources.add ChannelSource(component: 1, column: 0, offset: 0, depth: 8)
   both.channels.sources.add ChannelSource(component: 0, column: 0, offset: 0, depth: 8)
   both.check(whole, scratch)
+  # Two components select, spaced 2 and 4 in that order, also on pixels 2 points apart.
+  for spacing in [1'i64, 2]:
+    var wider = paletted(whole, component(2, 2), [component(4, 4)])
+    wider.spacing = spacing
+    wider.channels.sources.add ChannelSource(
+      component: 1, column: 0, offset: 0, depth: 8
+    )
+    for output in outputs(whole):
+      wider.check(output, scratch)
 
 proc testPixelSpacing() =
   ## T.800 J.14.3: spacings of 2 and 4 on pixels that are 2 points apart.
@@ -615,8 +626,8 @@ proc testMismatches() =
   ) == j2BufferTooSmall
 
 proc testRefusal() =
-  ## `emit` itself: three components of two spacings cannot be transformed, and the others are
-  ## named.
+  ## `emit` itself: three components of two spacings cannot be transformed, and what lies beside
+  ## them, or has no transform, is written.
   let
     dense = component(1, 1)
     half = component(2, 2)
@@ -624,8 +635,8 @@ proc testRefusal() =
   for (components, transform, expected, name) in [
     (@[half, half, component(2, 1)], ctReversible, j2BadHeader, j2fUnspecified),
     (@[dense, half, half], ctReversible, j2BadHeader, j2fUnspecified),
-    (@[half, half, half, dense], ctReversible, j2UnsupportedFeature, j2fSubsampling),
-    (@[dense, half, half], ctNone, j2UnsupportedFeature, j2fSubsampling),
+    (@[half, half, half, dense], ctReversible, j2Ok, j2fUnspecified),
+    (@[dense, half, half], ctNone, j2Ok, j2fUnspecified),
   ]:
     let spaced = picture(whole, components, transform)
     var
@@ -647,7 +658,7 @@ proc testRefusal() =
       feature,
     ) == expected
     doAssert feature == name
-    doAssert dst == newSeq[byte](64)
+    doAssert (dst == newSeq[byte](64)) == (expected != j2Ok)
 
 proc main*() =
   testSpacings()

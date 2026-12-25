@@ -405,8 +405,9 @@ block codestream_headers_say_what_the_manifest_says:
   for r in references():
     if r.file.endsWith(".j2k"):
       let siz = r.mainHeader.bodies(Siz)[0]
-      doAssert siz.number(2, 4) - siz.number(10, 4) == r.width, r.file
-      doAssert siz.number(6, 4) - siz.number(14, 4) == r.height, r.file
+      if r.reduction == 0:
+        doAssert siz.number(2, 4) - siz.number(10, 4) == r.width, r.file
+        doAssert siz.number(6, 4) - siz.number(14, 4) == r.height, r.file
       doAssert siz.number(34, 2) == r.channels, r.file
       doAssert siz.len == 36 + 3 * r.channels, r.file
       for c, channel in r.layout:

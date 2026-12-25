@@ -563,10 +563,12 @@ proc fillRow[T: Sample](
     size = int(channel.bytes)
     pixels = int(channel.offset * format.width) # Where the row of pixels starts.
     start =
+      # Where the row of samples is written.
       if repeats == 1:
         pixels
       else:
         int(format.rowStride)
+          # Behind the rows of pixels, which take one rowStride together.
     indexBytes =
       if source.column == NoColumn:
         0
@@ -650,11 +652,10 @@ proc emitAccepted[T: Sample](
     budget: var Budget,
     dst: var openArray[byte],
 ): J2kStatus =
-  ## The part of `emit` that follows `refusal`, for a picture that has no other reason to be
-  ## refused than its spacing.
+  ## The part of `emit` that follows `refusal`.
   let spaced = components.isSpaced(channels.sources, pixelSpacing)
   result = j2Ok
-  if not format.describes(output, channels.sources):
+  if not format.describes(output, components, channels.sources, pixelSpacing):
     result = j2InvalidRequest
   if result == j2Ok:
     result = checkSources(components, channels, data.len)

@@ -61,7 +61,7 @@ sys.dont_write_bytecode = True  # no __pycache__ beside the tools
 
 import fixtures_jp2  # noqa: E402
 from opj_programs import (RESOLUTIONS, check_header, compress, decode, pgx,  # noqa: E402
-                          picture, run, save, stored, take, values)
+                          picture, reduced, run, save, stored, take, values)
 from packet_headers import (band_grids, layers_of_blocks, new_bands, read_header,  # noqa: E402
                             write_header)
 
@@ -153,12 +153,13 @@ def one_component(out, folder, depth, signed, wavelet):
     return take(out, folder, name, decoded, width, height, layout, kind)
 
 
-def subsampled(out, folder, name, spacings):
+def subsampled(out, folder, name, spacings, wavelet="53", size=(WIDTH, HEIGHT)):
     """Three 8-bit components, at least one of them smaller than the picture."""
+    width, height = size
     source, raw = [], b""
     for channel, (dx, dy) in enumerate(spacings):
-        across, down = -(-WIDTH // dx), -(-HEIGHT // dy)
-        read = WIDTH * HEIGHT // (dx * dy)
+        across, down = -(-width // dx), -(-height // dy)
+        read = width * height // (dx * dy)
         samples = picture(across, down, 8, False, channel)
         samples[read:] = [0] * (across * down - read)
         # the largest value was in the last sample, which may be one that is not read
@@ -167,9 +168,10 @@ def subsampled(out, folder, name, spacings):
         raw += bytes(samples[:read])
     save(folder, "source.rawl", raw)
     layout = ":".join(f"{dx}x{dy}" for dx, dy in spacings)
+    irreversible = ["-I"] if wavelet == "97" else []
     run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
-        "-F", f"{WIDTH},{HEIGHT},3,8,u@{layout}", "-mct", "0")
-    return finish_subsampled(out, folder, name, spacings, source)
+        "-F", f"{width},{height},3,8,u@{layout}", "-mct", "0", *irreversible)
+    return finish_subsampled(out, folder, name, spacings, source, size)
 
 
 def all_spaced(out, folder, name):
@@ -183,13 +185,16 @@ def all_spaced(out, folder, name):
     return finish_subsampled(out, folder, name, [(2, 2)] * 3, source)
 
 
-def finish_subsampled(out, folder, name, spacings, source):
+def finish_subsampled(out, folder, name, spacings, source, size=(WIDTH, HEIGHT)):
+    """The lines of the whole picture and of it reduced. Only the 9/7 wavelet may lose samples."""
     layout = [(8, False, dx, dy) for dx, dy in spacings]
     check_header(folder, name + ".j2k", layout)
     planes = [decode(folder, name + ".j2k", 8, False, c) for c in range(len(spacings))]
-    assert planes == source, name
+    assert planes == source or "97" in name, name
+    kind = "exact" if planes == source else "lossy"
     samples = [value for plane in planes for value in plane]
-    return take(out, folder, name, samples, WIDTH, HEIGHT, layout, "exact")
+    return [take(out, folder, name, samples, *size, layout, kind),
+            *reduced(out, folder, name, *size, layout, kind)]
 
 
 def splice(folder, name, files, spacings):
@@ -246,7 +251,10 @@ def mixed(out, folder, name, spacings):
             decoded.append(pgx(folder, "only_0.pgx"))
         samples = [value for plane in decoded for value in plane[4]]
     assert decoded == source, name
-    return take(out, folder, name, samples, width, height, layout, "exact")
+    lines = [take(out, folder, name, samples, width, height, layout, "exact")]
+    if any(spacing != (1, 1) for spacing in spacings):
+        lines += reduced(out, folder, name, width, height, layout, "exact")
+    return lines
 
 
 def write_codestream(folder, file, header, parts):
@@ -648,10 +656,15 @@ def main(out):
                     lines.append(one_component(out, folder, depth, signed, wavelet))
         for spacing in ((2, 2), (2, 1), (1, 2)):
             name = f"rgb53sub{spacing[0]}x{spacing[1]}"
-            lines.append(subsampled(out, folder, name, [(1, 1), spacing, spacing]))
-        lines.append(all_spaced(out, folder, "rgb53all2x2"))
-        lines.append(mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)]))
-        lines.append(mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)]))
+            lines += subsampled(out, folder, name, [(1, 1), spacing, spacing])
+        lines += all_spaced(out, folder, "rgb53all2x2")
+        # 4:2:0 with the 9/7 wavelet: of an odd size, whose last colour samples cover one point,
+        # and of an even one
+        lines += subsampled(out, folder, "rgb97sub2x2", [(1, 1), (2, 2), (2, 2)], "97")
+        lines += subsampled(out, folder, "rgb97sub2x2even", [(1, 1), (2, 2), (2, 2)], "97",
+                            (WIDTH + 1, HEIGHT + 1))
+        lines += mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)])
+        lines += mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)])
         lines += arrangements(out, folder)
         lines += block_styles(out, folder)
         lines += resync_markers(out, folder)

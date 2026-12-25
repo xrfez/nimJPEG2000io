@@ -1,7 +1,7 @@
 ## The rows that a tile's samples pass through on their way to the caller's buffer: how many a
 ## picture needs, how large they are, and their storage. What is in them is for `output.nim`.
 
-import ./[budget, channels, coding, grid, palette, sampling, synthesis, types]
+import ./[budget, channels, coding, grid, palette, pixels, sampling, synthesis, types]
 
 type
   RowScratch* = object
@@ -41,17 +41,6 @@ func packsApart*(
   ## in place, and so are those of a palette, whose values are looked up one at a time.
   ## Only for channels that all have a sample for each pixel.
   channels.alike and not sources.usesPalette
-
-func repeats*(component: Component, pixelSpacing: int64): tuple[x, y: int64] =
-  ## The pixels that show one sample, along each axis. Zero for a spacing that `pixelSpacing`
-  ## does not divide, which no canvas has.
-  func along(spacing: int64): int64 =
-    if pixelSpacing >= 1 and spacing >= 1 and spacing mod pixelSpacing == 0:
-      spacing div pixelSpacing
-    else:
-      0
-
-  (along(component.dx), along(component.dy))
 
 func isSpaced*(
     components: openArray[Component],

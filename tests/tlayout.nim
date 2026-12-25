@@ -9,8 +9,8 @@
 ## image, with the plan left unfilled on a side limit, with components of any spacing refused,
 ## with the output's pixels taken for a component's samples, with its spacings swapped, with the
 ## window left unclipped to the tile, with several tiles let through, and with a bad spacing let
-## through by `tileComponent`. The test of spacings across
-## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
+## through by `tileComponent`. The test of spacings across `plan` and `pixels.refusal` was seen to
+## fail with the refusal of a spacing put back into `pixels.refusal`.
 ## `testAllSpaced` and `testPixels` were seen to fail with the output left on the reference grid,
 ## and `testPixels` also with its reduction left out.
 ## The test of regions of interest was seen to fail without the refusal of a shift, without that of
@@ -523,9 +523,9 @@ proc testPixels() =
           inc between
     doAssert between > 0, "No region between two pixels was tried"
 
-proc testUnwrittenSpacings() =
-  # A component spaced wider than the pixels has too few samples to fill the output, so no
-  # picture with a wider spacing may be let through.
+proc testSpacingsLetThrough() =
+  # Every pixel shows a sample of each component, its own or a repeated one, so neither `plan`
+  # nor the writing refuses a spacing.
   const
     dense = (1'i64, 1'i64)
     wide = [(2'i64, 2'i64), (2'i64, 1'i64), (1'i64, 2'i64), (3'i64, 5'i64)]
@@ -546,13 +546,7 @@ proc testUnwrittenSpacings() =
     for i in 0 ..< canvas.components.len:
       sources.add ChannelSource(component: i, column: NoColumn)
     let writeStatus = refusal(canvas.components, sources, named)
-    if spacings == @[dense] or spacings == @[dense, dense, dense]:
-      doAssert planStatus == j2Ok and writeStatus == j2Ok,
-        "1 by 1 is built: " & $spacings
-    else:
-      doAssert (planStatus == j2UnsupportedFeature and feature == j2fSubsampling) or
-        (writeStatus == j2UnsupportedFeature and named == j2fSubsampling),
-        "Spacings let through: " & $spacings
+    doAssert planStatus == j2Ok and writeStatus == j2Ok, "Refused: " & $spacings
 
 proc testWidestSpacing() =
   let styles = styled(coding(1, wave53))
@@ -771,7 +765,6 @@ proc testRefusals() =
   var tiles = oneTile(image)
   tiles.tileWidth = 8
   checkRefused(tiles, styles, j2fMultipleTiles)
-  doAssert j2fSubsampling notin LayoutUnsupportedFeatures
   checkRefused(oneTile(image), styled(coding(1, wavePart2)), j2fPart2AnnexA)
   # A change of the packet order refuses the tiles it is for, and comes before the others.
   var changed = styled(coding(1, wavePart2))
@@ -1028,7 +1021,7 @@ testSpacedBands()
 testNoSample()
 testAllSpaced()
 testPixels()
-testUnwrittenSpacings()
+testSpacingsLetThrough()
 testWidestSpacing()
 testTiledExample()
 testReducedCost()

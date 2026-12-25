@@ -73,8 +73,7 @@ proc defaultPages() =
     "the memory of a page in colour"
   # The limit counts pixels: with every component spaced 2 by 2 there are a quarter as many.
   let spaced = peekJ2k(page(3, "\x07\x02\x02"))
-  doAssert spaced.feature == j2fSubsampling,
-    "a spaced page in colour: " & spaced.describe
+  doAssert spaced.ok, "a spaced page in colour: " & spaced.describe
   doAssert outputSize(spaced.info) == 2480 * 3508 * 3
 
 proc limitsHoweverMade() =
@@ -121,9 +120,9 @@ proc limitsInOneCall() =
 proc featureNames() =
   const required = [
     "j2fUnspecified", "j2fMultipleTiles", "j2fMultipleTileParts", "j2fSampleDepth",
-    "j2fSubsampling", "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl", "j2fPoc", "j2fBypass",
-    "j2fTermAll", "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph",
-    "j2fPalette", "j2fComponentMapping", "j2fChannelDefinition", "j2fOpacity",
+    "j2fRlcp", "j2fRpcl", "j2fPcrl", "j2fCprl", "j2fPoc", "j2fBypass", "j2fTermAll",
+    "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph", "j2fPalette",
+    "j2fComponentMapping", "j2fChannelDefinition", "j2fOpacity",
     "j2fPremultipliedOpacity", "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA",
     "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexH",
     "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL", "j2fMotionJpeg2000",
