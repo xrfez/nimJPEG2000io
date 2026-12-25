@@ -1,0 +1,196 @@
+## Asks every stage that decodes a tile, before any of them runs, whether it can: for the features
+## it does not build yet and for the memory it takes.
+
+import
+  ./[
+    budget, coding, grid, layout, order, output, packets, parts, passes, pixels,
+    segments, synthesis, types,
+  ]
+
+const
+  TileUnsupportedFeatures* = {j2fMultipleTileParts}
+    ## What `checkTiles` refuses of its own: the packets are read from one piece of the file.
+  SampleBytes = sizeof(int64)
+
+static:
+  doAssert sizeof(float64) == SampleBytes # Both wavelets count in samples of this size.
+
+func empty(r: Rect): bool =
+  r.x0 >= r.x1 or r.y0 >= r.y1
+
+func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
+  ## Adds the bytes of the planes that the wavelet of one component works in.
+  let levels = int(tc.style.coding.levels)
+  var samples, bytes = 0'i64
+  result =
+    if tc.style.coding.wavelet == wave53:
+      sampleCount(int64, tc.bounds, levels, tc.resolution, tc.window, samples)
+    else:
+      sampleCount(float64, tc.bounds, levels, tc.resolution, tc.window, samples)
+  if result == j2Ok:
+    result = checkedMul(samples, SampleBytes, bytes)
+  if result == j2Ok:
+    result = checkedAdd(total, bytes, total)
+
+func addRows(
+    components: openArray[TileComponent], format: PixelFormat, total: var int64
+): J2kStatus =
+  ## Adds the bytes of the rows that the samples pass through on their way out.
+  let window = components[0].window
+  let width =
+    if window.empty:
+      0'i64
+    else:
+      window.x1 - window.x0
+  var bytes = 0'i64
+  result = scratchBytes(
+    width, int64(format.channels.len), components[0].style.transform, bytes
+  )
+  if result == j2Ok:
+    result = checkedAdd(total, bytes, total)
+
+func tileMemory(
+    components: openArray[TileComponent],
+    format: PixelFormat,
+    bytes: var int64,
+    feature: var J2kFeature,
+): J2kStatus =
+  ## Counts what the stages hold together for one tile. See `checkTiles`.
+  var total = 0'i64
+  result = packetMemory(components, total, feature)
+  if result == j2Ok:
+    result = checkedAdd(total, CoeffBytes + FlagBytes, total)
+  for tc in components:
+    if result == j2Ok:
+      result = tc.addPlanes(total)
+  if result == j2Ok:
+    result = addRows(components, format, total)
+  if result == j2Ok:
+    bytes = total
+
+proc checkParts(index: PartIndex, tile: int64, feature: var J2kFeature): J2kStatus =
+  ## Refuses a tile whose packets lie in several tile-parts, found or announced.
+  let at = index.find(uint16(tile))
+  result = j2Ok
+  if at >= 0 and max(index.tiles[at].count, index.tiles[at].announced) > 1:
+    feature = j2fMultipleTileParts
+    result = j2UnsupportedFeature
+
+proc checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
+  ## Asks the packet order and the coding passes for what they refuse.
+  # Each looks at the style before it charges anything, so with a budget of nothing a style
+  # that is built ends at the limit, and no storage is made.
+  var
+    nothing: Budget
+    walk: Progression
+    scratch: BlockScratch
+    coeff: Coeff
+  result = initProgression(
+    style.packets.progression, @[1'i64], 0, style.packets.layers, nothing, walk, feature
+  )
+  if result != j2UnsupportedFeature:
+    result = decodeBlock(
+      BlockSpec(), style, [], BlockBytes(), scratch, coeff, nothing, feature
+    )
+  if result != j2UnsupportedFeature:
+    result = j2Ok
+
+proc checkTile(
+    canvas: Canvas,
+    styles: CodingSet,
+    index: PartIndex,
+    plan: Plan,
+    format: PixelFormat,
+    tile: int64,
+    budget: var Budget,
+    components: var seq[TileComponent],
+    bytes: var int64,
+    feature: var J2kFeature,
+): J2kStatus =
+  ## Fills `components` with those of `tile`, asks each stage, and counts the tile's memory.
+  result = j2Ok
+  for i in 0 ..< components.len:
+    if result == j2Ok:
+      result =
+        plan.tileComponent(canvas, styles, tile, i, budget, components[i], feature)
+  if result == j2Ok:
+    result = refusal(canvas.components, components[0].style.transform, feature)
+  if result == j2Ok:
+    result = index.checkParts(tile, feature)
+  if result == j2Ok:
+    result = tileMemory(components, format, bytes, feature)
+  for tc in components:
+    if result == j2Ok:
+      result = checkStyle(tc.style, feature)
+
+proc checkTiles*(
+    canvas: Canvas,
+    styles: CodingSet,
+    index: PartIndex,
+    plan: Plan,
+    format: PixelFormat,
+    budget: var Budget,
+    feature: var J2kFeature,
+): J2kStatus {.raises: [].} =
+  ## Tells from the headers whether the tiles of a request can be decoded within the memory that
+  ## `budget` has left. `plan` was made from `canvas` and `styles`, `format` for its output, and
+  ## `index` holds the tile-parts of the same codestream. Nothing is decoded.
+  ##
+  ## Tiles are decoded one after the other, so the largest one counts. These are alive
+  ## together until its pixels are written, and added up:
+  ## - what the request needs of each component (`TileComponent`), which is made here too;
+  ## - what `packetMemory` counts: the list of blocks, and the tag trees and block states of the
+  ##   largest precinct. The table of the packet order is in that count, though it is given back
+  ##   before the planes are made: 8 bytes for each component and resolution;
+  ## - the coefficients and the flags of one block, as the blocks of all components are decoded
+  ##   one after the other;
+  ## - the planes of every component. They are rebuilt one after the other, but the pixels are
+  ##   written from all of them;
+  ## - the rows that `emit` works in.
+  ##
+  ## Not in the sum is what grows with the packets, of which the headers say nothing: the list of
+  ## the blocks' spans, and the bytes of a block that several packets bring.
+  ##
+  ## The memory is charged and given back, so that `budget` has as much left as before. The work
+  ## to resolve each style stays charged.
+  ##
+  ## Returns, for the first tile where one applies:
+  ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for
+  ##   one of `TileUnsupportedFeatures`, and for what the packets, their order and the coding
+  ##   passes refuse;
+  ## - `j2BadHeader` for a component transform that does not fit the components;
+  ## - what `tileComponent` returns for a component that the plan cannot have.
+  ##
+  ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
+  ## int64, and `j2InvalidRequest` for a canvas without components.
+  let held = int64(canvas.components.len) * sizeof(TileComponent)
+  if held == 0:
+    result = j2InvalidRequest
+  else:
+    result = budget.charge(costMemory, held)
+  if result == j2Ok:
+    var components = newSeq[TileComponent](canvas.components.len)
+    var largest = 0'i64
+    let tiles = plan.tiles
+    for y in tiles.indices.y0 ..< tiles.indices.y1:
+      for x in tiles.indices.x0 ..< tiles.indices.x1:
+        if result == j2Ok:
+          var bytes = 0'i64
+          result = checkTile(
+            canvas,
+            styles,
+            index,
+            plan,
+            format,
+            y * tiles.stride + x,
+            budget,
+            components,
+            bytes,
+            feature,
+          )
+          largest = max(largest, bytes)
+    if result == j2Ok:
+      result = budget.charge(costMemory, largest)
+      if result == j2Ok:
+        discard budget.releaseMemory(largest) # Charged just above.
+    discard budget.releaseMemory(held)
