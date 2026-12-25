@@ -5,9 +5,12 @@
 ## depend on Rsiz, and with a limit reached after a refusal allowed to take its place. Then with a
 ## marker of Part 2 that replaces the refusal by Rsiz only when its annex is not A, that replaces
 ## any refusal, and with every marker replacing the refusal by Rsiz.
+## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
+## refused, and without `finish`.
 
-import std/assertions
+import std/[algorithm, assertions, sequtils]
 import nimJPEG2000io/[budget, coding, grid, markers, source, types]
+import refpics
 
 const
   # T.800 J.10 up to the first tile-part's SOT segment.
@@ -24,6 +27,7 @@ const
   Com = @[0xFF'u8, 0x64, 0, 5, 0, 1, 0x41]
   AmpleWork = 1_000_000'i64
   AmpleMemory = 1_000_000'i64
+  Ample = 100_000_000'i64
 
 type Outcome = object
   status: J2kStatus
@@ -77,6 +81,20 @@ func manyComponents(count: int): seq[byte] =
   let length = u16(38 + 3 * count)
   result[2] = length[0]
   result[3] = length[1]
+
+func number(component, components: int): seq[byte] =
+  if components < 257:
+    @[byte(component)]
+  else:
+    u16(component)
+
+func coc(component: int, components = 1, style = 0): seq[byte] =
+  ## No levels, the 5/3 wavelet, blocks of 16 by 16.
+  segment(0xFF53, number(component, components) & @[0'u8, 0, 2, 2, byte(style), 1])
+
+func qcc(component, exponent: int, components = 1): seq[byte] =
+  ## One reversible step.
+  segment(0xFF5D, number(component, components) & @[0'u8, byte(exponent shl 3)])
 
 proc expect(data: openArray[byte], status: J2kStatus, marker: int, message: string) =
   let r = read(data)
@@ -330,9 +348,7 @@ block onlyComments:
   doAssert read(Soc & Siz, work = 42).status == j2LimitReached, "SIZ was not charged"
 
 block notBuiltYet:
-  for (code, feature) in {
-    0xFF53: j2fCoc, 0xFF5D: j2fQcc, 0xFF5E: j2fRgn, 0xFF5F: j2fPoc, 0xFF60: j2fPpm
-  }:
+  for (code, feature) in {0xFF5E: j2fRgn, 0xFF5F: j2fPoc, 0xFF60: j2fPpm}:
     let extra = segment(code, @[0'u8, 0, 0])
     let r = refused(Soc & Siz & extra & Cod & Qcd & Sot, feature, code, "refusal")
     # The walk goes on, so that a peek can still tell the coding styles.
@@ -340,11 +356,11 @@ block notBuiltYet:
     doAssert r.header.sot == SotAt + extra.len
     discard refused(Soc & Siz & extra, feature, code, "refusal, then cut")
     discard refused(Soc & Siz & extra & Sot, feature, code, "refusal, then no COD")
-  var long = Soc & Siz & segment(0xFF53, @[0'u8, 0, 0])
+  var long = Soc & Siz & segment(0xFF5E, @[0'u8, 0, 0])
   for i in 1 .. 1000:
     long.add Com
   let limited = read(long, work = 60)
-  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fCoc,
+  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fRgn,
     "a limit took the place of a refusal: " & $limited.status
   let first = Soc & Siz & segment(0xFF5E, @[0'u8, 0, 0]) & segment(0xFF5F, @[0'u8])
   discard refused(first & Cod & Qcd & Sot, j2fRgn, 0xFF5E, "the first refusal counts")
@@ -377,6 +393,10 @@ block capabilityFaults:
   expect(Soc & Siz & segment(0xFF50, @[0'u8, 2]), j2BadHeader, 0xFF50, "short CAP")
   expect(Soc & Siz & Cod & ht & Qcd & Sot, j2BadHeader, 0xFF50, "CAP after COD")
   expect(Soc & Siz & Qcd & ht & Cod & Sot, j2BadHeader, 0xFF50, "CAP after QCD")
+  for own in [coc(0), qcc(0, 9)]:
+    expect(
+      Soc & Siz & own & ht & Cod & Qcd & Sot, j2BadHeader, 0xFF50, "CAP after " & $own
+    )
   let other = capabilities(1, 1)
   expect(Soc & Siz & other & other & Cod & Qcd & Sot, j2BadHeader, 0xFF50, "CAP twice")
   expect(Soc & rsiz(0x4000) & Cod & Qcd & Sot, j2BadHeader, 0xFF90, "missing CAP")
@@ -402,22 +422,22 @@ block partTwo:
     0xFF78: j2fPart2AnnexJ,
     0xFF79: j2fPart2AnnexH,
   }:
-    let coc = segment(0xFF53, @[0'u8])
+    let rgn = segment(0xFF5E, @[0'u8])
     let extra = segment(code, @[0'u8, 0])
     for value in [0, 0x8000]:
       let start = Soc & rsiz(value)
       let message = "Part 2 marker, Rsiz " & $value
       discard refused(start & Cod & extra & Qcd & Sot, feature, code, message)
-      let more = extra & segment(0xFF70, @[0'u8]) & coc
+      let more = extra & segment(0xFF70, @[0'u8]) & rgn
       discard
         refused(start & more & Cod & Qcd & Sot, feature, code, message & ", first")
     discard refused(
-      Soc & Siz & coc & extra & Cod & Qcd & Sot, j2fCoc, 0xFF53, "COC before Part 2"
+      Soc & Siz & rgn & extra & Cod & Qcd & Sot, j2fRgn, 0xFF5E, "RGN before Part 2"
     )
     var named = j2fUnspecified
     doAssert part2Feature(uint16(code), named) and named == feature, "lookup"
-  var untouched = j2fCoc
-  doAssert not part2Feature(MarkerCom, untouched) and untouched == j2fCoc,
+  var untouched = j2fRgn
+  doAssert not part2Feature(MarkerCom, untouched) and untouched == j2fRgn,
     "COM looked up"
   # A wavelet of its own is legal there, and nothing after the refusal is called damaged.
   var kernel = Cod
@@ -459,3 +479,115 @@ block oneSegment:
   doAssert initCursor(cut, 0, cut.len, cursor) == j2Ok
   doAssert cursor.readSegment(cut, budget, s) == j2CutData
   doAssert s.marker == 0xFF64 and cursor.position == 0, "a cut segment was taken"
+
+block componentSettings:
+  let siz = manyComponents(3)
+  let own = @[qcc(2, 5, 3), coc(2, 3), coc(0, 3), qcc(0, 6, 3)]
+  # Before, between and behind COD and QCD, in either order.
+  for segments in [
+    own & @[Cod, Qcd],
+    @[Qcd] & own & @[Cod],
+    @[Cod, Qcd] & own.reversed,
+    @[own[0], Cod, own[1], own[2], Qcd, own[3]],
+  ]:
+    let r = read(Soc & siz & segments.concat & Sot)
+    doAssert r.status == j2Ok and r.header.marker == 0xFF90, $r.status
+    doAssert r.styles.main.codings.mapIt(int(it.id)) == @[0, 2]
+    doAssert r.styles.main.quants.mapIt((int(it.id), int(it.quant.steps[0].exponent))) ==
+      @[(0, 6), (2, 5)]
+    doAssert r.styles.main.cod.coding.levels == 1 and r.styles.main.quant.count == 4
+
+  # What is wrong with a segment is told at its marker, a second one at the header's end.
+  for (bad, marker) in {
+    coc(3, 3): 0xFF53,
+    qcc(3, 9, 3): 0xFF5D,
+    segment(0xFF53, @[0'u8]): 0xFF53,
+    segment(0xFF53, @[0'u8, 2, 0, 2, 2, 0, 1]): 0xFF53, # Scoc
+    segment(0xFF5D, @[0'u8]): 0xFF5D,
+    coc(1, 3) & coc(1, 3): 0xFF90,
+    qcc(1, 9, 3) & Com & qcc(1, 9, 3): 0xFF90,
+  }:
+    expect(Soc & siz & bad & Cod & Qcd & Sot, j2BadHeader, marker, "accepted: " & $bad)
+  # They take the place of no COD or QCD.
+  expect(Soc & Siz & coc(0) & Qcd & Sot, j2BadHeader, 0xFF90, "COC for COD")
+  expect(Soc & Siz & Cod & qcc(0, 9) & Sot, j2BadHeader, 0xFF90, "QCC for QCD")
+  let cut = Soc & Siz & Cod & Qcd & coc(0)
+  expect(cut[0 ..< cut.len - 1], j2CutData, 0xFF53, "cut COC")
+
+  # Behind a refusal they are read on, and a header that stops early leaves them in order.
+  let rgn = segment(0xFF5E, @[0'u8, 0, 0])
+  for tail in [Sot, @[], @[0'u8, 0]]:
+    let r = read(Soc & siz & coc(2, 3) & rgn & coc(0, 3) & Cod & Qcd & tail)
+    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fRgn
+    doAssert r.styles.main.codings.mapIt(int(it.id)) == @[0, 2]
+  # What CAP and Rsiz signal changes how a COC is read.
+  let ht = read(
+    Soc & Siz & capabilities(0x0002_0000, 1) & coc(0, style = 0x40) & Cod & Qcd & Sot
+  )
+  doAssert ht.styles.main.codings[0].coding.blockCoder == blockHt
+  let kernel = segment(0xFF53, @[0'u8, 0, 0, 2, 2, 0, 2])
+  let part2 = read(Soc & rsiz(0x8000) & kernel & Cod & Qcd & Sot)
+  doAssert part2.status == j2UnsupportedFeature and part2.header.marker == 0xFF51
+  doAssert part2.styles.main.codings[0].coding.wavelet == wavePart2
+  expect(Soc & Siz & kernel & Cod & Qcd & Sot, j2BadHeader, 0xFF53, "Part 2 unsaid")
+
+block manySettings:
+  # The number of a component takes a second byte from 257 components on.
+  for components in [256, 257, 16384]:
+    let last = components - 1
+    let head = Soc & manyComponents(components)
+    let r = read(
+      head & qcc(last, 9, components) & coc(last, components) & Cod & Qcd & Sot,
+      memory = Ample,
+    )
+    doAssert r.status == j2Ok, $components & " components: " & $r.status
+    doAssert int(r.styles.main.codings[0].id) == last
+    doAssert int(r.styles.main.quants[0].id) == last
+    let other = if components < 257: 257 else: 256
+    doAssert read(head & coc(0, other) & Cod & Qcd & Sot, memory = Ample).status ==
+      j2BadHeader
+
+  # One for every component, last one first: the work and the memory are bounded.
+  const Count = 16384
+  var data = Soc & manyComponents(Count) & Cod & Qcd
+  let sizBytes = 38 + 3 * Count
+  for i in countdown(Count - 1, 0):
+    data.add qcc(i, 9, Count)
+  data.add Sot
+  let work = int64(2 + sizBytes + 2 + 12 + 7 + Count * (1 + 6) + 1 + Count * 15)
+  let memory =
+    int64(Count) * sizeof(Component) +
+    int64(Count + Count div 2) * sizeof(ComponentQuant)
+  # A list that cannot be sorted is dropped, one that cannot grow is kept in order.
+  for (lessWork, lessMemory, kept) in [(0, 0, Count), (1, 0, 0), (0, 1, Count div 2)]:
+    var budget: Budget
+    doAssert initBudget(memory - lessMemory, work - lessWork, 0, budget) == j2Ok
+    var r: Outcome
+    r.status =
+      readMainHeader(data, Span(len: data.len), budget, r.canvas, r.styles, r.header)
+    let enough = lessWork + lessMemory == 0
+    doAssert r.status == (if enough: j2Ok else: j2LimitReached), $r.status
+    doAssert r.styles.main.quants.len == kept and
+      r.styles.main.quants.isSorted(byId[ComponentQuant])
+    doAssert release(r.styles.main, budget) == j2Ok
+    let rest = memory - lessMemory - Count * sizeof(Component)
+    doAssert budget.charge(costMemory, rest) == j2Ok, "settings stay charged"
+
+block mixedPictures:
+  # Three components of 8, 12 and 5 bits, two of them with a QCC.
+  for file in ["mixed53.j2k", "mixed53sub.j2k"]:
+    let data = reference(file, 0).fileBytes
+    let r = read(data)
+    doAssert r.status == j2Ok, file & ": " & $r.status
+    doAssert r.canvas.components.mapIt(int(it.precision)) == @[8, 12, 5]
+    doAssert r.styles.main.quants.len == 2 and r.styles.main.codings.len == 0
+    for i, component in r.canvas.components:
+      var budget: Budget
+      doAssert initBudget(0, 100, 0, budget) == j2Ok
+      var style: Style
+      doAssert resolve(r.styles, 0, uint16(i), budget, style) == j2Ok
+      doAssert style.quant.count == 7 and style.quant.guardBits == 2
+      # T.800 E-4 and Table E.1: the depth and the gain of the band.
+      for band, gain in [0, 1, 1, 2, 1, 1, 2]:
+        doAssert int(style.quant.steps[band].exponent) == int(component.precision) + gain,
+          file & ": component " & $i & ", band " & $band

@@ -28,14 +28,25 @@ proc initialize(
 
 proc read(data: openArray[byte], span: Span): Outcome {.raises: [].} =
   var budget: Budget
-  discard initBudget(32 * int64(data[0]), 8 * int64(data[1]), 0, budget)
+  discard initBudget(128 * int64(data[0]), 8 * int64(data[1]), 0, budget)
   result = Outcome()
   result.status =
     readMainHeader(data, span, budget, result.canvas, result.styles, result.header)
+  var main = result.styles.main
+  let components = int64(result.canvas.components.len) * sizeof(Component)
+  doAssert release(main, budget) == j2Ok, "more given back than charged"
+  doAssert budget.charge(costMemory, 128 * int64(data[0]) - components) == j2Ok,
+    "memory stays charged"
 
 proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
   let whole = r.canvas.components.len > 0
   doAssert not whole or validate(r.canvas) == j2Ok, "a canvas that is not valid"
+  for i, own in r.styles.main.codings:
+    doAssert int(own.id) < r.canvas.components.len, "a component that is not there"
+    doAssert i == 0 or r.styles.main.codings[i - 1].id < own.id, "COC out of order"
+  for i, own in r.styles.main.quants:
+    doAssert int(own.id) < r.canvas.components.len, "a component that is not there"
+    doAssert i == 0 or r.styles.main.quants[i - 1].id < own.id, "QCC out of order"
   if r.status == j2Ok:
     doAssert whole and r.styles.main.hasCod and r.styles.main.hasQuant,
       "records missing"

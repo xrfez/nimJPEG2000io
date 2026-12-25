@@ -21,7 +21,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `lift97.nim` reconstructs one line in place with the irreversible 9/7 wavelet.
 - `metadata.nim` reads the resolutions of a JP2 file and walks its XML and UUID boxes without a list.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
-- `coding.nim` reads COD and QCD and resolves coding and quantisation for each tile-component.
+- `coding.nim` reads COD, COC, QCD and QCC, keeps the settings of single components in two lists sorted once a header, and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
 - `segments.nim` holds what a code-block consists of: its byte spans, where each codeword segment lies in them, and its decoded coefficients.
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
@@ -36,7 +36,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `layout.nim` plans a request: the tiles, and for each component on its own sample grid the band windows,
   precincts and blocks it needs.
 - `passes.nim` decodes the coding passes of one code-block into signs, magnitudes and known planes (T.800 Annex D).
-- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
+- `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes, transformed, level shifted, rounded and clipped to the depth and sign of their channel, at their place in the caller's buffer.
 

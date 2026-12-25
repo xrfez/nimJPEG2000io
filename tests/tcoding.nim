@@ -3,8 +3,11 @@
 ## sub-bands instead of levels, and with the default precinct exponent 14.
 ## The override lookup was seen to fail when it scanned the list, did not charge its steps, or
 ## bisected one entry off. It was seen to hang when the lookup went on after a refused step.
+## `bandPlanes` was seen to fail without the lower bound of zero, and without either end of the
+## check that the band has a step.
+## COC and QCC are read in toverrides.nim.
 
-import std/assertions
+import std/[assertions, sequtils]
 import ../src/nimJPEG2000io/[budget, coding, types]
 
 const
@@ -344,6 +347,35 @@ block resolvedSteps:
     style.quant.steps[0] == Step(exponent: 1, mantissa: 1)
   doAssert style.quant.steps[1] == Step(), "unneeded steps carried into resolved style"
 
+block bandPlanes:
+  # T.800 E-2, for every guard, every exponent E-5 can reach and every band.
+  const Bands = 1 + 3 * 32
+  for guardBits in 0 .. 7:
+    for first in -31 .. 31:
+      # Each band has an exponent of its own, so that a wrong band shows.
+      var quant = Quantisation(guardBits: uint8(guardBits), count: Bands)
+      for band in 0 ..< Bands:
+        quant.steps[band].exponent = int16((first + 31 + band) mod 63 - 31)
+      for band in 0 ..< Bands:
+        let planes = guardBits + (first + 31 + band) mod 63 - 31 - 1
+        doAssert quant.bitPlanes(band) == (if planes < 0: 0 else: planes),
+          "guard " & $guardBits & ", exponent " & $quant.steps[band].exponent
+  var quant = Quantisation(guardBits: 2, count: 4)
+  for step in quant.steps.mitems:
+    step.exponent = 8
+  doAssert quant.bitPlanes(3) == 9
+  for band in [low(int), -1, 4, Bands, high(int)]:
+    doAssert quant.bitPlanes(band) == 0, "planes of band " & $band
+  # Of the worked example T.800 J.10.1: two guard bits, exponents 8, 9, 9 and 10.
+  var s: CodingSet
+  var budget = ampleBudget()
+  var style: Style
+  doAssert readCod(Example, CodSpan, {}, budget, s.main) == j2Ok
+  doAssert readQcd(Example, QcdSpan, {}, budget, s.main) == j2Ok
+  doAssert resolve(s, 0, 0, budget, style) == j2Ok
+  for band, planes in [9, 10, 10, 11]:
+    doAssert style.quant.bitPlanes(band) == planes, "J.10, band " & $band
+
 proc codingParams(width: uint8, wavelet = wave53): CodingParams =
   CodingParams(blockWidth: width, blockHeight: 2, wavelet: wavelet)
 
@@ -360,15 +392,10 @@ block precedence:
       ),
       hasQuant: true,
       quant: quantisation(2),
-      components: @[
-        ComponentCoding(
-          id: 1,
-          hasCoding: true,
-          coding: codingParams(3),
-          hasQuant: true,
-          quant: quantisation(3),
-        ),
-        ComponentCoding(id: 2, hasQuant: true, quant: quantisation(3)),
+      codings: @[ComponentCoding(id: 1, coding: codingParams(3))],
+      quants: @[
+        ComponentQuant(id: 1, quant: quantisation(3)),
+        ComponentQuant(id: 2, quant: quantisation(3)),
       ],
     ),
     tiles: @[
@@ -382,24 +409,15 @@ block precedence:
           ),
           hasQuant: true,
           quant: quantisation(4),
-          components: @[
-            ComponentCoding(id: 1, hasCoding: true, coding: codingParams(5)),
-            ComponentCoding(id: 2, hasQuant: true, quant: quantisation(5)),
-          ],
+          codings: @[ComponentCoding(id: 1, coding: codingParams(5))],
+          quants: @[ComponentQuant(id: 2, quant: quantisation(5))],
         ),
       ),
       TileCoding(
         id: 8,
         header: CodingHeader(
-          components: @[
-            ComponentCoding(
-              id: 2,
-              hasCoding: true,
-              coding: codingParams(6, wave97),
-              hasQuant: true,
-              quant: quantisation(6, quantExpounded),
-            )
-          ]
+          codings: @[ComponentCoding(id: 2, coding: codingParams(6, wave97))],
+          quants: @[ComponentQuant(id: 2, quant: quantisation(6, quantExpounded))],
         ),
       ),
     ],
@@ -441,15 +459,19 @@ block workLimits:
   doAssert readCod(Example, CodSpan, {}, ample, s.main) == j2Ok
   doAssert readQcd(Example, QcdSpan, {}, ample, s.main) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "step work bypassed"
-  s.main.components = @[ComponentCoding(id: 0)]
+  s.main.codings = @[ComponentCoding(id: 1)]
   doAssert initBudget(0, 4, 0, budget) == j2Ok
-  doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "component work bypassed"
-  s.main.components.setLen(0)
+  doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "COC lookup bypassed"
+  s.main.codings.setLen(0)
+  s.main.quants = @[ComponentQuant(id: 1)]
+  doAssert initBudget(0, 4, 0, budget) == j2Ok
+  doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "QCC lookup bypassed"
+  s.main.quants.setLen(0)
   s.tiles = @[TileCoding(id: 0)]
   doAssert initBudget(0, 4, 0, budget) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "tile work bypassed"
   # A lookup refused its first step has to end; one that goes on never returns.
-  s.main.components = @[ComponentCoding(id: 0)]
+  s.main.codings = @[ComponentCoding(id: 0)]
   var none: Budget
   doAssert resolve(s, 0, 0, none, style) == j2LimitReached, "refused lookup step lost"
 
@@ -457,9 +479,7 @@ proc overrides(ids: openArray[uint16]): seq[ComponentCoding] =
   ## One coding override a component, told apart by its code-block width.
   result = @[]
   for i, id in ids:
-    result.add ComponentCoding(
-      id: id, hasCoding: true, coding: codingParams(uint8(3 + i))
-    )
+    result.add ComponentCoding(id: id, coding: codingParams(uint8(3 + i)))
 
 block overrideLookup:
   # Below, on, between and above the entries of an empty list, one entry and several.
@@ -470,11 +490,11 @@ block overrideLookup:
         cod: Cod(coding: codingParams(2)),
         hasQuant: true,
         quant: quantisation(2),
-        components: overrides(ids),
+        codings: overrides(ids),
       )
     )
     var inTiles = inComponents
-    inTiles.main.components = @[]
+    inTiles.main.codings = @[]
     for i, id in ids:
       let header =
         CodingHeader(hasCod: true, cod: Cod(coding: codingParams(uint8(3 + i))))
@@ -497,23 +517,28 @@ block lookupWork:
   const
     Components = 16384
     Tiles = 4
-    # A bisection of n entries takes at most floor(log2 n) + 1 steps: 15 for the components
+    # A bisection of n entries takes at most floor(log2 n) + 1 steps: 15 for each of the lists
     # in the main header, 15 in the tile's, 3 for the tiles, and 1 unit for the only step.
-    Bound = int64(Tiles * Components) * (15 + 15 + 3 + 1)
-  var list = newSeq[ComponentCoding](Components)
-  for i in 0 ..< Components:
-    list[i] = ComponentCoding(id: uint16(i))
+    Bound = int64(Tiles * Components) * (2 * 15 + 2 * 15 + 3 + 1)
+  let codings = toSeq(0 ..< Components).mapIt(
+      ComponentCoding(id: uint16(it), coding: codingParams(2))
+    )
+  let quants = toSeq(0 ..< Components).mapIt(
+      ComponentQuant(id: uint16(it), quant: quantisation(1))
+    )
   var s = CodingSet(
     main: CodingHeader(
       hasCod: true,
       cod: Cod(coding: codingParams(2)),
       hasQuant: true,
       quant: quantisation(1),
-      components: list,
+      codings: codings,
+      quants: quants,
     )
   )
   for tile in 0 ..< Tiles:
-    s.tiles.add TileCoding(id: uint16(tile), header: CodingHeader(components: list))
+    let header = CodingHeader(codings: codings, quants: quants)
+    s.tiles.add TileCoding(id: uint16(tile), header: header)
   var budget: Budget
   doAssert initBudget(0, Bound, 0, budget) == j2Ok
   var style: Style

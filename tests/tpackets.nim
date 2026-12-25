@@ -12,6 +12,8 @@
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim.
 ## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
 ## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
+## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
+## file, and with the style of the first component resolved for each in layout.nim.
 ##
 ## The pictures: a feature that refuses pictures read today (put into checkStyle by hand)
 ## misses the count; a refusal by a name outside the sets, or by none (j2fUnspecified), fails
@@ -682,6 +684,24 @@ proc testPictures() =
         inc refused
   doAssert whole >= 88, $whole & " tiles read, " & $refused & " pictures refused"
 
+proc testComponentSettings() =
+  # The components of mixed53.j2k have 8, 12 and 5 bits and steps of their own: the last two by
+  # a QCC each. Of its two layers the first is read, so that it need not wait for layers.
+  const Gains: array[SubBand, int] = [LL: 0, HL: 1, LH: 1, HH: 2] # T.800 Table E.1.
+  var stream = opened(reference("mixed53.j2k", 0).fileBytes)
+  for tc in stream.components.mitems:
+    doAssert tc.style.packets.layers == 2
+    tc.style.packets.layers = 1
+  let got = stream.read()
+  doAssert got.status == j2Ok and got.past < stream.span.offset + stream.span.len
+  var blocks: array[3, int]
+  for p in got.blocks.pieces:
+    # T.800 E-2 with two guard bits, and E-4.
+    let planes = 2 + [8, 12, 5][p.component] + Gains[p.band] - 1
+    doAssert p.planes == planes, "Component " & $p.component & ", " & $p.band
+    inc blocks[p.component]
+  doAssert 0 notin blocks, $blocks
+
 proc testTileInTwoParts() =
   # The worked example cut in two, so that joining parts needs no picture that may be refused.
   let
@@ -771,6 +791,7 @@ testRefusals()
 testSeveralLengths()
 testInvalidRequests()
 testPictures()
+testComponentSettings()
 testTileInTwoParts()
 testPartsOfPictures()
 testPrefixesOfAPicture()
