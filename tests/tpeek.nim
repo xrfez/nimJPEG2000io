@@ -181,8 +181,8 @@ const Refused = {
   "rgb53sub2x1": j2fSubsampling,
   "rgb53sub1x2": j2fSubsampling,
   "rgb53all2x2": j2fSubsampling,
-  "mixed53": j2fQcc,
-  "mixed53sub": j2fQcc,
+  "mixed53": j2fMultipleLayers,
+  "mixed53sub": j2fSubsampling,
   "rgb53tpr": j2fMultipleTiles,
   "rgb53tpl": j2fMultipleTiles,
   "rgb53tpc": j2fMultipleTiles,
@@ -633,11 +633,14 @@ proc orderOfFaults() =
   let tiled = siz(2, 9, @[Grey8], tileWidth = 1)
   let opacity = box("cdef", be(1, 2) & be(0, 2) & be(1, 2) & be(0, 2))
   # A marker that is refused comes before all that is found out later, and is named.
-  let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
-  let refusedMarker = siz(1, 9, @[Deep, Deep]) & coc & Quantisation & Coding & Tile
+  let rgn = "\xFF\x5E\x00\x05\x00\x00\x07"
+  let refusedMarker = siz(1, 9, @[Deep, Deep]) & rgn & Quantisation & Coding & Tile
   let r =
-    refusedMarker.expect(j2UnsupportedFeature, j2fCoc, options = J2kOptions(reduce: 9))
-  doAssert r.marker == 0xFF53
+    refusedMarker.expect(j2UnsupportedFeature, j2fRgn, options = J2kOptions(reduce: 9))
+  doAssert r.marker == 0xFF5E
+  # The settings of a single component are read, and stand in nobody's way.
+  let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
+  (siz(1, 9, @[Grey8]) & coc & Quantisation & Coding & Tile).expect(j2Ok)
   # Layout, channels, pixels, output, tiles.
   let two = siz(2, 9, @[Deep], tileWidth = 1).stream
   file(opacity, two).expect(j2UnsupportedFeature, j2fMultipleTiles)
