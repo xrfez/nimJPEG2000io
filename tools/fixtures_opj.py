@@ -1,6 +1,7 @@
-"""Makes the reference pictures of other depths, signs and samplings in tests/fixtures with
-OpenJPEG's own programs (opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand;
-the tests only read what is committed:
+"""Makes the reference pictures of other depths, signs and samplings in tests/fixtures, and those
+of tile-parts, precincts and changes of progression order, with OpenJPEG's own programs
+(opj_compress, opj_decompress, opj_dump; library 2.5.0). Run by hand; the tests only read what
+is committed:
 
     python3 tools/fixtures_opj.py tests/fixtures
 
@@ -22,6 +23,15 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   one component at a time (-c).
 - opj_decompress writes a signed sample to a raw file without its sign bits above the depth;
   they are put back here.
+- Left out: precincts of 2x2 at every resolution. For "-c [2,2],[2,2],[2,2]" opj_compress says
+  "Cannot encode tile". "-c [2,2]" alone halves them to 1x1 at a resolution above the lowest:
+  opj_compress says "Size of code block data exceeds system limits", or opj_decompress refuses
+  what it wrote with "Invalid precinct size".
+- Left out: a change of progression order after some of the layers, as "-POC
+  T1=0,0,1,3,3,RLCP/T1=0,0,2,3,3,CPRL". opj_compress reports no error, but of a volume that
+  overlaps an earlier one it writes no packet, only an empty tile-part, and opj_decompress
+  gives other samples. So the volumes here are apart in resolutions and components, and each
+  holds both layers.
 """
 
 import os
@@ -35,6 +45,7 @@ VERSION = "2.5.0"
 WIDTH, HEIGHT = 31, 23  # odd, so that every level of the wavelet has an uneven split
 RESOLUTIONS = "3"
 DEPTHS = (1, 2, 4, 7, 10, 12, 16)
+TILES = ["-t", "40,40", "-d", "5,3"]  # four tiles, each of another size
 MIXED = ((8, False), (12, True), (5, False))  # depth and sign of each component
 
 # the markers of T.800 Table A.2 that are looked for or written here
@@ -116,9 +127,10 @@ def segments(data, start, last):
     `last` is."""
     found, at = [], start
     while True:
-        code, length = struct.unpack_from(">HH", data, at)
+        code, = struct.unpack_from(">H", data, at)
         if code == last:
             return found, at
+        length, = struct.unpack_from(">H", data, at + 2)
         found.append((code, data[at + 4:at + 2 + length]))
         at += 2 + length
 
@@ -307,6 +319,61 @@ def mixed(out, folder, name, spacings):
     return take(out, folder, name, samples, width, height, layout, "exact")
 
 
+def take_turns(folder, file):
+    """Puts part 0 of every tile first, then part 1 of every tile, and so on. Each tile-part is
+    moved whole, so its SOT stays right."""
+    _, parts = codestream(folder, file)
+    with open(os.path.join(folder, file), "rb") as f:
+        data = f.read()
+    header = data[:len(data) - 2 - sum(map(len, parts))]
+    # T.800 A.4.2: Isot is in bytes 4 and 5 of a tile-part, TPsot in byte 10
+    turns = sorted(parts, key=lambda part: (part[10], part[4:6]))
+    assert turns != parts, file
+    save(folder, file, header + b"".join(turns) + marker(EOC))
+
+
+def arranged(out, folder, name, channels, *options, turns=False):
+    """A picture of 61x43 with 8-bit components, its packets arranged as the options say."""
+    width, height = 61, 43
+    source = [picture(width, height, 8, False, channel) for channel in range(channels)]
+    save(folder, "source.rawl", b"".join(map(bytes, source)))
+    run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
+        "-F", f"{width},{height},{channels},8,u@1x1", "-mct", "0", *options)
+    if turns:
+        take_turns(folder, name + ".j2k")
+    layout = [(8, False, 1, 1)] * channels
+    check_header(folder, name + ".j2k", layout)
+    for part in codestream(folder, name + ".j2k")[1]:
+        _, at = segments(part, 0, SOD)
+        assert at + 2 < len(part), f"{name}: a tile-part without packets"
+    # a raw file holds one component after another, the reference samples are interleaved
+    assert decode(folder, name + ".j2k", 8, False) == [v for plane in source for v in plane], name
+    samples = [value for pixel in zip(*source) for value in pixel]
+    return take(out, folder, name, samples, width, height, layout, "exact")
+
+
+def arrangements(out, folder):
+    """Tile-parts, precincts and changes of progression order."""
+    by_resolution = [*TILES, "-p", "RLCP", "-TP", "R"]
+    layers = ["-r", "3,1"]
+    return [
+        arranged(out, folder, "rgb53tpr", 3, *by_resolution),
+        arranged(out, folder, "rgb53tpl", 3, *TILES, *layers, "-p", "LRCP", "-TP", "L"),
+        arranged(out, folder, "rgb53tpc", 3, *TILES, "-p", "CPRL", "-TP", "C"),
+        arranged(out, folder, "rgb53tpturns", 3, *by_resolution, turns=True),
+        # the highest resolution first
+        arranged(out, folder, "grey53prec", 1, "-d", "5,3", "-b", "16,16",
+                 "-c", "[64,32],[8,16],[4,8]"),
+        arranged(out, folder, "grey53prectiny", 1, "-d", "5,3", "-b", "16,16",
+                 "-c", "[16,16],[8,8],[2,2]"),
+        # first resolution, first component, layers, end of resolutions and of components, order
+        arranged(out, folder, "rgb53poc2", 3, *TILES, *layers,
+                 "-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,3,CPRL"),
+        arranged(out, folder, "rgb53poc3", 3, *layers,
+                 "-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,1,LRCP/T1=2,1,2,3,3,CPRL"),
+    ]
+
+
 def write_manifest(out, lines):
     path = os.path.join(out, "manifest.txt")
     ours = {line.split()[0] for line in lines}
@@ -348,6 +415,7 @@ def main(out):
         lines.append(all_spaced(out, folder, "rgb53all2x2"))
         lines.append(mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)]))
         lines.append(mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)]))
+        lines += arrangements(out, folder)
     write_manifest(out, lines)
     print(len(lines), "pictures")
 

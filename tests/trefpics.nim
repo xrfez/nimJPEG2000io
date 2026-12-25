@@ -7,6 +7,8 @@
 ## field ignored; the lossy limits scaled by the depth; each of the four lossy limits one step
 ## wider or narrower; the limits of 8 bits used at 7, those of 7 bits at 8, and those of the first
 ## channel for all; `>=` for `>` where the channel with the largest difference is chosen.
+## Seen failing with another file in the place of one with tile-parts, precincts or changes of
+## order, and with another sign in the manifest for a channel of mixed53.j2k.
 
 import std/[assertions, os, sets, strutils]
 import refpics
@@ -14,6 +16,20 @@ import refpics
 const
   Jp2Start = [0x00'u8, 0, 0, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A]
   J2kStart = [0xFF'u8, 0x4F, 0xFF, 0x51]
+  # markers of T.800 Table A.2
+  Cod = 0xFF52
+  Poc = 0xFF5F
+  Sot = 0xFF90
+  Sod = 0xFF93
+
+type
+  Segment = object ## A marker segment of a header.
+    marker: int
+    body: seq[byte] ## what follows the length
+
+  TilePart = object
+    tile, part, parts: int ## Isot, TPsot and TNsot of T.800 A.4.2
+    header: seq[Segment]
 
 proc off(data: seq[byte], i, by: int): seq[byte] =
   ## A copy of `data` in which byte `i` differs by exactly `by`.
@@ -51,6 +67,47 @@ proc nudged(r: Reference, count, by: int): seq[byte] =
       else:
         samples[i] - by
     result = result.replaced(i, r.bits, value)
+
+proc number(data: openArray[byte], at, count: int): int =
+  ## The big-endian number in the `count` bytes from `at`.
+  result = 0
+  for i in at ..< at + count:
+    result = result shl 8 or data[i].int
+
+proc segments(data: openArray[byte], start, last: int): seq[Segment] =
+  ## The marker segments from `start` to the marker `last`.
+  result = @[]
+  var at = start
+  while data.number(at, 2) != last:
+    let next = at + 2 + data.number(at + 2, 2)
+    result.add Segment(marker: data.number(at, 2), body: data[at + 4 ..< next])
+    at = next
+
+proc bodies(header: seq[Segment], marker: int): seq[seq[byte]] =
+  ## The segments of one kind in a header.
+  result = @[]
+  for s in header:
+    if s.marker == marker:
+      result.add s.body
+
+proc mainHeader(r: Reference): seq[Segment] =
+  r.fileBytes.segments(J2kStart.len - 2, Sot)
+
+proc tileParts(r: Reference): seq[TilePart] =
+  ## The tile-parts of a codestream, in the order of the file.
+  result = @[]
+  let data = r.fileBytes
+  var at = J2kStart.len - 2
+  for s in r.mainHeader:
+    at += s.body.len + 4
+  while data.number(at, 2) == Sot:
+    result.add TilePart(
+      tile: data.number(at + 4, 2),
+      part: data[at + 10].int,
+      parts: data[at + 11].int,
+      header: data.segments(at, Sod),
+    )
+    at += data.number(at + 6, 4)
 
 block samples_files_have_the_size_the_manifest_gives:
   for r in references():
@@ -122,6 +179,47 @@ block mixed_depths_and_signs:
       doAssert r.layout[c] == ChannelInfo(depth: depth, signed: signed, dx: dx, dy: dy),
         name
       doAssert min(got[c]) == lowest and max(got[c]) == lowest + (1 shl depth) - 1, name
+
+block tile_parts:
+  # a tile's parts follow one another; in the last file the tiles take turns
+  for (name, parts) in [("rgb53tpr", 3), ("rgb53tpl", 2), ("rgb53tpc", 3)]:
+    let found = reference(name & ".j2k", 0).tileParts
+    doAssert found.len == 4 * parts, name
+    for i, p in found:
+      doAssert (p.tile, p.part, p.parts) == (i div parts, i mod parts, parts), name
+  let turns = reference("rgb53tpturns.j2k", 0).tileParts
+  doAssert turns.len == 12
+  for i, p in turns:
+    doAssert (p.tile, p.part, p.parts) == (i mod 4, i div 4, 3)
+
+block precincts_of_each_resolution:
+  # the lowest resolution first; PPy in the high four bits, PPx in the low ones
+  for (name, sizes) in [
+    ("grey53prec", [0x32'u8, 0x43, 0x56]), ("grey53prectiny", [0x11'u8, 0x33, 0x44])
+  ]:
+    let cod = reference(name & ".j2k", 0).mainHeader.bodies(Cod)[0]
+    doAssert (cod[0] and 1) == 1, name
+    doAssert cod[6 .. 7] == [2'u8, 2], name # code-blocks of 16x16
+    doAssert cod[10 .. ^1] == sizes, name
+
+block changes_of_order:
+  # a volume: RSpoc, CSpoc, LYEpoc (2 bytes), REpoc, CEpoc, Ppoc
+  let
+    two = reference("rgb53poc2.j2k", 0)
+    three = reference("rgb53poc3.j2k", 0)
+  for r in [two, three]:
+    doAssert r.mainHeader.bodies(Poc).len == 0, r.file
+    doAssert r.mainHeader.bodies(Cod)[0][1 .. 3] == [0'u8, 0, 2], r.file
+  # only the first tile of four changes its order
+  for p in two.tileParts:
+    let volumes = p.header.bodies(Poc)
+    if p.tile == 0 and p.part == 0:
+      doAssert volumes == @[@[0'u8, 0, 0, 2, 2, 3, 1, 2, 0, 0, 2, 3, 3, 4]]
+    else:
+      doAssert volumes.len == 0
+  doAssert two.tileParts[^1].tile == 3
+  doAssert three.tileParts[0].header.bodies(Poc) ==
+    @[@[0'u8, 0, 0, 2, 2, 3, 1, 2, 0, 0, 2, 3, 1, 0, 2, 1, 0, 2, 3, 3, 4]]
 
 block signed_samples_compare_as_signed:
   for (file, lowest) in [("grey53s7.j2k", -64), ("grey53s12.j2k", -2048)]:
