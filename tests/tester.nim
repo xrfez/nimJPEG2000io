@@ -6,7 +6,8 @@
 ##   nim c -r tests/tester.nim [names] [options]
 ##
 ## Options:
-##   --jobs:N          parallel files (default: half the cores)
+##   --jobs:N          parallel files (default: half the cores), also given to the tests as
+##                     NIM_TEST_JOBS
 ##   --timeout:S       seconds before a file counts as hung (default 300)
 ##   --flags:'...'     extra compiler flags for every file (e.g. sanitizers; never -r), also
 ##                     given to the tests as NIM_TEST_FLAGS; split like a
@@ -178,6 +179,8 @@ proc main() =
         2
   # Tests that build something themselves (tdeps builds tools/deps.nim) build it the same way.
   putEnv("NIM_TEST_FLAGS", flags)
+  # And a test that starts several compilers starts no more of them than this.
+  putEnv("NIM_TEST_JOBS", $jobs)
 
   let
     dir = currentSourcePath().parentDir

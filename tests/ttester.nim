@@ -3,7 +3,8 @@
 ## keeps the failing run's output; every compile and every run gets its own temporary
 ## directory, between files, retries and testers, and the tester removes them; only a file the
 ## tester killed is reported as timed out (one that exits 124 itself is not), and it is killed,
-## not waited for; bad options and a -r in --flags are argument errors.
+## not waited for; the tests are told the number of jobs; bad options and a -r in --flags are
+## argument errors.
 
 import std/[algorithm, os, osproc, sequtils, strutils]
 
@@ -89,6 +90,12 @@ echo "second run ok"
     for d in cdirs & dirs:
       doAssert d.len > 0 and not dirExists(d), "temporary directory left behind: " & d
     # Written only now, so the runs above do not pick them up.
+    writeFile(
+      tests / "tjobs.nim",
+      "import std/os\ndoAssert getEnv(\"NIM_TEST_JOBS\") == \"3\"\n",
+    )
+    let (outJobs, codeJobs) = tester("tjobs --jobs:3 --once")
+    doAssert codeJobs == 0, "the tests are not told how many jobs run:\n" & outJobs
     writeFile(tests / "t124.nim", "quit 124\n")
     # tslow leaves a marker if it ever wakes: a tester that waits for it instead of killing it
     # (or whose kill fails) is caught, at once or a few seconds later.
