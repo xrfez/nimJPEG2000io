@@ -1,0 +1,122 @@
+## Fuzz the walk over the tile-parts with libFuzzer. The first bytes of the input choose the
+## budgets for memory and work, the number of tiles, the extensions the main header signalled,
+## where the codestream's span ends, and where a second reading of the same bytes is cut.
+##
+## Build and run from the project root:
+##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
+##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
+##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fparts.nim
+##   bin/fparts -max_len=512 -max_total_time=60 <corpus folder>
+
+import ../../src/nimJPEG2000io/[budget, coding, grid, markers, parts, types]
+
+const Prefix = 9
+
+type Outcome = object
+  status: J2kStatus
+  styles: CodingSet
+  index: PartIndex
+
+proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
+
+proc initialize(
+    argc: ptr cint, argv: ptr ptr cstring
+): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
+  nimMain()
+  result = 0
+
+func pictureOf(data: openArray[byte]): Canvas {.raises: [].} =
+  ## Tiles of one sample in a row, from none to more than SOT can name.
+  Canvas(
+    image: Rect(x1: 256 * int64(data[3]) + int64(data[4]), y1: 1),
+    tileWidth: 1,
+    tileHeight: 1,
+    components: @[Component(dx: 1, dy: 1, precision: 8)],
+  )
+
+proc read(data: openArray[byte], span: Span): Outcome {.raises: [].} =
+  var budget: Budget
+  let memory = 64 * (256 * int64(data[0]) + int64(data[1]))
+  discard initBudget(memory, 4 * int64(data[2]), 0, budget)
+  var header = MainHeader(sot: Prefix)
+  if (data[5] and 1) != 0:
+    header.extensions.incl extPart2
+  if (data[5] and 2) != 0:
+    header.extensions.incl extHt
+  result = Outcome()
+  result.status =
+    readParts(data, span, pictureOf(data), header, budget, result.styles, result.index)
+  var styles = result.styles
+  var index = result.index
+  doAssert release(index, styles, budget) == j2Ok, "more given back than charged"
+  doAssert budget.charge(costMemory, memory) == j2Ok, "memory stays charged"
+
+proc checkParts(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
+  ## Parts lie one behind the other, each from an SOT to an SOD and on to its data's end.
+  var offset = int64(Prefix)
+  for i, part in r.index.parts:
+    doAssert part.header.offset == offset and part.header.len >= 14
+    let start = int(offset)
+    let stop = int(part.data.offset)
+    doAssert offset + part.header.len == part.data.offset and part.data.len >= 0
+    doAssert data[start] == 0xFF and data[start + 1] == 0x90
+    doAssert data[stop - 2] == 0xFF and data[stop - 1] == 0x93
+    doAssert not part.cut or i == r.index.parts.high, "a part behind a cut one"
+    offset = part.data.offset + part.data.len
+  # Without a part the span may be one that is refused, or end before the first SOT.
+  doAssert r.index.parts.len == 0 or offset <= span.offset + span.len,
+    "past the codestream"
+
+proc checkTiles(r: Outcome) {.raises: [].} =
+  ## Every part is in the chain of its tile, in the order of its number.
+  var chained = 0
+  for i, tile in r.index.tiles:
+    doAssert r.index.find(tile.tile) == i
+    doAssert tile.announced == 0 or tile.count <= tile.announced
+    var at = int(tile.first)
+    for number in 0 ..< int(tile.count):
+      let part = r.index.parts[at]
+      doAssert part.tile == tile.tile and int(part.number) == number
+      doAssert (part.next == 0) == (number == int(tile.count) - 1)
+      at = int(part.next)
+      inc chained
+  doAssert chained == r.index.parts.len
+  for i, own in r.styles.tiles:
+    doAssert r.index.find(own.id) >= 0, "styles of a tile without a part"
+    doAssert own.header.hasCod or own.header.hasQuant
+    doAssert i == 0 or r.styles.tiles[i - 1].id < own.id, "styles out of order"
+
+proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
+  checkParts(data, span, r)
+  checkTiles(r)
+  if r.status == j2UnsupportedFeature:
+    doAssert r.index.feature in PartsUnsupportedFeatures and r.index.marker != 0
+  elif r.status == j2Ok:
+    doAssert r.index.marker in [0'u16, MarkerEoc]
+    for part in r.index.parts:
+      doAssert not part.cut, "cut data without a word"
+  else:
+    doAssert r.status in {j2CutData, j2BadHeader, j2LimitReached, j2InvalidRequest}
+
+proc exercise(data: openArray[byte]) {.raises: [].} =
+  if data.len >= Prefix:
+    let span = Span(len: int64(data.len) + 8 - int64(data[6])) # Also past the end.
+    check(data, span, read(data, span))
+
+    let all = Span(len: data.len)
+    let full = read(data, all)
+    check(data, all, full)
+    let cut = Span(len: min(Prefix + 256 * int64(data[7]) + int64(data[8]), all.len))
+    let part = read(data, cut)
+    check(data, cut, part)
+    doAssert part.index.parts.len <= full.index.parts.len, "parts out of a cut"
+    # A cut stream is never called damaged, unless it is.
+    if full.status == j2Ok and cut.len > Prefix:
+      doAssert part.status in {j2Ok, j2CutData}, "wrong status when cut"
+
+proc testOneInput(
+    data: ptr UncheckedArray[byte], len: int
+): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
+  if len > 0:
+    exercise(data.toOpenArray(0, len - 1))
+  result = 0
