@@ -17,8 +17,8 @@ const
 
 type
   RowScratch* = object
-    ## The rows `emit` works in, used again for every row and tile: for three channels of one
-    ## width a row of bytes each, and for a component transform three rows of samples. Keep one
+    ## The rows `emit` works in, used again for every row and tile: for three or four channels
+    ## of one width a row of bytes each, and for a component transform three rows of samples. Keep one
     ## owner.
     bytes: seq[byte]
     whole: seq[int64] ## Transformed rows of the reversible transform.
@@ -30,11 +30,20 @@ type
     bias: T
       ## Added to a clipped sample: the level shift, and `RoundingBias` for float64.
 
-func packsThree(channels: openArray[J2kOutputChannel]): bool =
+  Tile = object ## A tile's window, and where it lies in the caller's buffer.
+    transformed: bool ## Whether a component transform was applied.
+    width, height: int
+    start: int ## Index of the first byte.
+    pixelStride, rowStride: int
+
+func packsApart(channels: openArray[J2kOutputChannel]): bool =
   ## Tells whether `emit` clips a picture's channels into rows of their own and then packs
-  ## those, which is fastest for three channels of one width. All others are written in place.
-  channels.len == 3 and channels[1].bytes == channels[0].bytes and
-    channels[2].bytes == channels[0].bytes
+  ## those, which is fastest for three or four channels of one width. All others are written
+  ## in place.
+  result = channels.len in 3 .. 4
+  if result:
+    for channel in channels:
+      result = result and channel.bytes == channels[0].bytes
 
 func scratchBytes*(
     width: int64,
@@ -43,15 +52,15 @@ func scratchBytes*(
     bytes: var int64,
 ): J2kStatus {.raises: [].} =
   ## Counts the memory `emit` needs for tiles of up to `width` samples a row, with `channels`
-  ## as `pixelFormat` lists them: a row of bytes for each of three channels that take the same
-  ## number of bytes, none for any other picture, and with a `transform` other than `ctNone`
-  ## three rows of eight-byte samples, which hold the transformed values. Negative counts
-  ## return `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave `bytes`
-  ## unchanged.
+  ## as `pixelFormat` lists them: a row of bytes for each of three or four channels that take
+  ## the same number of bytes, none for any other picture, and with a `transform` other than
+  ## `ctNone` three rows of eight-byte samples, which hold the transformed values. Negative
+  ## counts return `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave
+  ## `bytes` unchanged.
   var column = 0'i64 # Bytes for one sample of each row.
   result = j2Ok
-  if packsThree(channels):
-    result = checkedMul(3, channels[0].bytes, column)
+  if packsApart(channels):
+    result = checkedMul(int64(channels.len), channels[0].bytes, column)
   if result == j2Ok and transform != ctNone:
     result = checkedAdd(column, 3 * sizeof(int64), column)
   if result == j2Ok:
@@ -116,8 +125,8 @@ func checkTransform(
     feature = j2fPart2AnnexJ
     result = j2UnsupportedFeature
   of ctReversible, ctIrreversible:
-    # T.800 G.2 and G.3: three components with one separation and one bit depth. We take the
-    # sign as part of the depth, whose field it shares (Table A.11).
+    # T.800 G.2 and G.3: three components with one separation and one bit depth. Their signs
+    # may differ: G.1.2 shifts each component by its own.
     if components.len < 3:
       result = j2BadHeader
     else:
@@ -125,9 +134,7 @@ func checkTransform(
       for c in 1 .. 2:
         let other = components[c]
         let sameSpacing = other.dx == first.dx and other.dy == first.dy
-        let sameDepth =
-          other.precision == first.precision and other.signed == first.signed
-        if not (sameSpacing and sameDepth):
+        if not sameSpacing or other.precision != first.precision:
           result = j2BadHeader
 
 func refusal*(
@@ -139,7 +146,7 @@ func refusal*(
   ## component's `Style`.
   ##
   ## Returns `j2BadHeader` for a Part 1 transform when there are no three components or the
-  ## first three differ in spacing, depth or sign, and `j2UnsupportedFeature` for one of
+  ## first three differ in spacing or depth, and `j2UnsupportedFeature` for one of
   ## `OutputUnsupportedFeatures`, named in `feature`. Otherwise `feature` is unchanged.
   result = checkTransform(components, transform, feature)
   if result == j2Ok:
@@ -215,47 +222,38 @@ func storedValue[T: Sample](clip: Clip[T], sample: T): int64 {.inline.} =
 
 proc clipRow[T: Sample](
     samples: openArray[T],
-    channel: J2kOutputChannel,
+    clip: Clip[T],
+    Stored: typedesc,
     bytes: var openArray[byte],
     step: int,
-) =
+) {.inline.} =
   ## Writes the samples of a channel as `emit` stores them, one every `step` bytes from the
-  ## start of `bytes`, which has room for all.
-  let clip = clipOf[T](channel)
-
-  template writeEach(Stored: typedesc, step: int) =
-    for i in 0 ..< samples.len:
-      let value = cast[Stored](clip.storedValue(samples[i]))
-      when Stored is byte:
-        bytes[i * step] = value
-      else:
-        littleEndian16(addr bytes[i * step], addr value) # Also right at an odd address.
-
-  # The kind is chosen here, outside the loops. A distance that the compiler knows lets it write
-  # whole vectors.
+  ## start of `bytes`, which has room for all. A `step` that the compiler knows lets it write
+  ## whole vectors.
   {.push boundChecks: off, overflowChecks: off.}
-  if channel.bytes == sizeof(byte):
-    if step == sizeof(byte):
-      writeEach(byte, sizeof(byte))
+  for i in 0 ..< samples.len:
+    let value = cast[Stored](clip.storedValue(samples[i]))
+    when Stored is byte:
+      bytes[i * step] = value
     else:
-      writeEach(byte, step)
-  else:
-    if step == sizeof(uint16):
-      writeEach(uint16, sizeof(uint16))
-    else:
-      writeEach(uint16, step)
+      littleEndian16(addr bytes[i * step], addr value) # Also right at an odd address.
   {.pop.}
 
 proc interleave(
-    Stored: typedesc, c0, c1, c2: openArray[byte], pixels: var openArray[byte]
-) =
-  ## Packs three rows of the same length, of values as large as `Stored`, into pixels.
+    Stored: typedesc,
+    count: static int,
+    rows: openArray[byte],
+    width: int,
+    pixels: var openArray[byte],
+) {.inline.} =
+  ## Packs `count` rows of `width` values as large as `Stored` into pixels.
   const size = sizeof(Stored)
   {.push boundChecks: off, overflowChecks: off.}
-  for i in 0 ..< c0.len div size:
-    copyMem(addr pixels[3 * i * size], addr c0[i * size], size)
-    copyMem(addr pixels[(3 * i + 1) * size], addr c1[i * size], size)
-    copyMem(addr pixels[(3 * i + 2) * size], addr c2[i * size], size)
+  for i in 0 ..< width:
+    for c in 0 ..< count:
+      copyMem(
+        addr pixels[(count * i + c) * size], addr rows[(c * width + i) * size], size
+      )
   {.pop.}
 
 func rowStart[T: Sample](plane: WaveScratch[T], row: int): int =
@@ -263,57 +261,153 @@ func rowStart[T: Sample](plane: WaveScratch[T], row: int): int =
   ## places when their level counts differ, so each is asked for its own.
   plane.rebuilt.offset + row * plane.rebuilt.stride
 
-proc writeRow[T: Sample](
-    scratch: var RowScratch,
-    planes: openArray[WaveScratch[T]],
-    format: PixelFormat,
-    transform: ComponentTransform,
-    row, width: int,
-    pixels: var openArray[byte],
+template storedRow(plane, row, width: untyped): untyped =
+  ## The samples of a component, as `reconstruct` left them.
+  plane.samples.toOpenArray(plane.rowStart(row), plane.rowStart(row) + width - 1)
+
+template transformedRow(rows, component, width: untyped): untyped =
+  ## The samples of one of the first three components after the component transform.
+  rows.toOpenArray(component * width, (component + 1) * width - 1)
+
+proc undoTransform[T: Sample](
+    planes: openArray[WaveScratch[T]], row, width: int, rows: var openArray[T]
 ) =
-  ## Writes one row of pixels from the samples of that row in each plane.
-  template stored(c: int): untyped =
-    planes[c].samples.toOpenArray(
-      planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
+  ## Reads from the planes and writes to `rows` in one pass, so that the planes stay as they
+  ## are.
+  template undo(transform: untyped) =
+    transform(
+      storedRow(planes[0], row, width),
+      storedRow(planes[1], row, width),
+      storedRow(planes[2], row, width),
+      transformedRow(rows, 0, width),
+      transformedRow(rows, 1, width),
+      transformedRow(rows, 2, width),
     )
 
-  template transformed(c: int): untyped =
-    when T is SomeSignedInt:
-      scratch.whole.toOpenArray(c * width, (c + 1) * width - 1)
-    else:
-      scratch.real.toOpenArray(c * width, (c + 1) * width - 1)
-
-  template clip(c: int, bytes: untyped, step: int) =
-    if transform != ctNone and c < 3:
-      clipRow(transformed(c), format.channels[c], bytes, step)
-    else:
-      clipRow(stored(c), format.channels[c], bytes, step)
-
-  if transform != ctNone:
-    # Read from the planes and written here in one pass, so that the planes stay as they are.
-    when T is SomeSignedInt:
-      undoRct(
-        stored(0), stored(1), stored(2), transformed(0), transformed(1), transformed(2)
-      )
-    else:
-      undoIct(
-        stored(0), stored(1), stored(2), transformed(0), transformed(1), transformed(2)
-      )
-  if packsThree(format.channels):
-    let size = int(format.channels[0].bytes)
-    template packed(c: int): untyped =
-      scratch.bytes.toOpenArray(c * width * size, (c + 1) * width * size - 1)
-
-    for c in 0 .. 2:
-      clip(c, packed(c), size)
-    if size == sizeof(byte):
-      interleave(byte, packed(0), packed(1), packed(2), pixels)
-    else:
-      interleave(uint16, packed(0), packed(1), packed(2), pixels)
+  when T is SomeSignedInt:
+    undo(undoRct)
   else:
-    for c in 0 ..< format.channels.len:
-      let first = int(format.channels[c].offset)
-      clip(c, pixels.toOpenArray(first, pixels.high), int(format.pixelStride))
+    undo(undoIct)
+
+proc clipComponent[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    rows: openArray[T],
+    tile: Tile,
+    component, row: int,
+    clip: Clip[T],
+    Stored: typedesc,
+    bytes: var openArray[byte],
+    step: int,
+) {.inline.} =
+  ## Runs `clipRow` on a row of a component, transformed if the transform is for it.
+  if tile.transformed and component < 3:
+    clipRow(transformedRow(rows, component, tile.width), clip, Stored, bytes, step)
+  else:
+    clipRow(storedRow(planes[component], row, tile.width), clip, Stored, bytes, step)
+
+proc writeAlike[T: Sample](
+    Stored: typedesc,
+    count: static int,
+    planes: openArray[WaveScratch[T]],
+    channels: openArray[J2kOutputChannel],
+    tile: Tile,
+    rows: var openArray[T],
+    packed, dst: var openArray[byte],
+) =
+  ## Writes a tile of `count` channels that are all stored as `Stored`. One alone goes straight
+  ## to its place, and several are clipped apart in `packed` first.
+  const size = sizeof(Stored)
+  let rowBytes = tile.width * size
+  var clips: array[count, Clip[T]]
+  for c in 0 ..< count:
+    clips[c] = clipOf[T](channels[c])
+  for row in 0 ..< tile.height:
+    let start = tile.start + row * tile.rowStride
+    let stop = start + tile.width * tile.pixelStride
+    if tile.transformed:
+      undoTransform(planes, row, tile.width, rows)
+    when count == 1:
+      clipComponent(
+        planes,
+        rows,
+        tile,
+        0,
+        row,
+        clips[0],
+        Stored,
+        dst.toOpenArray(start, stop - 1),
+        size,
+      )
+    else:
+      for c in 0 ..< count:
+        clipComponent(
+          planes,
+          rows,
+          tile,
+          c,
+          row,
+          clips[c],
+          Stored,
+          packed.toOpenArray(c * rowBytes, (c + 1) * rowBytes - 1),
+          size,
+        )
+      interleave(Stored, count, packed, tile.width, dst.toOpenArray(start, stop - 1))
+
+proc writeMixed[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    channels: openArray[J2kOutputChannel],
+    tile: Tile,
+    rows: var openArray[T],
+    dst: var openArray[byte],
+) =
+  ## Writes a tile of any channels, each one in place.
+  for row in 0 ..< tile.height:
+    let start = tile.start + row * tile.rowStride
+    let stop = start + tile.width * tile.pixelStride
+    if tile.transformed:
+      undoTransform(planes, row, tile.width, rows)
+    for c, channel in channels:
+      template write(Stored: typedesc) =
+        clipComponent(
+          planes,
+          rows,
+          tile,
+          c,
+          row,
+          clipOf[T](channel),
+          Stored,
+          dst.toOpenArray(start + int(channel.offset), stop - 1),
+          tile.pixelStride,
+        )
+
+      if channel.bytes == sizeof(byte):
+        write(byte)
+      else:
+        write(uint16)
+
+proc writeTile[T: Sample](
+    planes: openArray[WaveScratch[T]],
+    channels: openArray[J2kOutputChannel],
+    tile: Tile,
+    rows: var openArray[T],
+    packed, dst: var openArray[byte],
+) =
+  ## Chooses the loop that writes the tile: once, as a choice for each row costs a narrow tile
+  ## a tenth of its time.
+  template alike(count: static int) =
+    if channels[0].bytes == sizeof(byte):
+      writeAlike(byte, count, planes, channels, tile, rows, packed, dst)
+    else:
+      writeAlike(uint16, count, planes, channels, tile, rows, packed, dst)
+
+  if channels.len == 1:
+    alike(1)
+  elif not packsApart(channels):
+    writeMixed(planes, channels, tile, rows, dst)
+  elif channels.len == 3:
+    alike(3)
+  else:
+    alike(4)
 
 proc emit*[T: Sample](
     scratch: var RowScratch,
@@ -381,9 +475,15 @@ proc emit*[T: Sample](
     if result == j2Ok and filled:
       let left = (window.x0 - output.x0) * format.pixelStride
       let top = (window.y0 - output.y0) * format.rowStride
-      for row in 0 ..< int(height):
-        let start = int(top + left) + row * int(format.rowStride)
-        let stop = start + int(width * format.pixelStride)
-        scratch.writeRow(
-          planes, format, transform, row, int(width), dst.toOpenArray(start, stop - 1)
-        )
+      let tile = Tile(
+        transformed: transform != ctNone,
+        width: int(width),
+        height: int(height),
+        start: int(top + left),
+        pixelStride: int(format.pixelStride),
+        rowStride: int(format.rowStride),
+      )
+      when T is SomeSignedInt:
+        writeTile(planes, format.channels, tile, scratch.whole, scratch.bytes, dst)
+      else:
+        writeTile(planes, format.channels, tile, scratch.real, scratch.bytes, dst)

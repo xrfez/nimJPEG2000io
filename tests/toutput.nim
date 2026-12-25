@@ -2,7 +2,8 @@
 ## Without output.nim the import fails. Leaving out the level shift fails testLevelShift, and
 ## shifting signed components as well, clipping to another depth or swapping the two bytes of a
 ## sample fails testDepths. Converting before clipping, either comparison the other way round, or
-## another rounding fails testRange. A channel written at another offset or distance fails
+## another rounding fails testRange. Refusing three components of one depth for their signs, or
+## clipping all by the first one's, fails testTransformSigns. A channel written at another offset or distance fails
 ## testSideBySide or testChannelCounts, and a transform that reaches past the third component, or
 ## that is left out beside a fourth, fails testBesideTransform. A row or column counted
 ## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
@@ -119,11 +120,12 @@ func plainValue(sample: float64, c: Component): int64 =
   if sample >= float64(most - shift):
     result = most
   elif sample > float64(least - shift):
-    let below = floor(sample)
-    let rest = sample - below
-    result = int64(below) + shift
+    # Taken towards zero, the fraction is exact: from the whole number below it is rounded.
+    let whole = trunc(sample)
+    let rest = abs(sample - whole)
+    result = int64(whole) + shift
     if rest > 0.5 or (rest == 0.5 and (result and 1) == 1):
-      inc result
+      result += (if sample < 0: -1 else: 1)
   else:
     result = least
 
@@ -205,6 +207,31 @@ proc testRange() =
   # Red and blue are infinite, and green is the difference of two infinities.
   doAssert rowOf([@[0.0], @[-Inf], @[Inf]], ctIrreversible) == @[255'u8, 0, 0]
 
+proc testTransformSigns() =
+  ## Three components of one depth with signs of their own: G.2 and G.3 ask one depth, and
+  ## G.1.2 shifts the unsigned ones alone.
+  let
+    u = component(8)
+    s = component(8, signed = true)
+  # Green is 10 - floor((-20 + 40) / 4) = 5, red 40 + 5 and blue -20 + 5.
+  const whole = [@[10'i64, 127, -128], @[-20'i64, 0, 0], @[40'i64, 4, -4]]
+  for (components, expected) in [
+    (@[u, u, u], @[173'u8, 133, 113, 255, 254, 254, 0, 1, 1]),
+    (@[s, s, s], @[45'u8, 5, 0xF1, 127, 126, 126, 0x80, 0x81, 0x81]),
+    (@[u, s, u], @[173'u8, 5, 113, 255, 126, 254, 0, 0x81, 1]),
+    (@[s, u, u], @[45'u8, 133, 113, 127, 254, 254, 0x80, 1, 1]),
+    (@[u, u, s], @[173'u8, 133, 0xF1, 255, 254, 126, 0, 1, 0x81]),
+  ]:
+    doAssert rowOf(whole, components, ctReversible) == expected, $components
+  # Red is 10 + 140.2, green 10 + 34.413 - 71.414 = -27.001, and blue 10 - 177.2.
+  const real = [@[10.0], @[-100.0], @[100.0]]
+  for (components, expected) in [
+    (@[u, u, u], @[255'u8, 101, 0]),
+    (@[s, u, s], @[127'u8, 101, 0x80]),
+    (@[u, s, u], @[255'u8, 0xE5, 0]),
+  ]:
+    doAssert rowOf(real, components, ctIrreversible) == expected, $components
+
 func edges(T: typedesc, c: Component): seq[T] =
   ## Samples at both ends of a component's range, one past them, around zero and far outside.
   let (least, most, shift) = c.bounds
@@ -216,6 +243,7 @@ func edges(T: typedesc, c: Component): seq[T] =
     result.add T(value)
   when T is SomeFloat:
     result.add [NaN, Inf, -Inf, 1e300, -1e300, 0.5, -0.5, 1.5, 0.25, -0.75]
+    result.add [0.49999999999999994, -0.49999999999999994] # Next to a half, but no half.
     for value in [least, most]:
       for step in [-0.75, -0.5, -0.25, 0.25, 0.5, 0.75]:
         result.add T(value - shift) + step
@@ -598,9 +626,7 @@ proc testRefusals() =
       @[g, g],
       @[g, twelve, g],
       @[g, g, twelve],
-      @[g, signed, g],
-      @[g, g, signed],
-      @[signed, g, g, g],
+      @[twelve, signed, g],
       @[g, wide, g],
       @[g, g, tall],
     ]:
@@ -617,7 +643,12 @@ proc testRefusals() =
   for transform in [ctNone, ctReversible, ctIrreversible]:
     # What lies beside the three plays no part in the transform.
     for components in [
-      @[g, g, g], @[signed, signed, signed], @[twelve, twelve, twelve, signed, g]
+      @[g, g, g],
+      @[signed, signed, signed],
+      @[twelve, twelve, twelve, signed, g],
+      @[g, signed, g],
+      @[g, g, signed],
+      @[signed, g, g, g],
     ]:
       doAssert refusal(components, transform, feature) == j2Ok
   doAssert feature == j2fUnspecified
@@ -704,8 +735,8 @@ proc testScratchBytes() =
   func formatOf(components: seq[Component]): seq[J2kOutputChannel] =
     picture(rect(0, 0, 1, 1), components).format.channels
 
-  # Rows of bytes for three channels of one width only, and three of eight bytes a sample for a
-  # transform: five samples wide.
+  # Rows of bytes for three or four channels of one width only, and three of eight bytes a
+  # sample for a transform: five samples wide.
   for (components, plain, transformed) in [
     (@[g], 0'i64, 120'i64),
     (@[word], 0'i64, 120'i64),
@@ -716,7 +747,10 @@ proc testScratchBytes() =
     (@[word, short, word], 30'i64, 150'i64),
     (@[g, word, g], 0'i64, 120'i64),
     (@[g, g, word], 0'i64, 120'i64),
-    (@[g, g, g, g], 0'i64, 120'i64),
+    (@[g, g, g, g], 20'i64, 140'i64),
+    (@[word, word, short, word], 40'i64, 160'i64),
+    (@[g, g, g, word], 0'i64, 120'i64),
+    (@[g, g, g, g, g], 0'i64, 120'i64),
     (@[word, word, word, word, g], 0'i64, 120'i64),
   ]:
     var needed = -1'i64
@@ -814,11 +848,12 @@ proc testBudget() =
   ) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached
   doAssert scratch.release(budget) == j2Ok
-  # What a picture is charged follows its channels: twice the rows for two bytes a sample, and
-  # none for four channels.
+  # What a picture is charged follows its channels: twice the rows for two bytes a sample, one
+  # more for a fourth channel, and none for a fifth.
   for (components, rows) in [
     (@[component(16), component(16), component(16)], 12'i64),
-    (@[grey(), grey(), grey(), grey()], 0'i64),
+    (@[grey(), grey(), grey(), grey()], 8'i64),
+    (@[grey(), grey(), grey(), grey(), grey()], 0'i64),
   ]:
     let other = picture(narrow.output, components)
     var tile: seq[WaveScratch[int64]] = @[]
@@ -849,6 +884,7 @@ proc main*() =
   testLevelShift()
   testTransforms()
   testRange()
+  testTransformSigns()
   testDepths()
   testSideBySide()
   testChannelCounts()
