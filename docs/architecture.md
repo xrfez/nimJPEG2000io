@@ -21,6 +21,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD and QCD and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
+- `segments.nim` holds what a code-block consists of: its byte spans, its codeword segments and its decoded coefficients.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is

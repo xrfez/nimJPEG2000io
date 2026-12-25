@@ -1,0 +1,312 @@
+## Checks the records of a code-block, its cuts into segments and its bytes in one piece
+## (T.800 B.10.5-B.10.7, D.4 and the worked example J.10).
+## Seen to fail with each condition and each charge of segments.nim taken out alone, with old
+## coefficients left in the arrays, and with a layer without bytes given a span.
+
+import std/assertions
+import nimJPEG2000io/[budget, coding, segments, tables, types]
+
+const
+  Ample = 1_000_000'i64
+  # T.800 J.10, octal offsets 0122 to 0141: header, 6 bytes, header, 3 bytes.
+  Packets = [
+    0xC7'u8, 0xD4, 0x0C, 0x01, 0x8F, 0x0D, 0xC8, 0x75, 0x5D, 0xC0, 0x7C, 0x21, 0x80,
+    0x0F, 0xB1, 0x76,
+  ]
+
+proc makeBudget(memory = Ample): Budget =
+  doAssert initBudget(memory, 0, 0, result) == j2Ok
+
+proc makeBlock(width, height: int64, planes: int, band = LL): BlockSpec =
+  var feature: J2kFeature
+  doAssert initBlock(width, height, band, planes, result, feature) == j2Ok
+
+proc spansOf(list: BlockSpans, spec: BlockSpec): seq[Span] =
+  for span in list.spans(spec):
+    result.add span
+
+proc plain(data: openArray[byte], spans: openArray[Span]): seq[byte] =
+  for span in spans:
+    for i in span.offset ..< span.offset + span.len:
+      result.add data[i]
+
+proc joined(joint: BlockBytes, data: openArray[byte]): seq[byte] =
+  if joint.copied:
+    plain(joint.storage, [joint.span])
+  else:
+    plain(data, [joint.span])
+
+proc numbered(count: int): seq[byte] =
+  for i in 0 ..< count:
+    result.add byte(i mod 251)
+
+block worked_example:
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    low = makeBlock(1, 5, 9)
+    high = makeBlock(1, 4, 10, LH)
+  doAssert low.setZeroPlanes(3) == j2Ok
+  doAssert high.setZeroPlanes(7) == j2Ok
+  doAssert list.add(low, 16, Span(offset: 3, len: 6), budget) == j2Ok
+  doAssert list.add(high, 7, Span(offset: 13, len: 3), budget) == j2Ok
+  doAssert low.passes == 16 and high.passes == 7
+  doAssert low.band == LL and high.band == LH
+  doAssert (high.width, high.height, high.planes, high.zeroPlanes) ==
+    (1'i16, 4'i16, 10'i16, 7'i16)
+  doAssert list.join(low, Packets, joint, budget) == j2Ok
+  doAssert not joint.copied
+  doAssert joint.joined(Packets) == @[0x01'u8, 0x8F, 0x0D, 0xC8, 0x75, 0x5D]
+  doAssert list.join(high, Packets, joint, budget) == j2Ok
+  doAssert joint.joined(Packets) == @[0x0F'u8, 0xB1, 0x76]
+  doAssert joint.storage.len == 0, "one span is never copied"
+  # Both blocks hold all the passes their planes allow.
+  doAssert list.add(low, 1, Span(), budget) == j2BadPacket
+  doAssert list.add(high, 1, Span(), budget) == j2BadPacket
+
+block three_layers_one_without_bytes:
+  let data = numbered(100)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    spec = makeBlock(64, 64, 8)
+  doAssert list.join(spec, data, joint, budget) == j2Ok
+  doAssert joint.joined(data).len == 0, "a block nothing was sent for has no bytes"
+  let parts = [Span(offset: 40, len: 7), Span(offset: 95, len: 5)]
+  doAssert list.add(spec, 1, parts[0], budget) == j2Ok
+  doAssert list.add(spec, 3, Span(offset: 60), budget) == j2Ok
+  doAssert list.spansOf(spec) == @[parts[0]], "a layer without bytes adds no span"
+  doAssert list.add(spec, 2, parts[1], budget) == j2Ok
+  doAssert spec.passes == 6
+  doAssert list.spansOf(spec) == @parts
+  doAssert list.join(spec, data, joint, budget) == j2Ok
+  doAssert joint.copied
+  doAssert joint.joined(data) == plain(data, parts)
+
+block default_style_is_one_piece:
+  var
+    runs: Runs
+    feature: J2kFeature
+  # Options that change the contexts or the symbols, but not where a segment ends.
+  for flags in [{}, {flagReset, flagCausal, flagPredictable, flagSegmentation}]:
+    let style = Style(coding: CodingParams(blockFlags: flags))
+    for first in [0, 1, 9, 10, 163]:
+      for count in [1, 2, 10, 163, 164]:
+        doAssert split(style, first, count, runs, feature) == j2Ok
+        doAssert runs.count == 1
+        doAssert runs.list[0] == Run(passes: count, raw: false, ends: false)
+
+block split_outside_the_syntax:
+  var
+    runs = Runs(count: 5)
+    feature: J2kFeature
+  for (first, count) in [(-1, 1), (0, 0), (0, -1), (0, 165), (0, high(int))]:
+    doAssert split(Style(), first, count, runs, feature) == j2InvalidRequest
+  doAssert runs.count == 5, "a refusal leaves the runs alone"
+
+block styles_not_built:
+  proc refused(coding: CodingParams): J2kFeature =
+    var runs = Runs(count: 5)
+    doAssert split(Style(coding: coding), 0, 1, runs, result) == j2UnsupportedFeature
+    doAssert runs.count == 5
+    doAssert result in SegmentsUnsupportedFeatures
+
+  doAssert refused(CodingParams(blockFlags: {flagBypass})) == j2fBypass
+  doAssert refused(CodingParams(blockFlags: {flagTerminateAll})) == j2fTermAll
+  doAssert refused(CodingParams(blockCoder: blockHt)) == j2fHighThroughput
+  doAssert refused(CodingParams(blockCoder: blockHtMixed)) == j2fHighThroughput
+
+block mixed_order_keeps_each_chain:
+  # Enough spans for the shared array to grow several times.
+  const
+    Blocks = 37
+    Layers = 23
+  let data = numbered(Blocks * Layers * 3)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    specs: seq[BlockSpec]
+    expected: array[Blocks, seq[Span]]
+    offset = 0'i64
+  for i in 0 ..< Blocks:
+    specs.add makeBlock(4, 4, 37)
+  for layer in 0 ..< Layers:
+    for step in 0 ..< Blocks:
+      let
+        i = (step * 5 + layer * 11) mod Blocks
+        span = Span(offset: offset, len: int64((step + layer) mod 4))
+      doAssert list.add(specs[i], 1, span, budget) == j2Ok
+      offset += span.len
+      if span.len > 0:
+        expected[i].add span
+  for i in 0 ..< Blocks:
+    doAssert specs[i].passes == Layers
+    doAssert list.spansOf(specs[i]) == expected[i]
+    doAssert list.join(specs[i], data, joint, budget) == j2Ok
+    doAssert joint.joined(data) == plain(data, expected[i])
+  doAssert list.release(budget) == j2Ok
+  doAssert joint.release(budget) == j2Ok
+  doAssert budget.charge(costMemory, Ample) == j2Ok, "every charge was given back"
+
+block most_passes:
+  doAssert maxPasses(-1) == 0
+  doAssert maxPasses(0) == 0
+  doAssert maxPasses(1) == 1
+  doAssert maxPasses(37) == 109
+  var
+    budget = makeBudget()
+    list: BlockSpans
+  for planes in 0 .. 37:
+    for zeroPlanes in 0 .. planes:
+      let most = maxPasses(planes - zeroPlanes)
+      var spec = makeBlock(4, 4, planes)
+      doAssert spec.setZeroPlanes(zeroPlanes) == j2Ok
+      doAssert list.add(spec, most + 1, Span(len: 1), budget) == j2BadPacket
+      doAssert spec.passes == 0 and list.spansOf(spec).len == 0
+      if most > 0:
+        doAssert list.add(spec, most, Span(len: 1), budget) == j2Ok
+      doAssert list.add(spec, 1, Span(len: 1), budget) == j2BadPacket
+      doAssert list.add(spec, high(int), Span(len: 1), budget) == j2BadPacket
+      doAssert spec.passes == most
+
+block block_bounds:
+  var
+    spec = makeBlock(4, 4, 5)
+    feature: J2kFeature
+  let before = spec
+  for (width, height) in [
+    (0'i64, 4'i64),
+    (4'i64, 0'i64),
+    (-4'i64, -4'i64),
+    (64'i64, 65'i64),
+    (4097'i64, 1'i64),
+    (high(int64), high(int64)),
+  ]:
+    doAssert initBlock(width, height, HH, 5, spec, feature) == j2InvalidRequest
+  doAssert initBlock(4, 4, HH, 38, spec, feature) == j2UnsupportedFeature
+  doAssert feature == j2fRgn and feature in SegmentsUnsupportedFeatures
+  doAssert spec == before, "a refusal leaves the block alone"
+  doAssert spec.setZeroPlanes(6) == j2BadPacket
+  doAssert spec.setZeroPlanes(-1) == j2InvalidRequest
+  doAssert spec == before
+  doAssert makeBlock(1024, 4, 37).width == 1024
+  # G = 0 with a zero or negative exponent: the band has no planes (T.800 E-2).
+  doAssert makeBlock(4, 4, -1).planes == 0
+
+block spans_that_are_not_requests:
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    spec = makeBlock(4, 4, 5)
+  doAssert list.add(spec, 0, Span(len: 1), budget) == j2InvalidRequest
+  doAssert list.add(spec, 1, Span(offset: -1, len: 1), budget) == j2InvalidRequest
+  doAssert list.add(spec, 1, Span(len: -1), budget) == j2InvalidRequest
+  doAssert spec.passes == 0 and list.spansOf(spec).len == 0
+
+  let data = numbered(10)
+  doAssert list.add(spec, 1, Span(offset: 2, len: 8), budget) == j2Ok
+  doAssert list.join(spec, data, joint, budget) == j2Ok
+  let before = joint
+  doAssert list.join(spec, data.toOpenArray(0, 8), joint, budget) == j2CutData
+  doAssert list.add(spec, 1, Span(offset: 0, len: 3), budget) == j2Ok
+  doAssert list.join(spec, data, joint, budget) == j2InvalidRequest,
+    "spans that overlap would join to more than there is"
+  doAssert joint == before, "a refusal leaves the bytes alone"
+
+block refused_memory:
+  let data = numbered(200)
+  var
+    budget = makeBudget(0)
+    list: BlockSpans
+    joint: BlockBytes
+    coeff: Coeff
+    spec = makeBlock(4, 4, 37)
+  doAssert list.add(spec, 1, Span(len: 1), budget) == j2LimitReached
+  doAssert spec.passes == 0 and list.spansOf(spec).len == 0
+  doAssert coeff.start(spec, budget) == j2LimitReached
+  doAssert coeff.magnitude.len == 0
+  # Fill until the array would grow past the budget: what it held stays.
+  budget = makeBudget(4096)
+  var
+    held = 0
+    status = j2Ok
+  while status == j2Ok:
+    var other = makeBlock(4, 4, 1)
+    status = list.add(other, 1, Span(offset: held, len: 1), budget)
+    held += int(status == j2Ok)
+  doAssert status == j2LimitReached and held > 0
+  doAssert list.release(budget) == j2Ok
+
+  budget = makeBudget()
+  doAssert list.add(spec, 1, Span(len: 90), budget) == j2Ok
+  doAssert list.add(spec, 1, Span(offset: 90, len: 90), budget) == j2Ok
+  var none = makeBudget(0)
+  doAssert list.join(spec, data, joint, none) == j2LimitReached
+  doAssert joint == BlockBytes()
+
+block cleared_list:
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    old = makeBlock(4, 4, 5)
+    fresh = makeBlock(4, 4, 5)
+  doAssert list.add(old, 1, Span(len: 1), budget) == j2Ok
+  list.clear()
+  doAssert list.spansOf(old).len == 0
+  doAssert list.add(old, 1, Span(len: 1), budget) == j2InvalidRequest
+  doAssert old.passes == 1
+  doAssert list.add(fresh, 1, Span(offset: 7, len: 2), budget) == j2Ok
+  doAssert list.spansOf(fresh) == @[Span(offset: 7, len: 2)]
+  doAssert list.release(budget) == j2Ok
+  doAssert list.spansOf(fresh).len == 0
+  doAssert list.add(fresh, 1, Span(len: 1), budget) == j2InvalidRequest
+
+block coefficients_start_clean:
+  var
+    budget = makeBudget()
+    coeff: Coeff
+    large = makeBlock(64, 64, 37)
+    small = makeBlock(3, 5, 9)
+  doAssert coeff.release(budget) == j2Ok, "arrays never allocated cost nothing to drop"
+  doAssert small.setZeroPlanes(4) == j2Ok
+  doAssert coeff.start(large, budget) == j2Ok
+  doAssert coeff.magnitude.len == 4096
+  doAssert coeff.negative.len == 4096 and coeff.known.len == 4096
+  let storage = addr coeff.magnitude[0]
+  for spec in [small, large, small]:
+    for i in 0 ..< 4096:
+      coeff.magnitude[i] = (1'i64 shl 37) - 1
+      coeff.negative[i] = true
+      coeff.known[i] = 37
+    doAssert coeff.start(spec, budget) == j2Ok
+    doAssert coeff.width == spec.width and coeff.height == spec.height
+    for i in 0 ..< int(spec.width) * int(spec.height):
+      doAssert coeff.magnitude[i] == 0 and not coeff.negative[i]
+      doAssert coeff.known[i] == uint8(spec.zeroPlanes)
+  doAssert addr(coeff.magnitude[0]) == storage, "the arrays are allocated once"
+  doAssert coeff.release(budget) == j2Ok
+  doAssert budget.charge(costMemory, Ample) == j2Ok, "charged once, given back once"
+
+block joined_after_a_larger_block:
+  let data = numbered(600)
+  var
+    budget = makeBudget()
+    list: BlockSpans
+    joint: BlockBytes
+    large = makeBlock(64, 64, 9)
+    small = makeBlock(4, 4, 9)
+  let
+    largeParts = [Span(offset: 300, len: 200), Span(offset: 10, len: 150)]
+    smallParts = [Span(offset: 5, len: 1), Span(offset: 580, len: 2)]
+  for part in largeParts:
+    doAssert list.add(large, 1, part, budget) == j2Ok
+  for part in smallParts:
+    doAssert list.add(small, 1, part, budget) == j2Ok
+  doAssert list.join(large, data, joint, budget) == j2Ok
+  doAssert joint.joined(data) == plain(data, largeParts)
+  doAssert list.join(small, data, joint, budget) == j2Ok
+  doAssert joint.joined(data) == plain(data, smallParts)
