@@ -3,9 +3,10 @@
 
 import ./[budget, grid, types]
 
-const PixelsUnsupportedFeatures* =
-  {j2fComponentCount, j2fSampleDepth, j2fSignedSamples, j2fMixedDepths, j2fSubsampling}
-  ## Layouts that `pixelFormat` describes but the decoder does not write yet.
+const
+  PixelsUnsupportedFeatures* = {j2fSampleDepth, j2fSubsampling}
+    ## Layouts that `pixelFormat` describes but the decoder does not write yet.
+  MaxWrittenDepth = 16 ## Bits of the deepest sample the decoder writes.
 
 type PixelFormat* = object
   ## Rows from top to bottom, pixels from left to right, without padding between channels,
@@ -93,31 +94,20 @@ func pixelFormat*(
         totalBytes: totalBytes,
       )
 
-func featuresUsed(channels: openArray[Component]): set[J2kFeature] =
-  result = {}
-  if channels.len notin [1, 3]:
-    result.incl j2fComponentCount
-  for channel in channels:
-    if channel.precision != 8:
-      result.incl j2fSampleDepth
-    if channel.signed:
-      result.incl j2fSignedSamples
-    if channel.precision != channels[0].precision:
-      result.incl j2fMixedDepths
-    if channel.dx != 1 or channel.dy != 1:
-      result.incl j2fSubsampling
-
 func refusal*(
     channels: openArray[Component], feature: var J2kFeature
 ): J2kStatus {.raises: [].} =
-  ## Returns `j2Ok` for one or three channels of unsigned 8-bit samples spaced 1 by 1. For all
-  ## others returns `j2UnsupportedFeature` and names one reason in `feature`, which is left
-  ## unchanged on success. A spacing that all channels share is refused as well.
+  ## Returns `j2Ok` for channels of up to 16 bits spaced 1 by 1, in any number and any mix of
+  ## depths and signs. For all others returns `j2UnsupportedFeature` and names the reason in
+  ## `feature`, the depth before the spacing. It is left unchanged on success. A spacing that
+  ## all channels share is refused as well.
   ## Validity is not checked here: `pixelFormat` does that.
-  var refused = featuresUsed(channels) * PixelsUnsupportedFeatures
-  if j2fMixedDepths in refused:
-    # One of several depths is always other than eight. That they differ says more.
-    refused.excl j2fSampleDepth
+  var refused: set[J2kFeature] = {}
+  for channel in channels:
+    if channel.precision > MaxWrittenDepth:
+      refused.incl j2fSampleDepth
+    if channel.dx != 1 or channel.dy != 1:
+      refused.incl j2fSubsampling
   result = j2Ok
   for reason in refused:
     feature = reason

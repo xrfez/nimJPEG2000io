@@ -1,9 +1,10 @@
 ## Checks how channels are packed into pixels and rows, the sample limit, and which layouts are
 ## named as not built. Without pixels.nim the import fails. Dropping a rectangle, channel, depth,
-## overflow or budget check accepts a layout refused here, and dropping a name from
-## PixelsUnsupportedFeatures, or the test for it, loses a refusal. Comparing a spacing with the
-## first channel's instead of 1 by 1 accepts a grid shared by all. Filling the format only on
-## success loses the layout of a picture past a limit.
+## overflow or budget check accepts a layout refused here. Dropping the limit of 16 bits or the
+## check of the spacing in `refusal`, or a name from PixelsUnsupportedFeatures, fails
+## testRefusals, and refusing any other depth, sign, mix or count fails testAccepted. Comparing a
+## spacing with the first channel's instead of 1 by 1 accepts a grid shared by all. Filling the
+## format only on success loses the layout of a picture past a limit.
 
 import std/assertions
 import nimJPEG2000io/[budget, grid, pixels, types]
@@ -185,28 +186,34 @@ proc doRefuse(channels: openArray[Component], expected: J2kFeature) =
   # What is not built is still worked out.
   doAssert formatOf(sized(2, 2), channels).channels.len == channels.len
 
+proc doAccept(channels: openArray[Component]) =
+  var feature = j2fUnspecified
+  doAssert refusal(channels, feature) == j2Ok, "Refused as " & $feature
+  doAssert feature == j2fUnspecified, "Nothing is named without a refusal"
+
+proc testAccepted() =
+  for count in [1, 2, 3, 4, 5, 256, 257, 16384]:
+    var channels = newSeq[Component](count)
+    for item in channels.mitems:
+      item = channel(8)
+    doAccept(channels)
+    # Every depth and sign in one picture.
+    for i, item in channels.mpairs:
+      item = channel(1 + i mod 16, signed = i mod 3 == 0)
+    doAccept(channels)
+  for depth in 1'i64 .. 16:
+    for signed in [false, true]:
+      doAccept([channel(depth, signed)])
+  # Not a picture, which is for `pixelFormat` to say.
+  let none: seq[Component] = @[]
+  doAccept(none)
+
 proc testRefusals() =
   let grey = channel(8)
-  for count in [1, 3]:
-    var feature = j2fUnspecified
-    var channels = newSeq[Component](count)
-    for item in channels.mitems:
-      item = grey
-    doAssert refusal(channels, feature) == j2Ok, "Samples on every grid point are built"
-    doAssert feature == j2fUnspecified, "Nothing is named without a refusal"
-
-  for count in [2, 4, 16384]:
-    var channels = newSeq[Component](count)
-    for item in channels.mitems:
-      item = grey
-    doRefuse(channels, j2fComponentCount)
-  for depth in [1'i64, 7, 9, 16, 38]:
-    doRefuse([channel(depth)], j2fSampleDepth)
-  doRefuse([channel(8, signed = true)], j2fSignedSamples)
-  doRefuse([grey, grey, channel(8, signed = true)], j2fSignedSamples)
-  doRefuse([grey, channel(12), grey], j2fMixedDepths)
-  doRefuse([channel(12), grey, grey], j2fMixedDepths)
-  doRefuse([grey, channel(7), grey], j2fMixedDepths)
+  for depth in [17'i64, 24, 32, 33, 38]:
+    for signed in [false, true]:
+      doRefuse([channel(depth, signed)], j2fSampleDepth)
+      doRefuse([grey, grey, channel(depth, signed)], j2fSampleDepth)
   doRefuse([grey, channel(8, dx = 2), grey], j2fSubsampling)
   doRefuse([grey, grey, channel(8, dy = 2)], j2fSubsampling)
   # Also when all channels share the spacing.
@@ -214,17 +221,10 @@ proc testRefusals() =
     let sparse = channel(8, dx = dx, dy = dy)
     doRefuse([sparse], j2fSubsampling)
     doRefuse([sparse, sparse, sparse], j2fSubsampling)
-  # With several reasons, the number of channels is named first.
-  doRefuse([grey, grey, grey, channel(12, signed = true, dx = 2)], j2fComponentCount)
+  # With both reasons, the depth is named first, whichever channel comes first.
+  doRefuse([channel(8, dx = 2), channel(17)], j2fSampleDepth)
 
-  doAssert PixelsUnsupportedFeatures == {
-    j2fComponentCount, j2fSampleDepth, j2fSignedSamples, j2fMixedDepths, j2fSubsampling
-  }
-
-  var feature = j2fUnspecified
-  let none: seq[Component] = @[]
-  doAssert refusal(none, feature) == j2UnsupportedFeature, "Zero is not one or three"
-  doAssert feature == j2fComponentCount
+  doAssert PixelsUnsupportedFeatures == {j2fSampleDepth, j2fSubsampling}
 
 proc main*() =
   testMixedChannels()
@@ -235,6 +235,7 @@ proc main*() =
   testOverflow()
   testEmptyRectangle()
   testInvalidInput()
+  testAccepted()
   testRefusals()
 
 when isMainModule:

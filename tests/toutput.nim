@@ -1,7 +1,10 @@
 ## Checks that a tile's samples reach their place in the caller's buffer, and no byte beside it.
 ## Without output.nim the import fails. Leaving out the level shift fails testLevelShift, and
-## shifting signed components as well fails testDepths. Converting before clipping, either
-## comparison the other way round, or another rounding fails testRange. A row or column counted
+## shifting signed components as well, clipping to another depth or swapping the two bytes of a
+## sample fails testDepths. Converting before clipping, either comparison the other way round, or
+## another rounding fails testRange. A channel written at another offset or distance fails
+## testSideBySide or testChannelCounts, and a transform that reaches past the third component, or
+## that is left out beside a fourth, fails testBesideTransform. A row or column counted
 ## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
 ## one's place fails testOwnPlaces. A transform written into the planes fails testRepeat, and
 ## rows kept larger than their count, or left out of it, fail testDropped or testBudget. Every
@@ -13,7 +16,8 @@ import nimJPEG2000io/[budget, coding, grid, output, pixels, synthesis, types]
 
 const
   Canary = 0xA5'u8
-  Margin = 64 ## Canaries before and after the picture.
+  Margin = 63
+    ## Canaries before and after the picture. Odd, and so is every row of pixels.
   Levels = [0, 1, 127, 128, 254, 255]
 
 type Picture = object ## All that `emit` needs besides the samples.
@@ -24,18 +28,25 @@ type Picture = object ## All that `emit` needs besides the samples.
 func rect(x0, y0, x1, y1: int64): Rect =
   Rect(x0: x0, y0: y0, x1: x1, y1: y1)
 
+func component(depth: int64, signed = false): Component =
+  Component(dx: 1, dy: 1, precision: depth, signed: signed)
+
 func grey(): Component =
-  Component(dx: 1, dy: 1, precision: 8)
+  component(8)
 
 proc unlimited(): Budget =
   doAssert initBudget(high(int64), high(int64), high(int64), result) == j2Ok
 
-proc picture(output: Rect, channels: int): Picture =
-  result = Picture(output: output)
-  for _ in 0 ..< channels:
-    result.components.add grey()
+proc picture(output: Rect, components: openArray[Component]): Picture =
+  result = Picture(output: output, components: @components)
   var budget = unlimited()
-  doAssert pixelFormat(output, result.components, budget, result.format) == j2Ok
+  doAssert pixelFormat(output, components, budget, result.format) == j2Ok
+
+proc picture(output: Rect, channels: int): Picture =
+  var components: seq[Component] = @[]
+  for _ in 0 ..< channels:
+    components.add grey()
+  result = picture(output, components)
 
 proc plane[T](window: Rect, samples: openArray[T]): WaveScratch[T] =
   ## The state `reconstruct` leaves for a tile-component without decomposition levels.
@@ -66,14 +77,70 @@ proc emitted[T](
   )
   doAssert feature == j2fUnspecified
 
-proc rowOf[T](channels: openArray[seq[T]], transform = ctNone): seq[byte] =
+proc rowOf[T](
+    channels: openArray[seq[T]], components: openArray[Component], transform = ctNone
+): seq[byte] =
   ## The bytes of a picture of one row.
   let window = rect(0, 0, channels[0].len, 1)
   var planes: seq[WaveScratch[T]] = @[]
   for samples in channels:
     planes.add plane(window, samples)
-  result = newSeq[byte](channels.len * channels[0].len)
-  doAssert picture(window, channels.len).emitted(planes, transform, result) == j2Ok
+  let target = picture(window, components)
+  result = newSeq[byte](int(target.format.totalBytes))
+  doAssert target.emitted(planes, transform, result) == j2Ok
+
+proc rowOf[T](channels: openArray[seq[T]], transform = ctNone): seq[byte] =
+  ## The same with eight bits a channel, unsigned.
+  var components: seq[Component] = @[]
+  for _ in channels:
+    components.add grey()
+  result = rowOf(channels, components, transform)
+
+func bounds(c: Component): tuple[least, most, shift: int64] =
+  ## What a component can store, and what is added to its samples.
+  let count = 1'i64 shl c.precision
+  if c.signed:
+    result = (-(count div 2), count div 2 - 1, 0'i64)
+  else:
+    result = (0'i64, count - 1, count div 2)
+
+func plainValue(sample: int64, c: Component): int64 =
+  let (least, most, shift) = c.bounds
+  if sample > most - shift:
+    result = most
+  elif sample < least - shift:
+    result = least
+  else:
+    result = sample + shift
+
+func plainValue(sample: float64, c: Component): int64 =
+  ## NaN is the lowest value, and a half goes to the even one.
+  let (least, most, shift) = c.bounds
+  if sample >= float64(most - shift):
+    result = most
+  elif sample > float64(least - shift):
+    let below = floor(sample)
+    let rest = sample - below
+    result = int64(below) + shift
+    if rest > 0.5 or (rest == 0.5 and (result and 1) == 1):
+      inc result
+  else:
+    result = least
+
+func addPlain[T](bytes: var seq[byte], sample: T, c: Component) =
+  ## The plain writer that `emit` is compared with: one sample, the low byte first.
+  let value = plainValue(sample, c)
+  bytes.add byte(value and 0xFF)
+  if c.precision > 8:
+    bytes.add byte((value shr 8) and 0xFF)
+
+func plainRow[T](
+    channels: openArray[seq[T]], components: openArray[Component]
+): seq[byte] =
+  result = @[]
+  for x in 0 ..< channels[0].len:
+    for c, component in components:
+      result.addPlain(channels[c][x], component)
 
 proc testLevelShift() =
   # T.800 J.10.5: one column of nine samples, after the shift.
@@ -138,33 +205,154 @@ proc testRange() =
   # Red and blue are infinite, and green is the difference of two infinities.
   doAssert rowOf([@[0.0], @[-Inf], @[Inf]], ctIrreversible) == @[255'u8, 0, 0]
 
+func edges(T: typedesc, c: Component): seq[T] =
+  ## Samples at both ends of a component's range, one past them, around zero and far outside.
+  let (least, most, shift) = c.bounds
+  result = @[]
+  for value in [least, most]:
+    for step in -1'i64 .. 1:
+      result.add T(value - shift + step)
+  for value in [-1'i64, 0, 1, -(1'i64 shl 37), 1'i64 shl 37, low(int64), high(int64)]:
+    result.add T(value)
+  when T is SomeFloat:
+    result.add [NaN, Inf, -Inf, 1e300, -1e300, 0.5, -0.5, 1.5, 0.25, -0.75]
+    for value in [least, most]:
+      for step in [-0.75, -0.5, -0.25, 0.25, 0.5, 0.75]:
+        result.add T(value - shift) + step
+
+proc checkDepth(T: typedesc, c: Component) =
+  # Repeated with an odd count, so that each sample meets each place of a vector and the tail.
+  var samples: seq[T] = @[]
+  for _ in 0 ..< 5:
+    samples.add edges(T, c)
+    samples.add T(0)
+    if samples.len mod 2 == 0:
+      samples.add T(1)
+  for count in [1, 3, 4]:
+    var channels: seq[seq[T]] = @[]
+    var components: seq[Component] = @[]
+    for shifted in 0 ..< count:
+      channels.add samples[shifted .. ^1] & samples[0 ..< shifted]
+      components.add c
+    doAssert rowOf(channels, components) == plainRow(channels, components),
+      $T & " in " & $count & " channels of " & $c
+
 proc testDepths() =
-  # `emit` refuses all of these but unsigned eight bits.
-  var bytes: array[5, byte]
-  clipRow([-9'i64, -8, 0, 7, 8], 4, false, bytes)
-  doAssert bytes == [0'u8, 0, 8, 15, 15]
-  clipRow([-9'i64, -8, 0, 7, 8], 4, true, bytes)
-  doAssert bytes == [0xF8'u8, 0xF8, 0, 7, 7], "A signed sample is not shifted"
-  clipRow([-200.0, -1.0, NaN, 0.6, 200.0], 8, true, bytes)
-  doAssert bytes == [0x80'u8, 0xFF, 0x80, 1, 127]
-  clipRow([-2'i64, -1, 0, 1, 2], 1, false, bytes)
-  doAssert bytes == [0'u8, 0, 1, 1, 1]
-  # The end of the shorter row is the end.
-  bytes = [9'u8, 9, 9, 9, 9]
-  clipRow([0'i64, 0], 8, false, bytes)
-  doAssert bytes == [128'u8, 128, 9, 9, 9]
-  clipRow([1'i64, 1, 1], 8, false, bytes.toOpenArray(0, 1))
-  doAssert bytes == [129'u8, 129, 9, 9, 9]
+  for depth in 1'i64 .. 16:
+    for signed in [false, true]:
+      checkDepth(int64, component(depth, signed))
+      checkDepth(float64, component(depth, signed))
+  # A few by hand, so that the plain writer is not the only witness.
+  doAssert rowOf([@[-9'i64, -8, 0, 7, 8]], [component(4)]) == @[0'u8, 0, 8, 15, 15]
+  doAssert rowOf([@[-9'i64, -8, 0, 7, 8]], [component(4, signed = true)]) ==
+    @[0xF8'u8, 0xF8, 0, 7, 7], "A signed sample is not shifted"
+  doAssert rowOf([@[-200.0, -1.0, NaN, 0.6, 200.0]], [component(8, signed = true)]) ==
+    @[0x80'u8, 0xFF, 0x80, 1, 127]
+  doAssert rowOf([@[-2'i64, -1, 0, 1]], [component(1)]) == @[0'u8, 0, 1, 1]
+  doAssert rowOf([@[-2049'i64, -1, 0, 2048]], [component(12)]) ==
+    @[0'u8, 0, 0xFF, 0x07, 0x00, 0x08, 0xFF, 0x0F]
+  doAssert rowOf([@[-2049'i64, -1, 0, 2048]], [component(12, signed = true)]) ==
+    @[0x00'u8, 0xF8, 0xFF, 0xFF, 0, 0, 0xFF, 0x07]
+  doAssert rowOf([@[-40000.0, 0.0, 40000.0, NaN]], [component(16)]) ==
+    @[0'u8, 0, 0x00, 0x80, 0xFF, 0xFF, 0, 0]
+  # With one bit the level shift is odd: the half goes to the value stored as even.
+  doAssert rowOf([@[-0.5, -0.4, -0.6]], [component(1)]) == @[0'u8, 1, 0]
+
+proc testSideBySide() =
+  # 8 bits unsigned, 12 signed and 5 unsigned: at 0, 1 and 3 in pixels of 4 bytes.
+  let components = [component(8), component(12, signed = true), component(5)]
+  let format = picture(rect(0, 0, 1, 1), components).format
+  doAssert format.pixelStride == 4
+  doAssert format.channels[1].offset == 1 and format.channels[2].offset == 3
+  const expected = [
+    0x80'u8,
+    0xFE,
+    0xFF,
+    16, # 0, -2 and 0
+    0xFF,
+    0xFF,
+    0x07,
+    31, # Above the range of each.
+    0x00,
+    0x00,
+    0xF8,
+    0, # Below it.
+    0x81,
+    0x23,
+    0x01,
+    1, # 1, 0x123 and -15
+  ]
+  let whole =
+    [@[0'i64, 999, -999, 1], @[-2'i64, 9999, -9999, 0x123], @[0'i64, 99, -99, -15]]
+  doAssert rowOf(whole, components) == @expected
+  var real: seq[seq[float64]] = @[]
+  for samples in whole:
+    real.add @[]
+    for sample in samples:
+      real[^1].add float64(sample)
+  doAssert rowOf(real, components) == @expected
 
 func sampleAt(x, y: int64, channel: int): int64 =
   ## Different for neighbours in every direction, and never `Canary` once shifted.
   (x * 7 + y * 31 + int64(channel) * 53) mod 160 - 128
 
+func ramp(width, channel: int, c: Component): seq[int64] =
+  ## A row of samples that uses all bits of the component.
+  result = @[]
+  for x in 0 ..< width:
+    result.add (sampleAt(x, 0, channel) * (1'i64 shl c.precision) + 77 * x) div 256
+
+proc testChannelCounts() =
+  for (count, width) in {1: 37, 2: 37, 3: 37, 4: 37, 5: 37, 256: 9, 257: 9, 16384: 2}:
+    var bytes, words, mixed: seq[Component] = @[]
+    for c in 0 ..< count:
+      bytes.add component(8)
+      words.add component(16)
+      mixed.add component(1 + (c * 7 + 11) mod 16, signed = c mod 3 == 1)
+    for components in [bytes, words, mixed]:
+      var channels: seq[seq[int64]] = @[]
+      for c, component in components:
+        channels.add ramp(width, c, component)
+      doAssert rowOf(channels, components) == plainRow(channels, components),
+        $count & " channels, the first " & $components[0]
+
+proc checkBeside[T](transform: ComponentTransform, transformed: array[3, seq[T]]) =
+  ## The first three channels are those of a picture of three, and the others as they are.
+  for depth in [8'i64, 12]:
+    let extras = [component(depth), component(5, signed = true)]
+    let rgb = [component(depth), component(depth), component(depth)]
+    let colours = rowOf(transformed, rgb, transform)
+    doAssert colours != plainRow(transformed, rgb), "The transform changes something"
+    for count in 1 .. 2:
+      var channels = @transformed
+      for c in 0 ..< count:
+        channels.add newSeq[T](transformed[0].len)
+        for x, sample in channels[^1].mpairs:
+          sample = T(sampleAt(x, 1, c))
+      var expected: seq[byte] = @[]
+      let size = colours.len div transformed[0].len
+      for x in 0 ..< transformed[0].len:
+        expected.add colours[x * size ..< (x + 1) * size]
+        for c in 0 ..< count:
+          expected.addPlain(channels[3 + c][x], extras[c])
+      let components = @rgb & extras[0 ..< count]
+      doAssert rowOf(channels, components, transform) == expected,
+        $transform & " in " & $components.len & " channels"
+
+proc testBesideTransform() =
+  var whole: array[3, seq[int64]]
+  var real: array[3, seq[float64]]
+  for c in 0 .. 2:
+    for x in 0'i64 ..< 23:
+      whole[c].add sampleAt(x, 0, c)
+      real[c].add float64(sampleAt(x, 0, c)) + 0.25
+  checkBeside(ctReversible, whole)
+  checkBeside(ctIrreversible, real)
+
 proc checkTile(target: Picture, window: Rect, scratch: var RowScratch) =
   ## Emits one tile between canaries and looks at every byte of the buffer.
-  let channels = target.components.len
   var planes: seq[WaveScratch[int64]] = @[]
-  for c in 0 ..< channels:
+  for c in 0 ..< target.components.len:
     var samples: seq[int64] = @[]
     for y in window.y0 ..< window.y1:
       for x in window.x0 ..< window.x1:
@@ -193,16 +381,14 @@ proc checkTile(target: Picture, window: Rect, scratch: var RowScratch) =
   var i = Margin
   for y in target.output.y0 ..< target.output.y1:
     for x in target.output.x0 ..< target.output.x1:
-      for c in 0 ..< channels:
-        let inside = x in window.x0 ..< window.x1 and y in window.y0 ..< window.y1
-        let expected =
-          if inside:
-            byte(sampleAt(x, y, c) + 128)
-          else:
-            Canary
-        doAssert buffer[i] == expected,
-          "Wrong byte at " & $(x, y, c) & " for tile " & $window
-        inc i
+      let inside = x in window.x0 ..< window.x1 and y in window.y0 ..< window.y1
+      for c, component in target.components:
+        var expected: seq[byte] = @[]
+        expected.addPlain(sampleAt(x, y, c), component)
+        for value in expected:
+          doAssert buffer[i] == (if inside: value else: Canary),
+            "Wrong byte at " & $(x, y, c) & " for tile " & $window
+          inc i
 
 proc testTilePositions() =
   # Tiles at the corners, on the edges and in the middle, one of them a single sample, and wide
@@ -211,8 +397,21 @@ proc testTilePositions() =
   const columns = [3'i64, 4, 41, 103]
   const rows = [5'i64, 6, 9, 14]
   var scratch: RowScratch
-  for channels in [3, 1, 3]:
-    let target = picture(output, channels)
+  let
+    word = component(16)
+    short = component(12, signed = true)
+  for components in [
+    @[grey(), grey(), grey()],
+    @[grey()],
+    @[word, word, word],
+    @[word],
+    @[grey(), word], # Two bytes at an odd place in every other pixel.
+    @[grey(), short, component(5)],
+    @[grey(), word, short, grey()],
+    @[short, component(8, signed = true), word, word, grey()],
+    @[grey(), grey(), grey()],
+  ]:
+    let target = picture(output, components)
     checkTile(target, output, scratch)
     for r in 0 .. 2:
       for c in 0 .. 2:
@@ -372,19 +571,19 @@ proc refused(
 
 proc testRefusals() =
   let
-    deep = Component(dx: 1, dy: 1, precision: 12)
-    signed = Component(dx: 1, dy: 1, precision: 8, signed: true)
+    deep = component(17)
+    deepest = component(38, signed = true)
+    twelve = component(12)
+    signed = component(8, signed = true)
     wide = Component(dx: 2, dy: 1, precision: 8)
     tall = Component(dx: 1, dy: 2, precision: 8)
     g = grey()
   # Legal, and named.
   for (components, transform, name) in [
-    (@[g, g], ctNone, j2fComponentCount),
-    (@[g, g, g, g], ctReversible, j2fComponentCount),
     (@[deep], ctNone, j2fSampleDepth),
     (@[deep, deep, deep], ctReversible, j2fSampleDepth),
-    (@[signed], ctNone, j2fSignedSamples),
-    (@[g, deep, g], ctNone, j2fMixedDepths),
+    (@[g, g, g, deepest], ctReversible, j2fSampleDepth),
+    (@[g, deep, g], ctNone, j2fSampleDepth),
     (@[g, wide, g], ctNone, j2fSubsampling),
     (@[wide, wide, wide], ctReversible, j2fSubsampling),
     (@[g, g, g], ctPart1, j2fPart2AnnexA),
@@ -395,13 +594,32 @@ proc testRefusals() =
   # T.800 G.2 and G.3 do not allow these.
   for transform in [ctReversible, ctIrreversible]:
     for components in [
-      @[g], @[g, g], @[g, deep, g], @[g, g, deep], @[g, wide, g], @[g, g, tall]
+      @[g],
+      @[g, g],
+      @[g, twelve, g],
+      @[g, g, twelve],
+      @[g, signed, g],
+      @[g, g, signed],
+      @[signed, g, g, g],
+      @[g, wide, g],
+      @[g, g, tall],
     ]:
       doAssert refused(components, transform, j2BadHeader) == j2fUnspecified
   var feature = j2fUnspecified
-  doAssert refusal([g], ctNone, feature) == j2Ok
+  for components in [
+    @[g],
+    @[g, signed],
+    @[g, twelve, signed],
+    @[g, g, g, g],
+    @[component(1), component(16)],
+  ]:
+    doAssert refusal(components, ctNone, feature) == j2Ok
   for transform in [ctNone, ctReversible, ctIrreversible]:
-    doAssert refusal([g, g, g], transform, feature) == j2Ok
+    # What lies beside the three plays no part in the transform.
+    for components in [
+      @[g, g, g], @[signed, signed, signed], @[twelve, twelve, twelve, signed, g]
+    ]:
+      doAssert refusal(components, transform, feature) == j2Ok
   doAssert feature == j2fUnspecified
 
 proc testMismatches() =
@@ -446,6 +664,11 @@ proc testMismatches() =
     swap(target.format.channels[0].offset, target.format.channels[2].offset)
   refuse "A size beyond int64":
     target.output = rect(0, 0, high(int64), high(int64))
+  refuse "No channels at all":
+    target.components = @[]
+    planes = @[]
+  refuse "Another sign than the format's":
+    target.components[2].signed = true
   refuse "Reversed bounds":
     target.output = rect(8, 1, 1, 7)
   for outside in [
@@ -473,6 +696,53 @@ proc testMismatches() =
     "The buffer holds the whole picture, also when the tile is smaller"
   doAssert dst == blank
 
+proc testScratchBytes() =
+  let
+    g = grey()
+    word = component(16)
+    short = component(9, signed = true)
+  func formatOf(components: seq[Component]): seq[J2kOutputChannel] =
+    picture(rect(0, 0, 1, 1), components).format.channels
+
+  # Rows of bytes for three channels of one width only, and three of eight bytes a sample for a
+  # transform: five samples wide.
+  for (components, plain, transformed) in [
+    (@[g], 0'i64, 120'i64),
+    (@[word], 0'i64, 120'i64),
+    (@[g, g], 0'i64, 120'i64),
+    (@[g, g, g], 15'i64, 135'i64),
+    (@[g, component(1), component(8, signed = true)], 15'i64, 135'i64),
+    (@[word, word, word], 30'i64, 150'i64),
+    (@[word, short, word], 30'i64, 150'i64),
+    (@[g, word, g], 0'i64, 120'i64),
+    (@[g, g, word], 0'i64, 120'i64),
+    (@[g, g, g, g], 0'i64, 120'i64),
+    (@[word, word, word, word, g], 0'i64, 120'i64),
+  ]:
+    var needed = -1'i64
+    doAssert scratchBytes(5, formatOf(components), ctNone, needed) == j2Ok
+    doAssert needed == plain, $components
+    for transform in [ctReversible, ctIrreversible]:
+      doAssert scratchBytes(5, formatOf(components), transform, needed) == j2Ok
+      doAssert needed == transformed, $components
+
+  var needed = 7'i64
+  let rgb = formatOf(@[g, g, g])
+  let single = formatOf(@[g])
+  doAssert scratchBytes(high(int64), rgb, ctNone, needed) == j2LimitReached
+  doAssert scratchBytes(high(int64) div 8, single, ctReversible, needed) ==
+    j2LimitReached
+  doAssert scratchBytes(high(int64) div 25, rgb, ctReversible, needed) == j2LimitReached
+  doAssert scratchBytes(-1, rgb, ctNone, needed) == j2InvalidRequest
+  doAssert scratchBytes(-1, single, ctNone, needed) == j2InvalidRequest
+  # No format of a picture, and no overflow either.
+  for (bytes, expected) in {high(int64): j2LimitReached, -1'i64: j2InvalidRequest}:
+    let odd = J2kOutputChannel(depth: 8, bytes: bytes)
+    doAssert scratchBytes(5, [odd, odd, odd], ctReversible, needed) == expected
+  let none = J2kOutputChannel(bytes: high(int64) div 3)
+  doAssert scratchBytes(1, [none, none, none], ctReversible, needed) == j2LimitReached
+  doAssert needed == 7
+
 proc testBudget() =
   let window = rect(0, 0, 5, 4)
   let rgb = picture(window, 3)
@@ -481,17 +751,6 @@ proc testBudget() =
   var dst: array[60, byte]
   var feature = j2fUnspecified
   var scratch: RowScratch
-  var needed = -1'i64
-  doAssert scratchBytes(5, 3, ctNone, needed) == j2Ok and needed == 15
-  doAssert scratchBytes(5, 1, ctNone, needed) == j2Ok and needed == 0
-  doAssert scratchBytes(5, 3, ctReversible, needed) == j2Ok and needed == 135
-  doAssert scratchBytes(5, 3, ctIrreversible, needed) == j2Ok and needed == 135
-  needed = 7
-  doAssert scratchBytes(high(int64), 3, ctNone, needed) == j2LimitReached
-  doAssert scratchBytes(high(int64) div 8, 1, ctReversible, needed) == j2LimitReached
-  doAssert scratchBytes(high(int64) div 25, 3, ctReversible, needed) == j2LimitReached
-  doAssert scratchBytes(-1, 3, ctNone, needed) == j2InvalidRequest
-  doAssert needed == 7
 
   proc run(picture: Picture, budget: var Budget, transform = ctNone): J2kStatus =
     scratch.emit(
@@ -555,6 +814,24 @@ proc testBudget() =
   ) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached
   doAssert scratch.release(budget) == j2Ok
+  # What a picture is charged follows its channels: twice the rows for two bytes a sample, and
+  # none for four channels.
+  for (components, rows) in [
+    (@[component(16), component(16), component(16)], 12'i64),
+    (@[grey(), grey(), grey(), grey()], 0'i64),
+  ]:
+    let other = picture(narrow.output, components)
+    var tile: seq[WaveScratch[int64]] = @[]
+    for _ in components:
+      tile.add slim
+    var room = newSeq[byte](int(other.format.totalBytes))
+    doAssert initBudget(rows, 8 * int64(components.len), 0, budget) == j2Ok
+    doAssert scratch.emit(
+      tile, components, ctNone, other.output, other.format, budget, room, feature
+    ) == j2Ok
+    doAssert budget.charge(costMemory, 1) == j2LimitReached
+    doAssert budget.charge(costWork, 1) == j2LimitReached
+    doAssert scratch.release(budget) == j2Ok
   dst = default(array[60, byte])
   # A tile without samples needs nothing, however wide it is.
   let nothing = samePlanes(rect(0, 0, 5, 0), newSeq[int64](0))
@@ -573,10 +850,14 @@ proc main*() =
   testTransforms()
   testRange()
   testDepths()
+  testSideBySide()
+  testChannelCounts()
+  testBesideTransform()
   testTilePositions()
   testOwnPlaces()
   testRefusals()
   testMismatches()
+  testScratchBytes()
   testBudget()
   testRepeat()
   testDropped()

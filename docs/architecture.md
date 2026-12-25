@@ -35,7 +35,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `passes.nim` decodes the coding passes of one code-block, from one segment or from one a pass, into signs, magnitudes and known planes (T.800 Annex D).
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
-- `output.nim` turns a tile's samples into bytes, transformed, level shifted, rounded and clipped, at their place in the caller's buffer.
+- `output.nim` turns a tile's samples of 1 to 16 bits into bytes, transformed, level shifted, rounded and clipped to the depth and sign of their channel, at their place in the caller's buffer.
 
 ## Layers and import rules
 (Which modules may import which; what stays free of GUI-toolkit and platform code. When this is
