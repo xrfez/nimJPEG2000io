@@ -1,12 +1,13 @@
-## Decodes two code-blocks one after the other with the same scratch: eleven bytes of options
-## for each, then the bytes both share. The second must come out as it does with fresh scratch.
+## Decodes two code-blocks one after the other with the same scratch: twelve bytes of options
+## for each, of which the last is the shift of a region of interest, then the bytes both share.
+## The second must come out as it does with fresh scratch.
 ## When the style makes several segments, the shared bytes begin with a length for each piece
 ## that `split` cuts the passes into, a few passes at a time as packets bring them.
 ## The reused scratch and coefficients live on from input to input and are released every few
 ## hundred: a failure that depends on an earlier block may not show with its input alone.
 ## The seeds are three blocks with all their passes, 64x64, 4096x1 and 5x11, one of 5x11 with
-## every pass terminated, one of 5x11 with raw passes, and two of 5x11 with every option of the
-## style, one of them with a wrong segmentation symbol.
+## every pass terminated, one of 5x11 with raw passes, two of 5x11 with every option of the
+## style, one of them with a wrong segmentation symbol, and one of 5x11 with a region of interest.
 ## Build from the root of the repository, run the seeds once, then fuzz from an empty corpus:
 ## the seeds are large blocks, and mutating them leaves time for far fewer inputs.
 ##   nim c -d:release --cc:clang --noMain:on --panics:on --debugger:native \
@@ -23,7 +24,7 @@ import nimJPEG2000io/[budget, coding, passes, segments, tables, types]
 proc NimMain() {.importc, cdecl, raises: [].}
 
 const
-  Options = 11
+  Options = 12
   Rounds = 500 ## Inputs between two releases of the reused storage.
 
 type
@@ -61,7 +62,7 @@ proc joinPieces(options, bytes: openArray[byte], request: var Request) =
     at = int64(request.spec.passes)
     piece = 0
   let
-    passes = min(int(request.spec.passes), maxPasses(fed.planes - fed.zeroPlanes))
+    passes = min(int(request.spec.passes), maxPasses(fed.codedPlanes))
     most = 1 + int(options[9] and 0x1F) # The passes of a packet.
   doAssert initBudget(high(int64), 0, 0, budget) == j2Ok
   fed.passes = 0
@@ -109,13 +110,23 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
       else:
         1 + int64(options[2] mod 12)
     planes = int(options[3] mod 40)
+    shift = int(options[11])
   result =
-    initBlock(width, height, SubBand(options[4] and 3), planes, request.spec, feature) ==
-    j2Ok
+    initBlock(
+      width, height, SubBand(options[4] and 3), planes, request.spec, feature, shift
+    ) == j2Ok
   if result:
-    discard request.spec.setZeroPlanes(int(options[5] mod 40))
-    # Up to 127 passes: also more than any block has planes for.
+    # With a region of interest the empty planes can be many, and so can the passes. Without
+    # one there are up to 127: also more than any block has planes for.
+    discard request.spec.setZeroPlanes(
+      if shift == 0:
+        int(options[5] mod 40)
+      else:
+        int(options[5]) + int(options[3] shr 6)
+    )
     request.spec.passes = int16(options[6] and 0x7F)
+    if shift > 0:
+      request.spec.passes *= 7
     for flag in BlockFlag:
       if (options[10] and (1'u8 shl ord(flag))) != 0:
         request.style.coding.blockFlags.incl flag
@@ -161,12 +172,18 @@ proc run(request: Request, bytes: openArray[byte], storage: var Storage): J2kSta
     template coeff(): untyped =
       storage.coeff
 
-    let coded = spec.planes - spec.zeroPlanes
+    # No magnitude has a bit above the first plane that is coded, which counts for the band
+    # only without a region of interest.
+    let coded =
+      if spec.shift == 0:
+        spec.codedPlanes
+      else:
+        int(spec.planes)
     for i in 0 ..< coeff.width * coeff.height:
       let
         known = int(coeff.known[i])
         missing = spec.planes - known
-      doAssert known >= spec.zeroPlanes and missing >= 0
+      doAssert missing >= 0 and (spec.shift > 0 or known >= spec.zeroPlanes)
       doAssert coeff.magnitude[i] >= 0 and coeff.magnitude[i] < 1'i64 shl coded
       doAssert (coeff.magnitude[i] and ((1'i64 shl missing) - 1)) == 0
       doAssert not coeff.negative[i] or coeff.magnitude[i] != 0
