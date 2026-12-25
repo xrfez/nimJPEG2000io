@@ -1,12 +1,16 @@
 ## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
 ## the tile, its components, levels, block and precinct sizes, the bit-planes, the packet style,
 ## the request, the limits and where the packets end. The rest are the packets.
+## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
+## several precincts, without and with settings of single components; and the last of these with
+## each block style that is read. From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
 ##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fpackets.nim
-##   bin/fpackets -max_len=512 -max_total_time=60 <corpus folder>
+##   mkdir -p bin/corpus-fpackets
+##   bin/fpackets -max_len=512 -max_total_time=60 bin/corpus-fpackets tests/fuzz/seeds/fpackets
 
 import std/assertions
 import ../../src/nimJPEG2000io/[budget, coding, grid, layout, packets, segments, types]
