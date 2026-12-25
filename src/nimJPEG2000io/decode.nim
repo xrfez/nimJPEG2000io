@@ -199,6 +199,7 @@ proc write[T: Sample](
       channels,
       work.components[0].style.transform,
       plan.output,
+      plan.pixelSpacing,
       format,
       data,
       budget,

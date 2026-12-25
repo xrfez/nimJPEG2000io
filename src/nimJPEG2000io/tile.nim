@@ -19,9 +19,6 @@ static:
   doAssert sizeof(float64) == SampleBytes
   doAssert sizeof(WaveScratch[float64]) == sizeof(WaveScratch[int64])
 
-func empty(r: Rect): bool =
-  r.x0 >= r.x1 or r.y0 >= r.y1
-
 func recordBytes*(canvas: Canvas): int64 {.raises: [].} =
   ## Counts the memory of the records that decoding a tile keeps for each component: what the
   ## request needs of it, and the `WaveScratch` around its planes.
@@ -43,27 +40,25 @@ func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
     result = checkedAdd(total, bytes, total)
 
 func addRows(
-    components: openArray[TileComponent],
+    canvas: Canvas,
+    plan: Plan,
     format: PixelFormat,
     sources: openArray[ChannelSource],
+    transform: ComponentTransform,
     total: var int64,
 ): J2kStatus =
   ## Adds the bytes of the rows that the samples pass through on their way out.
-  # `emit` takes the width from the first channel's component: the first component of the
-  # picture may feed no channel, and be spaced otherwise.
-  let window = components[sources[0].component].window
-  let width =
-    if window.empty:
-      0'i64
-    else:
-      window.x1 - window.x0
   var bytes = 0'i64
-  result =
-    scratchBytes(width, format.channels, sources, components[0].style.transform, bytes)
+  result = scratchBytes(
+    plan.output, plan.pixelSpacing, canvas.components, format.channels, sources,
+    transform, bytes,
+  )
   if result == j2Ok:
     result = checkedAdd(total, bytes, total)
 
 func tileMemory(
+    canvas: Canvas,
+    plan: Plan,
     components: openArray[TileComponent],
     format: PixelFormat,
     sources: openArray[ChannelSource],
@@ -79,7 +74,8 @@ func tileMemory(
     if result == j2Ok:
       result = tc.addPlanes(total)
   if result == j2Ok:
-    result = addRows(components, format, sources, total)
+    result =
+      addRows(canvas, plan, format, sources, components[0].style.transform, total)
   if result == j2Ok:
     bytes = total
 
@@ -161,7 +157,8 @@ proc checkTile(
   if result == j2Ok:
     result = index.checkParts(tile, feature)
   if result == j2Ok:
-    result = tileMemory(components, format, channels.sources, bytes, feature)
+    result =
+      tileMemory(canvas, plan, components, format, channels.sources, bytes, feature)
   for tc in components:
     if result == j2Ok:
       result = checkStyle(tc.style, feature)
@@ -192,7 +189,7 @@ proc checkTiles*(
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are
   ##   written from all of them;
-  ## - the rows that `emit` works in.
+  ## - the rows that `emit` works in, for the whole output, as a picture has one tile.
   ##
   ## The list in `format` is not in the sum: `pixelFormat` charged it, and it stays charged.
   ## Not in the sum is what grows with the packets, of which the headers say nothing: the list of

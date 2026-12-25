@@ -10,9 +10,10 @@
 ## In packetcounts.nim, with the first precinct counted instead of the largest: that of each
 ## resolution, or that of the tile.
 ## And with the rows sized for the components in place of the channels' sources, their width taken
-## from the first component in place of the first channel's, or channels without sources let in.
+## from the first component in place of the output, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
 ## bypass or TERMALL let through by the packets.
+## `rowsOfSpacedPictures` was seen to fail with a pixel spacing of 1 for every picture.
 ## `widerSpacing` was seen to fail with a window that lacks the sample before the region.
 ## `ownSettings` was seen to fail with the planes of the first component counted for each,
 ## without the refusal of unlike wavelets, and without the records of the
@@ -33,6 +34,8 @@ import
     passes, pixels, segments, synthesis, tables, tile, types,
   ]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
+from nimJPEG2000io/output {.all.} import emitAccepted
+from nimJPEG2000io/tile {.all.} import addRows
 import refpics
 
 const Ample = 1'i64 shl 40
@@ -175,6 +178,7 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
     picture.channels,
     components[0].style.transform,
     picture.plan.output,
+    picture.plan.pixelSpacing,
     picture.format,
     picture.data,
     budget,
@@ -316,8 +320,8 @@ proc sumOfOtherChannels() =
         doAssert other.counted == other.held(int64) + other.records + other.orderTable,
           $transformed & " " & $sources
 
-proc rowsOfTheFirstChannel() =
-  ## The rows are as wide as the first channel's component, whatever the first component is.
+proc rowsOfTheOutput() =
+  ## The rows are as wide as the output, whatever the first component is.
   var picture = handMade(128, 128)
   picture.canvas.components =
     @[Component(dx: 2, dy: 2, precision: 8), Component(dx: 1, dy: 1, precision: 8)]
@@ -326,6 +330,49 @@ proc rowsOfTheFirstChannel() =
   # `checkTiles` refuses no spacing of a component that feeds no channel.
   let one = picture.through([source]).counted
   doAssert picture.through([source, source]).counted - one == 2 * 128
+
+proc rowsOfSpacedPictures() =
+  ## What is counted for the rows is what `emit` takes, for windows that the plan made. `refusal`
+  ## refuses these pictures, so both are asked past it.
+  for file in [
+    "rgb53sub2x2.j2k", "rgb53sub2x1.j2k", "rgb53sub1x2.j2k", "rgb53all2x2.j2k",
+    "mixed53sub.j2k",
+  ]:
+    for options in [
+      J2kOptions(),
+      J2kOptions(reduce: 1),
+      J2kOptions(region: J2kRect(x: 3, y: 5, width: 6, height: 4)),
+      J2kOptions(region: J2kRect(x: 7, y: 2, width: 1, height: 1)),
+      J2kOptions(reduce: 1, region: J2kRect(x: 6, y: 5, width: 9, height: 7)),
+    ]:
+      let
+        picture = opened(file, options)
+        components = picture.components
+        transform = components[0].style.transform
+      var
+        planes = newSeq[WaveScratch[int64]](components.len)
+        rows: RowScratch
+        budget = budgetOf()
+        counted = 0'i64
+        dst = newSeq[byte](picture.format.totalBytes)
+      for c, tc in components:
+        let levels = int(tc.style.coding.levels)
+        doAssert planes[c].layOut(tc.bounds, levels, tc.resolution, tc.window, budget) ==
+          j2Ok
+      doAssert addRows(
+        picture.canvas, picture.plan, picture.format, picture.channels.sources,
+        transform, counted,
+      ) == j2Ok
+      let before = budget.freeMemory
+      doAssert rows.emitAccepted(
+        planes, picture.canvas.components, picture.channels, transform,
+        picture.plan.output, picture.plan.pixelSpacing, picture.format, picture.data,
+        budget, dst,
+      ) == j2Ok, file & " " & $picture.plan.output
+      doAssert before - budget.freeMemory == counted, file
+      doAssert rows.bytes.len + 8 * rows.whole.len == counted, file
+      doAssert counted > 0 or picture.plan.output.x0 == picture.plan.output.x1 or
+        picture.plan.output.y0 == picture.plan.output.y1, file
 
 proc widerSpacing() =
   ## The planes of a component spaced 2 by 2 hold the samples that the pixels show, also the one
@@ -840,7 +887,8 @@ proc main*() =
   sumOfSeveralPrecincts()
   sumOfSeveralLayers()
   sumOfOtherChannels()
-  rowsOfTheFirstChannel()
+  rowsOfTheOutput()
+  rowsOfSpacedPictures()
   widerSpacing()
   hostileSources()
   largestTileCounts()
