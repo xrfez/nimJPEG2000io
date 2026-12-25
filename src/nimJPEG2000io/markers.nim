@@ -1,0 +1,376 @@
+## Reads a codestream's main header: SOC, SIZ, then every marker segment up to the first SOT.
+## What the standard allows but no module here decodes yet is refused by name, never as damage,
+## and the walk goes on, so that the records still tell the whole header.
+
+import std/bitops
+import ./[budget, coding, grid, source, types]
+
+const
+  # The markers of T.800 Table A.2.
+  MarkerSoc* = 0xFF4F'u16
+  MarkerCap* = 0xFF50'u16
+  MarkerSiz* = 0xFF51'u16
+  MarkerCod* = 0xFF52'u16
+  MarkerCoc* = 0xFF53'u16
+  MarkerPlt* = 0xFF58'u16
+  MarkerQcd* = 0xFF5C'u16
+  MarkerQcc* = 0xFF5D'u16
+  MarkerRgn* = 0xFF5E'u16
+  MarkerPoc* = 0xFF5F'u16
+  MarkerPpm* = 0xFF60'u16
+  MarkerPpt* = 0xFF61'u16
+  MarkerSot* = 0xFF90'u16
+  MarkerSop* = 0xFF91'u16
+  MarkerEph* = 0xFF92'u16
+  MarkerSod* = 0xFF93'u16
+  MarkerEoc* = 0xFFD9'u16
+
+  Part2MarkerFeatures = {
+    j2fPart2AnnexB, j2fPart2AnnexE, j2fPart2AnnexF, j2fPart2AnnexH, j2fPart2AnnexJ,
+    j2fPart2AnnexK,
+  }
+
+  MarkersUnsupportedFeatures* =
+    {
+      j2fCoc, j2fQcc, j2fRgn, j2fPoc, j2fPpm, j2fHighThroughput, j2fPart2AnnexA,
+      j2fUnspecified,
+    } + Part2MarkerFeatures
+    ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
+    ## Part 2 as Rsiz signals it, `j2fUnspecified` for a capability of a part unknown here.
+
+  # T.800 Table A.10, note 1.
+  RsizPart2 = 0x8000'u16
+  RsizCap = 0x4000'u16
+  PcapPart15 = 1'u32 shl (32 - 15) # T.800 Table A.11ter counts from the top bit.
+  SizFixedBytes = 38 # T.800 equation A-1.
+
+type
+  Segment* = object ## One marker and, if it has one, its segment.
+    marker*: uint16
+    content*: Span
+      ## From the length field to the end of the segment, as `readCod` and `readQcd` take it.
+      ## Empty for a marker without a segment.
+
+  MainHeader* = object
+    ## What a main header tells beside the canvas and the coding styles.
+    rsiz*: uint16 ## Capabilities as SIZ signals them (T.800 Table A.10).
+    pcap*: uint32
+      ## The parts whose capabilities CAP signals, Part 1 in the top bit. Zero without a CAP.
+    extensions*: set[CodingExtension] ## What COD and QCD are read with.
+    sot*: int64
+      ## Offset of the first SOT marker in the data, zero when it was not reached.
+    marker*: uint16
+      ## The marker at which reading stopped, or the one that names the refused feature. Zero
+      ## when there was none to read. SOT after a success.
+    feature*: J2kFeature
+      ## The refused feature when the status is `j2UnsupportedFeature`.
+    refused: bool
+
+func isMarker(code: uint16): bool =
+  # T.800 A.1: FF, then a byte from 01 to FE.
+  (code shr 8) == 0xFF and (code and 0xFF) notin [0'u16, 0xFF]
+
+func hasSegment(marker: uint16): bool =
+  # T.800 A.1.2, A.4 and A.8.2.
+  marker notin 0xFF30'u16 .. 0xFF3F'u16 and
+    marker notin [MarkerSoc, MarkerEph, MarkerSod, MarkerEoc]
+
+proc takeContent(
+    cursor: var Cursor, data: openArray[byte], content: var Span
+): J2kStatus =
+  var body = cursor
+  var length: uint16
+  result = body.readU16(data, length)
+  if result == j2Ok:
+    # T.800 A.1: the length counts its own two bytes, but not the marker.
+    if length < 2:
+      result = j2BadHeader
+    else:
+      result = cursor.take(int64(length), content)
+
+proc readSegment*(
+    cursor: var Cursor, data: openArray[byte], budget: var Budget, segment: var Segment
+): J2kStatus {.raises: [].} =
+  ## Reads the marker at the cursor, takes the segment that belongs to it and moves past both.
+  ## Works in main and tile-part headers alike. Charges one work unit.
+  ## Returns `j2CutData` when the marker or its segment passes the end of the cursor's span,
+  ## `j2BadHeader` for bytes that are no marker or a length below 2, and `j2LimitReached` when
+  ## the budget lacks the work.
+  ## On failure the cursor stays, and `segment.marker` is the marker if one was read, else zero.
+  segment = Segment()
+  result = budget.charge(costWork, 1)
+  if result == j2Ok:
+    var next = cursor
+    var code: uint16
+    result = next.readU16(data, code)
+    if result == j2Ok:
+      if not isMarker(code):
+        result = j2BadHeader
+      else:
+        segment = Segment(marker: code, content: Span(offset: next.position))
+        if hasSegment(code):
+          result = next.takeContent(data, segment.content)
+        if result == j2Ok:
+          cursor = next
+
+proc advance(
+    cursor: var Cursor,
+    data: openArray[byte],
+    budget: var Budget,
+    header: var MainHeader,
+    segment: var Segment,
+): J2kStatus =
+  result = cursor.readSegment(data, budget, segment)
+  if not header.refused:
+    header.marker = segment.marker
+
+proc refuse(header: var MainHeader, feature: J2kFeature, marker: uint16) =
+  # The first refusal names the stream, but a Part 2 marker says more than Rsiz did.
+  let sharper = header.feature == j2fPart2AnnexA and feature in Part2MarkerFeatures
+  if feature in MarkersUnsupportedFeatures and (not header.refused or sharper):
+    header.refused = true
+    header.feature = feature
+    header.marker = marker
+
+proc readComponents(
+    cursor: var Cursor,
+    data: openArray[byte],
+    count: int,
+    budget: var Budget,
+    c: var Canvas,
+): J2kStatus =
+  # The caller has checked that the bytes of all components are there.
+  let bytes = int64(count) * int64(sizeof(Component))
+  result = budget.charge(costMemory, bytes)
+  if result == j2Ok:
+    c.components = newSeq[Component](count)
+    for component in c.components.mitems:
+      var depth, dx, dy: uint8
+      discard cursor.readU8(data, depth)
+      discard cursor.readU8(data, dx)
+      discard cursor.readU8(data, dy)
+      # T.800 Table A.11: the depth less one, below a sign bit.
+      component = Component(
+        dx: int64(dx),
+        dy: int64(dy),
+        precision: int64(depth and 0x7F) + 1,
+        signed: (depth and 0x80) != 0,
+      )
+    result = validate(c)
+    if result != j2Ok:
+      discard budget.releaseMemory(bytes)
+
+proc readSiz(
+    data: openArray[byte],
+    content: Span,
+    budget: var Budget,
+    canvas: var Canvas,
+    rsiz: var uint16,
+): J2kStatus =
+  # T.800 A.5.1 and Table A.9.
+  var cursor: Cursor
+  result = initCursor(data, content.offset, content.len, cursor)
+  if result == j2Ok:
+    var capabilities, count: uint16
+    var fields: array[8, uint32]
+    discard cursor.skip(2)
+    discard cursor.readU16(data, capabilities)
+    for field in fields.mitems:
+      discard cursor.readU32(data, field)
+    discard cursor.readU16(data, count)
+    # A segment too short for the fields leaves the count zero, and fails here as well.
+    if content.len != SizFixedBytes + 3 * int64(count):
+      result = j2BadHeader
+    else:
+      result = budget.charge(costWork, content.len)
+      if result == j2Ok:
+        var fresh = Canvas(
+          image: Rect(
+            x1: int64(fields[0]),
+            y1: int64(fields[1]),
+            x0: int64(fields[2]),
+            y0: int64(fields[3]),
+          ),
+          tileWidth: int64(fields[4]),
+          tileHeight: int64(fields[5]),
+          tileX: int64(fields[6]),
+          tileY: int64(fields[7]),
+        )
+        result = readComponents(cursor, data, int(count), budget, fresh)
+        if result == j2Ok:
+          canvas = fresh
+          rsiz = capabilities
+
+proc readStart(
+    cursor: var Cursor,
+    data: openArray[byte],
+    budget: var Budget,
+    canvas: var Canvas,
+    header: var MainHeader,
+): J2kStatus =
+  ## Reads SOC and SIZ, whose places T.800 A.5 fixes.
+  result = j2Ok
+  var segment: Segment
+  for expected in [MarkerSoc, MarkerSiz]:
+    if result == j2Ok:
+      result = cursor.advance(data, budget, header, segment)
+      if segment.marker notin [0'u16, expected]:
+        result = j2BadHeader
+  if result == j2Ok:
+    result = readSiz(data, segment.content, budget, canvas, header.rsiz)
+    if result == j2Ok and (header.rsiz and RsizPart2) != 0:
+      header.extensions.incl extPart2
+      header.refuse(j2fPart2AnnexA, MarkerSiz)
+
+proc readCap(
+    data: openArray[byte], content: Span, styles: CodingHeader, header: var MainHeader
+): J2kStatus =
+  # T.800 A.5.2: CAP stands before the segments whose reading depends on it.
+  if header.pcap != 0 or styles.hasCod or styles.hasQuant:
+    result = j2BadHeader
+  else:
+    var cursor: Cursor
+    result = initCursor(data, content.offset, content.len, cursor)
+    if result == j2Ok:
+      var pcap: uint32
+      discard cursor.skip(2)
+      discard cursor.readU32(data, pcap)
+      # Lcap is 6 and two bytes for each bit set, of which there is at least one (Table A.11bis).
+      if pcap == 0 or content.len != 6 + 2 * int64(countSetBits(pcap)):
+        result = j2BadHeader
+      else:
+        header.pcap = pcap
+        # Without the bit in Rsiz the file asks for a best effort (A.5.2).
+        if (pcap and not PcapPart15) != 0 and (header.rsiz and RsizCap) != 0:
+          header.refuse(j2fUnspecified, MarkerCap)
+        if (pcap and PcapPart15) != 0:
+          header.extensions.incl extHt
+          header.refuse(j2fHighThroughput, MarkerCap)
+
+func part2Feature(marker: uint16): J2kFeature =
+  ## The annex of T.801 that describes a marker, or Annex A for one that has no other.
+  case marker
+  of 0xFF70:
+    j2fPart2AnnexB
+  # DCO
+  of 0xFF71:
+    j2fPart2AnnexE
+  # VMS
+  of 0xFF72, 0xFF73:
+    j2fPart2AnnexF
+  # DFS, ADS
+  of 0xFF74, 0xFF75, 0xFF77, 0xFF78:
+    j2fPart2AnnexJ
+  # MCT, MCC, MCO, CBD
+  of 0xFF76:
+    j2fPart2AnnexK
+  # NLT
+  of 0xFF79:
+    j2fPart2AnnexH
+  # ATK
+  else:
+    j2fPart2AnnexA
+
+proc collect(
+    data: openArray[byte],
+    segment: Segment,
+    budget: var Budget,
+    styles: var CodingHeader,
+    header: var MainHeader,
+): J2kStatus =
+  ## Hands one segment after SIZ to its reader, refuses it by name, or passes over it.
+  result = j2Ok
+  case segment.marker
+  of MarkerCod:
+    # T.800 A.6.1 and A.6.4: exactly one COD and one QCD.
+    if styles.hasCod:
+      result = j2BadHeader
+    else:
+      result = readCod(data, segment.content, header.extensions, budget, styles)
+  of MarkerQcd:
+    if styles.hasQuant:
+      result = j2BadHeader
+    else:
+      result = readQcd(data, segment.content, header.extensions, budget, styles)
+  of MarkerCap:
+    result = readCap(data, segment.content, styles, header)
+  of MarkerCoc:
+    header.refuse(j2fCoc, segment.marker)
+  of MarkerQcc:
+    header.refuse(j2fQcc, segment.marker)
+  of MarkerRgn:
+    header.refuse(j2fRgn, segment.marker)
+  of MarkerPoc:
+    header.refuse(j2fPoc, segment.marker)
+  of MarkerPpm:
+    header.refuse(j2fPpm, segment.marker)
+  of MarkerSoc, MarkerSiz, MarkerPlt, MarkerPpt, MarkerSop, MarkerEph, MarkerSod,
+      MarkerEoc:
+    # T.800 Table A.2: not in a main header, or not a second time.
+    result = j2BadHeader
+  of 0xFF70 .. 0xFF79:
+    # Reserved in T.800, and so passed over unless the file signals Part 2.
+    if extPart2 in header.extensions:
+      header.refuse(part2Feature(segment.marker), segment.marker)
+  else:
+    discard # COM, CRG, TLM, PLM, PRF and reserved ones change no sample (T.800 A.1).
+
+func checkComplete(styles: CodingHeader, header: MainHeader): J2kStatus =
+  # T.800 Table A.2, and Table A.10 for a CAP that Rsiz announces.
+  if not (styles.hasCod and styles.hasQuant):
+    j2BadHeader
+  elif (header.rsiz and RsizCap) != 0 and header.pcap == 0:
+    j2BadHeader
+  else:
+    j2Ok
+
+proc walkSegments(
+    cursor: var Cursor,
+    data: openArray[byte],
+    budget: var Budget,
+    styles: var CodingHeader,
+    header: var MainHeader,
+): J2kStatus =
+  result = j2Ok
+  var segment: Segment
+  while result == j2Ok and header.sot == 0:
+    let start = cursor.position
+    result = cursor.advance(data, budget, header, segment)
+    if segment.marker == MarkerSot:
+      # Its segment belongs to the tile-part: cut or bad, the main header is whole.
+      header.sot = start
+      result = checkComplete(styles, header)
+    elif result == j2Ok:
+      result = collect(data, segment, budget, styles, header)
+
+proc readMainHeader*(
+    data: openArray[byte],
+    span: Span,
+    budget: var Budget,
+    canvas: var Canvas,
+    styles: var CodingSet,
+    header: var MainHeader,
+): J2kStatus {.raises: [].} =
+  ## Reads the main header of the codestream in `span` into `canvas`, `styles.main` and `header`,
+  ## and gives the place of the first tile-part in `header.sot`.
+  ## All three records start empty and keep what was read when something stops the reading. The
+  ## canvas is empty or valid.
+  ## Returns
+  ## - `j2UnsupportedFeature` for a legal header that needs a feature of
+  ##   `MarkersUnsupportedFeatures`, named in `header.feature`. The canvas is filled. This status
+  ##   holds even if a later segment is cut, damaged or past a limit;
+  ## - `j2CutData` when the span ends before the first SOT marker, also for an empty span;
+  ## - `j2BadHeader` for an illegal value or length, a marker out of place, and a missing or
+  ##   second SIZ, COD or QCD;
+  ## - `j2LimitReached` when the budget lacks the memory for the components or the work.
+  canvas = Canvas()
+  styles = CodingSet()
+  header = MainHeader()
+  var cursor: Cursor
+  result = initCursor(data, span.offset, span.len, cursor)
+  if result == j2Ok:
+    result = cursor.readStart(data, budget, canvas, header)
+    if result == j2Ok:
+      result = cursor.walkSegments(data, budget, styles.main, header)
+    if header.refused:
+      result = j2UnsupportedFeature
