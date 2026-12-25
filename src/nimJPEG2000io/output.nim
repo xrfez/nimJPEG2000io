@@ -15,41 +15,75 @@ const
   RoundingBias = 6755399441055744.0
 
 type RowScratch* = object
-  ## A row of bytes for each channel, used again for every row and tile. Keep one owner.
+  ## The rows `emit` works in, used again for every row and tile: a row of bytes for each
+  ## channel, and for a component transform three rows of samples. Keep one owner.
   bytes: seq[byte]
+  whole: seq[int64] ## Transformed rows of the reversible transform.
+  real: seq[float64] ## Transformed rows of the irreversible one.
   charged: int64 ## Bytes charged to the budget of the last `emit`.
 
-func scratchBytes*(width, channels: int64, bytes: var int64): J2kStatus {.raises: [].} =
-  ## Counts the memory `emit` needs for tiles of up to `width` samples a row. One channel needs
-  ## none. Negative counts return `j2InvalidRequest`, a product beyond int64 `j2LimitReached`,
-  ## and both leave `bytes` unchanged.
-  result = checkedMul(width, channels, bytes)
-  if result == j2Ok and channels == 1:
-    bytes = 0
+func scratchBytes*(
+    width, channels: int64, transform: ComponentTransform, bytes: var int64
+): J2kStatus {.raises: [].} =
+  ## Counts the memory `emit` needs for tiles of up to `width` samples a row: a byte a sample
+  ## for the row of each channel, none for one channel, and with a `transform` other than
+  ## `ctNone` three rows of eight-byte samples, which hold the transformed values. Negative
+  ## counts return `j2InvalidRequest`, a count beyond int64 `j2LimitReached`, and both leave
+  ## `bytes` unchanged.
+  var total = 0'i64
+  result = checkedMul(width, channels, total)
+  if result == j2Ok:
+    if channels == 1:
+      total = 0
+    if transform != ctNone:
+      var rows = 0'i64
+      result = checkedMul(width, 3 * sizeof(int64), rows)
+      if result == j2Ok:
+        result = checkedAdd(total, rows, total)
+  if result == j2Ok:
+    bytes = total
 
 proc release*(scratch: var RowScratch, budget: var Budget): J2kStatus {.raises: [].} =
-  ## Returns the memory charge to the budget that `emit` charged. The storage stays for the next
-  ## `emit`, which charges it again.
+  ## Returns the memory charge to the budget that `emit` charged. The storage stays for an
+  ## `emit` of the same count, which charges it again.
   result = budget.releaseMemory(scratch.charged)
   if result == j2Ok:
     scratch.charged = 0
 
-proc reserve(
-    scratch: var RowScratch, width, channels: int64, budget: var Budget
+proc reserve[T: Sample](
+    scratch: var RowScratch,
+    width, channels: int64,
+    transform: ComponentTransform,
+    budget: var Budget,
 ): J2kStatus =
+  ## Charges the count of `scratchBytes` and makes the rows exactly that large. Larger storage
+  ## is not used again, as no budget would see what it holds beyond the count.
   var needed = 0'i64
-  result = scratchBytes(width, channels, needed)
+  result = scratchBytes(width, channels, transform, needed)
   if result == j2Ok:
-    let held = int64(scratch.bytes.len)
-    if needed <= held and budget.charge(costMemory, held) == j2Ok:
-      scratch.charged = held
-    else:
+    let samples =
+      if transform == ctNone:
+        0'i64
+      else:
+        3 * width
+    let wholeCount = when T is SomeSignedInt: samples else: 0'i64
+    let realCount = when T is SomeFloat: samples else: 0'i64
+    let byteCount = needed - samples * sizeof(int64)
+    let same =
+      scratch.bytes.len == byteCount and scratch.whole.len == wholeCount and
+      scratch.real.len == realCount
+    if not same:
       # Drop the old storage first, so that the two are never live together.
       scratch.bytes = @[]
-      result = budget.charge(costMemory, needed)
-      if result == j2Ok:
-        scratch.charged = needed
-        scratch.bytes = newSeq[byte](int(needed))
+      scratch.whole = @[]
+      scratch.real = @[]
+    result = budget.charge(costMemory, needed)
+    if result == j2Ok:
+      scratch.charged = needed
+      if not same:
+        scratch.bytes = newSeq[byte](int(byteCount))
+        scratch.whole = newSeq[int64](int(wholeCount))
+        scratch.real = newSeq[float64](int(realCount))
 
 func checkTransform(
     components: openArray[Component],
@@ -184,54 +218,53 @@ func rowStart[T: Sample](plane: WaveScratch[T], row: int): int =
   ## places when their level counts differ, so each is asked for its own.
   plane.rebuilt.offset + row * plane.rebuilt.stride
 
-proc undoTransform[T: Sample](
-    planes: var openArray[WaveScratch[T]],
-    transform: ComponentTransform,
-    row, width: int,
-) =
-  ## Undoes the transform on one row of the first three planes.
-  template samples(c: int): untyped =
-    planes[c].samples.toOpenArray(
-      planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
-    )
-
-  if transform != ctNone:
-    when T is SomeSignedInt:
-      undoRct(samples(0), samples(1), samples(2))
-    else:
-      undoIct(samples(0), samples(1), samples(2))
-
 proc writeRow[T: Sample](
     scratch: var RowScratch,
     planes: openArray[WaveScratch[T]],
     components: openArray[Component],
+    transform: ComponentTransform,
     row, width: int,
     pixels: var openArray[byte],
 ) =
   ## Writes one row of pixels from the samples of that row in each plane.
-  template clip(c: int, bytes: untyped) =
-    clipRow(
-      planes[c].samples.toOpenArray(
-        planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
-      ),
-      int(components[c].precision),
-      components[c].signed,
-      bytes,
+  template clip(c: int, samples, bytes: untyped) =
+    clipRow(samples, int(components[c].precision), components[c].signed, bytes)
+
+  template stored(c: int): untyped =
+    planes[c].samples.toOpenArray(
+      planes[c].rowStart(row), planes[c].rowStart(row) + width - 1
     )
 
   template channel(c: int): untyped =
     scratch.bytes.toOpenArray(c * width, (c + 1) * width - 1)
 
-  if planes.len == 1:
-    clip(0, pixels)
-  else:
+  template clipTransformed(rows, undo: untyped) =
+    # Read from the planes and written here in one pass, so that the planes stay as they are.
+    template transformed(c: int): untyped =
+      rows.toOpenArray(c * width, (c + 1) * width - 1)
+
+    undo(
+      stored(0), stored(1), stored(2), transformed(0), transformed(1), transformed(2)
+    )
     for c in 0 .. 2:
-      clip(c, channel(c))
+      clip(c, transformed(c), channel(c))
+
+  if planes.len == 1:
+    clip(0, stored(0), pixels)
+  else:
+    if transform == ctNone:
+      for c in 0 .. 2:
+        clip(c, stored(c), channel(c))
+    else:
+      when T is SomeSignedInt:
+        clipTransformed(scratch.whole, undoRct)
+      else:
+        clipTransformed(scratch.real, undoIct)
     interleave(channel(0), channel(1), channel(2), pixels)
 
 proc emit*[T: Sample](
     scratch: var RowScratch,
-    planes: var openArray[WaveScratch[T]],
+    planes: openArray[WaveScratch[T]],
     components: openArray[Component],
     transform: ComponentTransform,
     output: Rect,
@@ -241,15 +274,18 @@ proc emit*[T: Sample](
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Writes the rebuilt window of a tile into `dst`, which holds the whole picture. Bytes outside
-  ## the window are not touched. `planes` has one entry a component, after `reconstruct`. The
-  ## component transform overwrites their samples: emit a tile once.
+  ## the window are not touched. `planes` has one entry a component, after `reconstruct`. They
+  ## are not changed, so a tile can be emitted again with the same result.
+  ##
+  ## All planes share one sample type, so one wavelet. Components of different wavelets come
+  ## with COC, which will change this signature.
   ##
   ## `transform` is that of the first component's `Style`. `output` is the picture's rectangle
   ## in the coordinates of the windows, and `format` what `pixelFormat` made of it.
   ##
-  ## Charges one work unit a sample, and the memory of `scratchBytes`, or what is held already
-  ## if that is more, after giving back the charge of the call before: call `release` when the
-  ## next one uses another budget.
+  ## Charges one work unit a sample and the memory of `scratchBytes` for the window's width,
+  ## after giving back the charge of the call before: call `release` when the next one uses
+  ## another budget. Storage of another size is dropped, also for an empty window.
   ##
   ## Returns what `refusal` does, `j2BufferTooSmall` for a `dst` shorter than the picture,
   ## `j2LimitReached` past the budget, and `j2InvalidRequest` for arguments that do not belong
@@ -265,21 +301,34 @@ proc emit*[T: Sample](
     result = checkPlanes(planes, transform, output)
   if result == j2Ok and format.totalBytes > int64(dst.len):
     result = j2BufferTooSmall
-  if result == j2Ok and not planes[0].rebuilt.window.empty:
+  if result == j2Ok:
     # Inside `output`, whose bytes `dst` holds: every size and index below fits an int.
-    let place = planes[0].rebuilt
-    let width = place.window.x1 - place.window.x0
-    let height = place.window.y1 - place.window.y0
+    let window = planes[0].rebuilt.window
+    let filled = not window.empty
+    let width =
+      if filled:
+        window.x1 - window.x0
+      else:
+        0'i64
+    let height =
+      if filled:
+        window.y1 - window.y0
+      else:
+        0'i64
     result = budget.charge(costWork, width * height * int64(planes.len))
     if result == j2Ok:
-      result = scratch.reserve(width, int64(planes.len), budget)
-    if result == j2Ok:
-      let left = (place.window.x0 - output.x0) * format.pixelStride
-      let top = (place.window.y0 - output.y0) * format.rowStride
+      result = reserve[T](scratch, width, int64(planes.len), transform, budget)
+    if result == j2Ok and filled:
+      let left = (window.x0 - output.x0) * format.pixelStride
+      let top = (window.y0 - output.y0) * format.rowStride
       for row in 0 ..< int(height):
         let start = int(top + left) + row * int(format.rowStride)
         let stop = start + int(width * format.pixelStride)
-        planes.undoTransform(transform, row, int(width))
         scratch.writeRow(
-          planes, components, row, int(width), dst.toOpenArray(start, stop - 1)
+          planes,
+          components,
+          transform,
+          row,
+          int(width),
+          dst.toOpenArray(start, stop - 1),
         )

@@ -3,7 +3,8 @@
 ## shifting signed components as well fails testDepths. Converting before clipping, either
 ## comparison the other way round, or another rounding fails testRange. A row or column counted
 ## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
-## one's place fails testOwnPlaces. Every check in `refusal` and
+## one's place fails testOwnPlaces. A transform written into the planes fails testRepeat, and
+## rows kept larger than their count, or left out of it, fail testDropped or testBudget. Every check in `refusal` and
 ## `emit` has a case in testRefusals, testMismatches or testBudget that fails without it.
 
 import std/[assertions, math]
@@ -45,7 +46,7 @@ proc plane[T](window: Rect, samples: openArray[T]): WaveScratch[T] =
 
 proc emitted[T](
     picture: Picture,
-    planes: var openArray[WaveScratch[T]],
+    planes: openArray[WaveScratch[T]],
     transform: ComponentTransform,
     dst: var openArray[byte],
 ): J2kStatus =
@@ -249,6 +250,97 @@ proc testOwnPlaces() =
   checkOwnPlaces[float64](ctNone)
   checkOwnPlaces[float64](ctIrreversible)
 
+proc checkRepeat[T](transform: ComponentTransform) =
+  ## A second `emit` of the same planes writes the same bytes and leaves the planes alone.
+  let window = rect(0, 0, 3, 1)
+  let planes = [
+    plane(window, [T(-3), T(100), T(0)]),
+    plane(window, [T(-7), T(-255), T(1)]),
+    plane(window, [T(5), T(-255), T(2)]),
+  ]
+  let target = picture(window, 3)
+  var first, second = newSeq[byte](9)
+  var scratch: RowScratch
+  var budget = unlimited()
+  var feature = j2fUnspecified
+  for dst in [addr first, addr second]:
+    doAssert scratch.emit(
+      planes, target.components, transform, window, target.format, budget, dst[],
+      feature,
+    ) == j2Ok
+  doAssert second == first, $transform
+  doAssert planes[0].samples == @[T(-3), T(100), T(0)]
+  doAssert planes[1].samples == @[T(-7), T(-255), T(1)]
+  doAssert planes[2].samples == @[T(5), T(-255), T(2)]
+
+proc testRepeat() =
+  checkRepeat[int64](ctReversible)
+  checkRepeat[float64](ctIrreversible)
+
+proc emitRows[T](
+    scratch: var RowScratch, width: int, channels: int, transform: ComponentTransform
+) =
+  let window = rect(0, 0, width, 1)
+  let target = picture(window, channels)
+  var planes: seq[WaveScratch[T]] = @[]
+  for _ in 0 ..< channels:
+    planes.add plane(window, newSeq[T](width))
+  var dst = newSeq[byte](width * channels)
+  var budget = unlimited()
+  var feature = j2fUnspecified
+  doAssert scratch.emit(
+    planes, target.components, transform, window, target.format, budget, dst, feature
+  ) == j2Ok
+  doAssert scratch.release(budget) == j2Ok
+
+proc testDropped() =
+  ## A scratch that held wide rows gives them up: what it keeps is what it is charged for.
+  ## Read from Nim's allocator, which `-d:useMalloc` replaces.
+  when not defined(useMalloc):
+    const Wide = 100_000
+    var scratch: RowScratch
+    for (channels, width) in [(1, Wide), (3, 0), (3, 4)]:
+      emitRows[int64](scratch, Wide, 3, ctReversible)
+      let before = getOccupiedMem()
+      if width == 0:
+        let none = plane(rect(0, 0, 4, 0), newSeq[int64](0))
+        let target = picture(rect(0, 0, 4, 4), 3)
+        var dst = newSeq[byte](48)
+        var budget = unlimited()
+        var feature = j2fUnspecified
+        doAssert scratch.emit(
+          [none, none, none],
+          target.components,
+          ctReversible,
+          target.output,
+          target.format,
+          budget,
+          dst,
+          feature,
+        ) == j2Ok
+        doAssert scratch.release(budget) == j2Ok
+      else:
+        emitRows[int64](scratch, width, channels, ctNone)
+      doAssert before - getOccupiedMem() > 20 * Wide, $(channels, width)
+    # The other sample type and no transform: neither needs the rows of the one before.
+    emitRows[int64](scratch, Wide, 3, ctReversible)
+    var before = getOccupiedMem()
+    emitRows[float64](scratch, 4, 3, ctIrreversible)
+    doAssert before - getOccupiedMem() > 20 * Wide
+    # One kind of row at a time is too large, and the others are as before.
+    emitRows[int64](scratch, Wide, 3, ctNone)
+    before = getOccupiedMem()
+    emitRows[int64](scratch, 4, 3, ctNone)
+    doAssert before - getOccupiedMem() > 2 * Wide, "Bytes kept"
+    emitRows[int64](scratch, Wide, 3, ctReversible)
+    before = getOccupiedMem()
+    emitRows[int64](scratch, Wide, 3, ctNone)
+    doAssert before - getOccupiedMem() > 20 * Wide, "Rows of int64 kept"
+    emitRows[float64](scratch, Wide, 3, ctIrreversible)
+    before = getOccupiedMem()
+    emitRows[float64](scratch, Wide, 3, ctNone)
+    doAssert before - getOccupiedMem() > 20 * Wide, "Rows of float64 kept"
+
 proc refused(
     components: openArray[Component], transform: ComponentTransform, expected: J2kStatus
 ): J2kFeature =
@@ -385,18 +477,22 @@ proc testBudget() =
   var feature = j2fUnspecified
   var scratch: RowScratch
   var needed = -1'i64
-  doAssert scratchBytes(5, 3, needed) == j2Ok and needed == 15
-  doAssert scratchBytes(5, 1, needed) == j2Ok and needed == 0
+  doAssert scratchBytes(5, 3, ctNone, needed) == j2Ok and needed == 15
+  doAssert scratchBytes(5, 1, ctNone, needed) == j2Ok and needed == 0
+  doAssert scratchBytes(5, 3, ctReversible, needed) == j2Ok and needed == 135
+  doAssert scratchBytes(5, 3, ctIrreversible, needed) == j2Ok and needed == 135
   needed = 7
-  doAssert scratchBytes(high(int64), 3, needed) == j2LimitReached
-  doAssert scratchBytes(-1, 3, needed) == j2InvalidRequest
+  doAssert scratchBytes(high(int64), 3, ctNone, needed) == j2LimitReached
+  doAssert scratchBytes(high(int64) div 8, 1, ctReversible, needed) == j2LimitReached
+  doAssert scratchBytes(high(int64) div 25, 3, ctReversible, needed) == j2LimitReached
+  doAssert scratchBytes(-1, 3, ctNone, needed) == j2InvalidRequest
   doAssert needed == 7
 
-  proc run(picture: Picture, budget: var Budget): J2kStatus =
+  proc run(picture: Picture, budget: var Budget, transform = ctNone): J2kStatus =
     scratch.emit(
       planes.toOpenArray(0, picture.components.high),
       picture.components,
-      ctNone,
+      transform,
       picture.output,
       picture.format,
       budget,
@@ -413,6 +509,13 @@ proc testBudget() =
   doAssert initBudget(15, 59, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2LimitReached
   doAssert dst == default(array[60, byte])
+  doAssert initBudget(134, 60, 0, budget) == j2Ok
+  doAssert rgb.run(budget, ctReversible) == j2LimitReached
+  doAssert dst == default(array[60, byte])
+  doAssert initBudget(135, 60, 0, budget) == j2Ok
+  doAssert rgb.run(budget, ctReversible) == j2Ok
+  doAssert budget.charge(costMemory, 1) == j2LimitReached, "Rows not charged"
+  doAssert scratch.release(budget) == j2Ok
   # The next tile replaces the memory's charge and adds to the work.
   doAssert initBudget(15, 120, 0, budget) == j2Ok
   doAssert rgb.run(budget) == j2Ok
@@ -423,14 +526,31 @@ proc testBudget() =
   doAssert budget.charge(costMemory, 15) == j2Ok, "Memory not given back"
   doAssert scratch.release(budget) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached, "Given back twice"
-  # What is held already is charged, or given up when the budget has no room for it.
+  # A grey picture after an RGB one is charged nothing for rows.
+  doAssert initBudget(15, 80, 0, budget) == j2Ok
+  doAssert rgb.run(budget) == j2Ok
+  doAssert single.run(budget) == j2Ok
+  doAssert budget.charge(costMemory, 15) == j2Ok, "One channel needs no memory"
+  # Nor is a narrower one charged for what a wider one left.
+  let narrow = picture(rect(0, 0, 2, 4), 3)
+  let slim = plane(narrow.output, newSeq[int64](8))
   doAssert initBudget(15, 60, 0, budget) == j2Ok
-  doAssert single.run(budget) == j2Ok
-  doAssert budget.charge(costMemory, 1) == j2LimitReached, "Held memory not charged"
+  doAssert rgb.run(budget) == j2Ok
   doAssert scratch.release(budget) == j2Ok
-  doAssert initBudget(14, 60, 0, budget) == j2Ok
-  doAssert single.run(budget) == j2Ok
-  doAssert budget.charge(costMemory, 14) == j2Ok, "One channel needs no memory"
+  doAssert initBudget(6, 24, 0, budget) == j2Ok
+  doAssert scratch.emit(
+    [slim, slim, slim],
+    narrow.components,
+    ctNone,
+    narrow.output,
+    narrow.format,
+    budget,
+    dst,
+    feature,
+  ) == j2Ok
+  doAssert budget.charge(costMemory, 1) == j2LimitReached
+  doAssert scratch.release(budget) == j2Ok
+  dst = default(array[60, byte])
   # A tile without samples needs nothing, however wide it is.
   let none = plane(rect(0, 0, 5, 0), newSeq[int64](0))
   var nothing = [none, none, none]
@@ -454,6 +574,8 @@ proc main*() =
   testRefusals()
   testMismatches()
   testBudget()
+  testRepeat()
+  testDropped()
 
 when isMainModule:
   main()

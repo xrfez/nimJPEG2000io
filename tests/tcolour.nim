@@ -29,13 +29,16 @@ proc undone[T](pixels: openArray[Pixel[T]]): seq[Pixel[T]] =
   for pixel in pixels:
     for c in 0 .. 2:
       rows[c].add pixel[c]
+  var restored: array[3, seq[T]]
+  for row in restored.mitems:
+    row = newSeq[T](pixels.len)
   when T is int64:
-    undoRct(rows[0], rows[1], rows[2])
+    undoRct(rows[0], rows[1], rows[2], restored[0], restored[1], restored[2])
   else:
-    undoIct(rows[0], rows[1], rows[2])
+    undoIct(rows[0], rows[1], rows[2], restored[0], restored[1], restored[2])
   result = @[]
   for i in 0 ..< pixels.len:
-    result.add [rows[0][i], rows[1][i], rows[2][i]]
+    result.add [restored[0][i], restored[1][i], restored[2][i]]
 
 proc shiftedPixels[T](): seq[Pixel[T]] =
   ## Every combination of `Levels`, level shifted as an encoder does it (G-1).
@@ -102,28 +105,24 @@ proc testIctWeights() =
       doAssert abs(restored[c] - expected[c]) < 1e-9, "Wrong pixel for " & $coded
 
 proc testLengths() =
-  # Longer than any vector register, with a tail. The end of the shortest row is the end.
+  # Longer than any vector register, with a tail. The end of the shortest row, read or
+  # written, is the end.
   const count = 37
-  for short in 0 .. 2:
-    var whole: array[3, seq[int64]]
-    var real: array[3, seq[float64]]
-    for c in 0 .. 2:
-      for i in 0 ..< count - 2 * int(c == short):
-        whole[c].add int64(i)
-        real[c].add float64(i)
-    undoRct(whole[0], whole[1], whole[2])
-    undoIct(real[0], real[1], real[2])
-    for c in 0 .. 2:
-      for i in count - 2 ..< whole[c].len:
-        doAssert whole[c][i] == int64(i), "Changed a sample that has no partners"
-        doAssert real[c][i] == float64(i), "Changed a sample that has no partners"
-    doAssert whole[1][count - 3] == (count - 3) - (count - 3) div 2,
+  for short in 0 .. 5:
+    var whole: array[6, seq[int64]]
+    var real: array[6, seq[float64]]
+    for r in 0 .. 5:
+      for i in 0 ..< count - 2 * int(r == short):
+        whole[r].add int64(if r < 3: i else: -1)
+        real[r].add float64(if r < 3: i else: -1)
+    undoRct(whole[0], whole[1], whole[2], whole[3], whole[4], whole[5])
+    undoIct(real[0], real[1], real[2], real[3], real[4], real[5])
+    for r in 3 .. 5:
+      for i in count - 2 ..< whole[r].len:
+        doAssert whole[r][i] == -1, "Wrote past the shortest row"
+        doAssert real[r][i] == -1.0, "Wrote past the shortest row"
+    doAssert whole[4][count - 3] == (count - 3) - (count - 3) div 2,
       "The last whole pixel is transformed"
-  var none: seq[int64] = @[]
-  var one = @[5'i64]
-  var other = @[6'i64]
-  undoRct(one, none, other)
-  doAssert one == @[5'i64] and other == @[6'i64]
 
 proc main*() =
   testRctRoundTrip()
