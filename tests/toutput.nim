@@ -1,19 +1,20 @@
 ## Checks that a tile's samples reach their place in the caller's buffer, and no byte beside it.
+## Every channel here is the component in its place: tpalette.nim has the others.
 ## Without output.nim the import fails. Leaving out the level shift fails testLevelShift, and
 ## shifting signed components as well, clipping to another depth or swapping the two bytes of a
 ## sample fails testDepths. Converting before clipping, either comparison the other way round, or
 ## another rounding fails testRange. Refusing three components of one depth for their signs, or
-## clipping all by the first one's, fails testTransformSigns. A channel written at another offset or distance fails
-## testSideBySide or testChannelCounts, and a transform that reaches past the third component, or
-## that is left out beside a fourth, fails testBesideTransform. A row or column counted
-## from the tile instead of the picture fails testTilePositions, and reading a plane at the first
-## one's place fails testOwnPlaces. A transform written into the planes fails testRepeat, and
-## rows kept larger than their count, or left out of it, fail testDropped or testBudget. Every
-## check in `refusal` and `emit` has a case in testRefusals, testMismatches or testBudget that
-## fails without it.
+## clipping all by the first one's, fails testTransformSigns. A channel written at another
+## offset or distance fails testSideBySide or testChannelCounts, and a transform that reaches
+## past the third component, or that is left out beside a fourth, fails testBesideTransform. A
+## row or column counted from the tile instead of the picture fails testTilePositions, and
+## reading a plane at the first one's place fails testOwnPlaces. A transform written into the
+## planes fails testRepeat, and rows kept larger than their count, or left out of it, fail
+## testDropped or testBudget. Every check in `refusal` and `emit` has a case in testRefusals,
+## testMismatches or testBudget that fails without it.
 
 import std/[assertions, math]
-import nimJPEG2000io/[budget, coding, grid, output, pixels, synthesis, types]
+import nimJPEG2000io/[budget, channels, coding, grid, output, pixels, synthesis, types]
 
 const
   Canary = 0xA5'u8
@@ -34,6 +35,56 @@ func component(depth: int64, signed = false): Component =
 
 func grey(): Component =
   component(8)
+
+func inPlace(components: openArray[Component]): Channels =
+  ## The channels of a picture without a palette or a mapping.
+  result = Channels()
+  for i, c in components:
+    result.sources.add ChannelSource(
+      component: i, column: NoColumn, depth: c.precision, signed: c.signed
+    )
+
+func refusal(
+    components: openArray[Component],
+    transform: ComponentTransform,
+    feature: var J2kFeature,
+): J2kStatus =
+  refusal(components, inPlace(components).sources, transform, feature)
+
+func scratchBytes(
+    width: int64,
+    channels: openArray[J2kOutputChannel],
+    transform: ComponentTransform,
+    bytes: var int64,
+): J2kStatus =
+  var sources = newSeq[ChannelSource](channels.len)
+  for source in sources.mitems:
+    source.column = NoColumn
+  scratchBytes(width, channels, sources, transform, bytes)
+
+proc emit[T](
+    scratch: var RowScratch,
+    planes: openArray[WaveScratch[T]],
+    components: openArray[Component],
+    transform: ComponentTransform,
+    output: Rect,
+    format: PixelFormat,
+    budget: var Budget,
+    dst: var openArray[byte],
+    feature: var J2kFeature,
+): J2kStatus =
+  scratch.emit(
+    planes,
+    components,
+    inPlace(components),
+    transform,
+    output,
+    format,
+    [],
+    budget,
+    dst,
+    feature,
+  )
 
 proc unlimited(): Budget =
   doAssert initBudget(high(int64), high(int64), high(int64), result) == j2Ok
@@ -735,12 +786,13 @@ proc testScratchBytes() =
   func formatOf(components: seq[Component]): seq[J2kOutputChannel] =
     picture(rect(0, 0, 1, 1), components).format.channels
 
-  # Rows of bytes for three or four channels of one width only, and three of eight bytes a
+  # Rows of bytes for two to four channels of one width only, and three of eight bytes a
   # sample for a transform: five samples wide.
   for (components, plain, transformed) in [
     (@[g], 0'i64, 120'i64),
     (@[word], 0'i64, 120'i64),
-    (@[g, g], 0'i64, 120'i64),
+    (@[g, g], 10'i64, 130'i64),
+    (@[g, word], 0'i64, 120'i64),
     (@[g, g, g], 15'i64, 135'i64),
     (@[g, component(1), component(8, signed = true)], 15'i64, 135'i64),
     (@[word, word, word], 30'i64, 150'i64),
@@ -848,10 +900,11 @@ proc testBudget() =
   ) == j2Ok
   doAssert budget.charge(costMemory, 1) == j2LimitReached
   doAssert scratch.release(budget) == j2Ok
-  # What a picture is charged follows its channels: twice the rows for two bytes a sample, one
-  # more for a fourth channel, and none for a fifth.
+  # What a picture is charged follows its channels: twice the rows for two bytes a sample, a
+  # row for each of two or four channels, and none for five.
   for (components, rows) in [
     (@[component(16), component(16), component(16)], 12'i64),
+    (@[grey(), grey()], 4'i64),
     (@[grey(), grey(), grey(), grey()], 8'i64),
     (@[grey(), grey(), grey(), grey(), grey()], 0'i64),
   ]:

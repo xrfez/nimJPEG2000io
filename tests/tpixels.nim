@@ -3,14 +3,25 @@
 ## overflow or budget check accepts a layout refused here. Dropping the limit of 16 bits or the
 ## check of the spacing in `refusal`, or a name from PixelsUnsupportedFeatures, fails
 ## testRefusals, and refusing any other depth, sign, mix or count fails testAccepted. Comparing a
-## spacing with the first channel's instead of 1 by 1 accepts a grid shared by all. Filling the
-## format only on success loses the layout of a picture past a limit.
+## spacing with the first channel's instead of 1 by 1 accepts a grid shared by all. Taking a
+## channel's depth from its component instead of its source, or judging a component that no
+## channel needs, fails testSources. Filling the format only on success loses the layout of a
+## picture past a limit.
 
 import std/assertions
-import nimJPEG2000io/[budget, grid, pixels, types]
+import nimJPEG2000io/[budget, channels, grid, pixels, types]
 
 func channel(depth: int64, signed = false, dx = 1'i64, dy = 1'i64): Component =
   Component(dx: dx, dy: dy, precision: depth, signed: signed)
+
+func refusal(components: openArray[Component], feature: var J2kFeature): J2kStatus =
+  ## Asks for a picture whose channels are its components.
+  var sources: seq[ChannelSource] = @[]
+  for i, c in components:
+    sources.add ChannelSource(
+      component: i, column: NoColumn, depth: c.precision, signed: c.signed
+    )
+  refusal(components, sources, feature)
 
 func sized(width, height: int64): Rect =
   Rect(x1: width, y1: height)
@@ -38,6 +49,45 @@ proc testMixedChannels() =
   # The public record takes the values as they are.
   let info = J2kInfo(outputChannels: format.channels, pixelStride: format.pixelStride)
   doAssert info.outputChannels.len == 2 and info.pixelStride == 3
+
+proc testSources() =
+  # Channels that come through a palette or a mapping: the depth and sign are the source's.
+  let sources = [
+    ChannelSource(component: 1, column: NoColumn, depth: 12, signed: true),
+    ChannelSource(component: 0, column: 2, offset: 7, depth: 38),
+    ChannelSource(component: 0, column: 0, depth: 3),
+  ]
+  let components = [channel(12, signed = true), channel(38), channel(3)]
+  var budget = sampleBudget(24)
+  var format: PixelFormat
+  doAssert pixelFormat(sized(4, 2), sources, budget, format) == j2Ok
+  doAssert format == formatOf(sized(4, 2), components)
+  doAssert budget.charge(costOutputSamples, 1) == j2LimitReached,
+    "Each channel's samples are charged"
+  let none: seq[ChannelSource] = @[]
+  doAssert pixelFormat(sized(4, 2), none, budget, format) == j2BadHeader
+  for depth in [low(int64), 0, 39, high(int64)]:
+    let odd = [ChannelSource(column: 0, depth: depth)]
+    doAssert pixelFormat(sized(1, 1), odd, budget, format) == j2BadHeader
+
+  # What is not built is named for a source and for the component it comes from.
+  var feature = j2fUnspecified
+  let far = channel(38, dx = 2)
+  let direct = ChannelSource(component: 1, column: NoColumn, depth: 8)
+  let deep = ChannelSource(component: 1, column: 0, depth: 17)
+  doAssert refusal([far, channel(8)], [direct, direct], feature) == j2Ok,
+    "No channel needs the first component"
+  for index in [-1, 2, low(int), high(int)]:
+    let nowhere = [direct, ChannelSource(component: index, depth: 8)]
+    doAssert refusal([channel(8), channel(8)], nowhere, feature) == j2InvalidRequest
+  doAssert feature == j2fUnspecified
+  doAssert refusal([far, channel(8)], [direct, deep], feature) == j2UnsupportedFeature
+  doAssert feature == j2fSampleDepth
+  let sparse = ChannelSource(component: 0, column: 0, depth: 8)
+  doAssert refusal([channel(8, dy = 2)], [sparse], feature) == j2UnsupportedFeature
+  doAssert feature == j2fSubsampling
+  doAssert refusal([channel(17)], [sparse], feature) == j2UnsupportedFeature
+  doAssert feature == j2fSampleDepth
 
 proc testDepths() =
   const widths = {
@@ -228,6 +278,7 @@ proc testRefusals() =
 
 proc main*() =
   testMixedChannels()
+  testSources()
   testDepths()
   testChannelCounts()
   testSampleLimit()
