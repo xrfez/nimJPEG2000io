@@ -1,5 +1,13 @@
-# file, samples OpenJPEG 2.5.4 gives (interleaved rows, 16 bit little-endian), width,
-# height, channels, bits stored a sample, resolution levels left out, exact or lossy
+# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0
+# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:
+# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution
+# levels left out, exact or lossy, and for some a channel field: the channels, separated
+# by ':'.
+# A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing
+# dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every
+# channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are
+# little-endian. Samples are interleaved rows; when a channel is not spaced 1x1, the
+# channels follow one another instead, each in its own rows.
 grey53.jp2 grey53.r0.raw 61 43 1 8 0 exact
 grey53.jp2 grey53.r1.raw 31 22 1 8 1 exact
 grey53.jp2 grey53.r2.raw 16 11 1 8 2 exact
@@ -63,3 +71,35 @@ rgba53.jp2 rgba53.r0.raw 61 43 4 8 0 exact
 grey16bit53.jp2 grey16bit53.r0.raw 61 43 1 16 0 exact
 grey16bit53.jp2 grey16bit53.r1.raw 31 22 1 16 1 exact
 rgb53plt.jp2 rgb53plt.r0.raw 61 43 3 8 0 exact
+grey53u1.j2k grey53u1.r0.raw 31 22 1 8 0 exact u1@1x1
+grey53s1.j2k grey53s1.r0.raw 31 22 1 8 0 exact s1@1x1
+grey53u2.j2k grey53u2.r0.raw 31 23 1 8 0 exact u2@1x1
+grey53s2.j2k grey53s2.r0.raw 31 23 1 8 0 exact s2@1x1
+grey53u4.j2k grey53u4.r0.raw 31 23 1 8 0 exact u4@1x1
+grey53s4.j2k grey53s4.r0.raw 31 23 1 8 0 exact s4@1x1
+grey53u7.j2k grey53u7.r0.raw 31 22 1 8 0 exact u7@1x1
+grey53s7.j2k grey53s7.r0.raw 31 22 1 8 0 exact s7@1x1
+grey53u10.j2k grey53u10.r0.raw 31 23 1 16 0 exact u10@1x1
+grey53s10.j2k grey53s10.r0.raw 31 23 1 16 0 exact s10@1x1
+grey53u12.j2k grey53u12.r0.raw 31 23 1 16 0 exact u12@1x1
+grey53s12.j2k grey53s12.r0.raw 31 23 1 16 0 exact s12@1x1
+grey53u16.j2k grey53u16.r0.raw 31 23 1 16 0 exact u16@1x1
+grey53s16.j2k grey53s16.r0.raw 31 23 1 16 0 exact s16@1x1
+grey97u1.j2k grey97u1.r0.raw 31 22 1 8 0 lossy u1@1x1
+grey97s1.j2k grey97s1.r0.raw 31 22 1 8 0 lossy s1@1x1
+grey97u2.j2k grey97u2.r0.raw 31 23 1 8 0 lossy u2@1x1
+grey97s2.j2k grey97s2.r0.raw 31 23 1 8 0 lossy s2@1x1
+grey97u4.j2k grey97u4.r0.raw 31 23 1 8 0 lossy u4@1x1
+grey97s4.j2k grey97s4.r0.raw 31 23 1 8 0 lossy s4@1x1
+grey97u7.j2k grey97u7.r0.raw 31 22 1 8 0 lossy u7@1x1
+grey97s7.j2k grey97s7.r0.raw 31 22 1 8 0 lossy s7@1x1
+grey97u10.j2k grey97u10.r0.raw 31 23 1 16 0 lossy u10@1x1
+grey97s10.j2k grey97s10.r0.raw 31 23 1 16 0 lossy s10@1x1
+grey97u12.j2k grey97u12.r0.raw 31 23 1 16 0 lossy u12@1x1
+grey97s12.j2k grey97s12.r0.raw 31 23 1 16 0 lossy s12@1x1
+grey97u16.j2k grey97u16.r0.raw 31 23 1 16 0 lossy u16@1x1
+grey97s16.j2k grey97s16.r0.raw 31 23 1 16 0 lossy s16@1x1
+rgb53sub2x2.j2k rgb53sub2x2.r0.raw 31 23 3 8 0 exact u8@1x1:u8@2x2:u8@2x2
+rgb53sub2x1.j2k rgb53sub2x1.r0.raw 31 23 3 8 0 exact u8@1x1:u8@2x1:u8@2x1
+rgb53sub1x2.j2k rgb53sub1x2.r0.raw 31 23 3 8 0 exact u8@1x1:u8@1x2:u8@1x2
+rgb53all2x2.j2k rgb53all2x2.r0.raw 31 23 3 8 0 exact u8@2x2:u8@2x2:u8@2x2

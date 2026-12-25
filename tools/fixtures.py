@@ -4,7 +4,8 @@ decodes from them. Run once, by hand; the tests only read what is committed:
     python3 -m venv env && env/bin/pip install pillow==13.0.0
     env/bin/python tools/fixtures.py tests/fixtures
 
-Pillow 13.0.0 brings OpenJPEG 2.5.4. manifest.txt says what is in each file.
+Pillow 13.0.0 brings OpenJPEG 2.5.4. manifest.txt says what is in each file. This tool writes
+manifest.txt anew: run tools/fixtures_opj.py afterwards.
 """
 
 import os
