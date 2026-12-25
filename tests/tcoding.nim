@@ -2,7 +2,7 @@
 ## alone, with tile overrides applied before the main header's, with equation E-5 counting
 ## sub-bands instead of levels, and with the default precinct exponent 14.
 ## The override lookup was seen to fail when it scanned the list, did not charge its steps, or
-## bisected one entry off.
+## bisected one entry off. It was seen to hang when the lookup went on after a refused step.
 
 import std/assertions
 import ../src/nimJPEG2000io/[budget, coding, types]
@@ -448,6 +448,10 @@ block workLimits:
   s.tiles = @[TileCoding(id: 0)]
   doAssert initBudget(0, 4, 0, budget) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "tile work bypassed"
+  # A lookup refused its first step has to end; one that goes on never returns.
+  s.main.components = @[ComponentCoding(id: 0)]
+  var none: Budget
+  doAssert resolve(s, 0, 0, none, style) == j2LimitReached, "refused lookup step lost"
 
 proc overrides(ids: openArray[uint16]): seq[ComponentCoding] =
   ## One coding override a component, told apart by its code-block width.
