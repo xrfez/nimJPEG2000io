@@ -1,0 +1,177 @@
+## Checks what `peekJ2k` and `outputSize` make of made-up claims and limits: nothing is made for
+## what a file only claims, each list is charged, and the least memory for a peek is what a decode
+## holds when its tile starts.
+## Seen to fail with each of these taken out of the entry module alone: each charge of a list, and
+## the sample limit of `outputSize`. Also with the channels' list charged twice by the entry module.
+## `memoryOfOtherChannels` was seen to fail with the copy of the output's channels in `J2kInfo`
+## charged by the number of components.
+
+import std/[assertions, sequtils, strutils]
+import nimJPEG2000io
+import
+  nimJPEG2000io/
+    [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile]
+import decoding except file, stream
+import peeking, refpics
+
+proc listsAndTile(data: string, memory: int64): J2kStatus =
+  ## Whether `memory` holds what a decode has when its tile starts: the lists of the headers, those of `J2kInfo` and the layout's, and then the memory of the tile.
+  var
+    budget: Budget
+    wrapper: Wrapper
+    canvas: Canvas
+    styles: CodingSet
+    header: MainHeader
+    index: PartIndex
+    channels: Channels
+    request: Plan
+    format: PixelFormat
+    feature: J2kFeature
+  template bytes(): untyped =
+    data.toOpenArrayByte(0, data.high)
+
+  template step(call: untyped) =
+    if result == j2Ok:
+      result = call
+
+  result = initBudget(memory, DefaultMaxWork, DefaultMaxSamples, budget)
+  step unwrap(bytes, budget, wrapper)
+  step readMainHeader(bytes, wrapper.codestream, budget, canvas, styles, header)
+  step readParts(bytes, wrapper.codestream, canvas, header, budget, styles, index)
+  step readChannels(bytes, wrapper, canvas, budget, channels)
+  let colours = if wrapper.colour.kind == ckNone: 0 else: 1
+  step budget.charge(
+    costMemory,
+    canvas.components.len * sizeof(J2kComponent) +
+      channels.sources.len * sizeof(J2kOutputChannel) + colours * sizeof(J2kColourSpace),
+  )
+  step plan(canvas, styles, J2kOptions(), budget, request, feature)
+  step pixelFormat(
+    request.output, canvas.components, channels.sources, request.pixelSpacing, budget,
+    format,
+  )
+  step checkTiles(canvas, styles, request, format, channels, budget, feature)
+
+proc hugeClaims() =
+  # In little memory, so nothing is made for the samples or components a file only claims.
+  let little = J2kOptions(maxBytes: 20_000)
+  let side = (1'i64 shl 32) - 1
+  let huge = siz(side, side, @[Grey8]).stream
+  doAssert huge.len < 101
+  let r = huge.expect(j2LimitReached, options = little)
+  doAssert r.info.image == J2kRect(width: side, height: side)
+  doAssert r.info.output == r.info.image and outputSize(r.info) == 0
+  # A limit can be raised, but 2^64 bytes are beyond any number here.
+  let most = J2kOptions(maxSamples: high(int64), maxBytes: high(int64))
+  huge.expect(j2LimitReached, options = most)
+  doAssert outputSize(r.info, most) == 0
+  # The size of one corner of it is no trouble.
+  let corner = J2kOptions(region: J2kRect(x: side - 5, y: 7, width: 9, height: 4))
+  doAssert outputSize(r.info, corner) == 5 * 4
+  # 16384 components, of which the bytes are missing.
+  let many =
+    "\xFF\x4F\xFF\x51" & be(38 + 3 * 16384, 2) & Example[6 .. 39] & be(16384, 2)
+  doAssert many.len < 100
+  many.expect(j2CutData, options = little)
+  file(
+    codestream = many,
+    header = box("ihdr", be(side, 4) & be(side, 4) & "\x40\x00\x07\x07\x00\x00"),
+  )
+    .expect(j2CutData, options = little)
+  # All there, they are told and refused.
+  var components: seq[string]
+  for _ in 0 ..< 16384:
+    components.add Deep
+  let whole = siz(1, 9, components).stream
+  doAssert whole.expect(j2UnsupportedFeature, j2fSampleDepth).info.pixelStride ==
+    4 * 16384
+  whole.expect(j2LimitReached, options = little)
+
+proc listsAreCharged() =
+  ## The least memory for a peek at many components is what its lists take, where a refusal
+  ## keeps the memory of a decode out of it.
+  const Count = 2000
+  var components: seq[string]
+  for _ in 0 ..< Count:
+    components.add Deep
+  let data = siz(1, 9, components).stream
+  let enough = data.leastMemory
+  data.expect(
+    j2UnsupportedFeature, j2fSampleDepth, options = J2kOptions(maxBytes: enough)
+  )
+  # Kept: the canvas, the sources and the layout. Copied for the caller: the components, the
+  # channels and the output's channels.
+  let lists =
+    Count * (
+      sizeof(Component) + sizeof(ChannelSource) + sizeof(J2kComponent) +
+      sizeof(J2kChannel) + 2 * sizeof(J2kOutputChannel)
+    )
+  doAssert enough in lists .. lists + 1000, $enough & " instead of " & $lists
+
+proc tileIsAddedToTheLists() =
+  ## Nothing else is still held when the memory of the tile is tried: not the list that the
+  ## layout of the pixels was made from.
+  for count in [1, 3, 200]:
+    var components: seq[string]
+    for _ in 0 ..< count:
+      components.add Grey8
+    let data = siz(1, 9, components).stream
+    let needed = least(
+      proc(memory: int64): bool =
+        data.listsAndTile(memory) == j2Ok
+    )
+    doAssert data.leastMemory == needed, $count & " components"
+
+proc memoryOfOtherChannels() =
+  ## The same of files whose channels are not their components: the lists are as long as the
+  ## channels are many, and the palette stays where it is.
+  func text(data: seq[byte]): string =
+    data.mapIt(char(it)).join
+  let mapped = file(box("cmap", repeat("\0\0\0\0", 200)))
+  for (name, file) in {
+    "200 of one component": mapped,
+    "pal53rgb.jp2": reference("pal53rgb.jp2", 0).fileBytes.text,
+    "pal53depths.jp2": reference("pal53depths.jp2", 0).fileBytes.text,
+    "pal53direct.jp2": reference("pal53direct.jp2", 0).fileBytes.text,
+    "rgb53alpha.jp2": reference("rgb53alpha.jp2", 0).fileBytes.text,
+  }:
+    let data = file # For the closure.
+    let needed = least(
+      proc(memory: int64): bool =
+        data.listsAndTile(memory) == j2Ok
+    )
+    doAssert data.leastMemory == needed, name
+
+proc memoryOfASample() =
+  ## The doc of `maxBytes` gives 16 to 19 bytes. This picture has one level.
+  let data = siz(1000, 1000, @[Grey8, Grey8, Grey8]).stream
+  let bytes = data.leastMemory
+  doAssert bytes in 16 * 3_000_000'i64 .. 19 * 3_000_000'i64, $bytes
+
+proc limits() =
+  for options in [
+    J2kOptions(maxHeight: 8),
+    J2kOptions(maxSamples: 8),
+    J2kOptions(maxBytes: 1),
+    J2kOptions(maxWork: 1),
+  ]:
+    file().expect(j2LimitReached, options = options)
+  file().expect(j2Ok, options = J2kOptions(maxWidth: 1, maxHeight: 9, maxSamples: 9))
+  let info = file().peek.info
+  for options in [J2kOptions(maxHeight: 8), J2kOptions(maxSamples: 8)]:
+    doAssert outputSize(info, options) == 0, "no pixels come of it"
+  # The memory of the decode counts: the headers alone take far less than its block buffers.
+  let r = file().expect(j2LimitReached, options = J2kOptions(maxBytes: 50_000))
+  doAssert r.info.outputChannels.len == 1
+  file().expect(j2Ok, options = J2kOptions(maxBytes: 150_000))
+
+proc main*() =
+  hugeClaims()
+  listsAreCharged()
+  tileIsAddedToTheLists()
+  memoryOfOtherChannels()
+  memoryOfASample()
+  limits()
+
+when isMainModule:
+  main()
