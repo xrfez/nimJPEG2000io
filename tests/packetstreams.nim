@@ -125,8 +125,8 @@ proc read*(tile: Tile, budget: var Budget): Outcome =
   var scratch: PacketScratch
   result.past = -1
   result.status = readPackets(
-    tile.data, tile.span, tile.components, budget, scratch, result.blocks, result.past,
-    result.feature,
+    tile.data, tile.span, tile.components, nil, budget, scratch, result.blocks,
+    result.past, result.feature,
   )
 
 proc read*(tile: Tile): Outcome =

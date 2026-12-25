@@ -8,25 +8,23 @@ import
     quant, segments, synthesis, tables, tile, types,
   ]
 
+export StopAsked
+
 const TileFaults* = {j2CutData, j2BadPacket, j2DamagedData}
   ## The faults of a tile that is written all the same, from what its bytes gave.
 
-type
-  StopAsked* = proc(): bool {.gcsafe, raises: [].}
-    ## `J2kOptions.stop`: true ends the decode. Nil never does.
-
-  Workspace* = object
-    ## The storage of the stages. Keep one and use it for every tile and every picture. It can be
-    ## moved, not copied. Between two calls it holds only the planes, counted by no budget.
-    components: seq[TileComponent]
-    packets: PacketScratch
-    blocks: TileBlocks
-    joined: BlockBytes
-    flags: BlockScratch
-    coeff: Coeff
-    whole: seq[WaveScratch[int64]] ## The planes of the components, for the 5/3 wavelet.
-    real: seq[WaveScratch[float64]] ## The same for the 9/7 wavelet.
-    rows: RowScratch
+type Workspace* = object
+  ## The storage of the stages. Keep one and use it for every tile and every picture. It can be
+  ## moved, not copied. Between two calls it holds only the planes, counted by no budget.
+  components: seq[TileComponent]
+  packets: PacketScratch
+  blocks: TileBlocks
+  joined: BlockBytes
+  flags: BlockScratch
+  coeff: Coeff
+  whole: seq[WaveScratch[int64]] ## The planes of the components, for the 5/3 wavelet.
+  real: seq[WaveScratch[float64]] ## The same for the 9/7 wavelet.
+  rows: RowScratch
 
 template planes[T: Sample](work: Workspace, sample: typedesc[T]): untyped =
   when T is int64: work.whole else: work.real
@@ -40,9 +38,6 @@ proc goOn(fault: var J2kStatus, step: J2kStatus): J2kStatus =
     result = j2Ok
   else:
     result = step
-
-proc ask(stop: StopAsked): J2kStatus =
-  if stop != nil and stop(): j2Stopped else: j2Ok
 
 func findData(index: PartIndex, tile: int64, data: var Span): bool =
   ## Finds the packets of a tile in its one tile-part. False when there is none to decode.
@@ -236,8 +231,9 @@ proc decodeTile*(
   ## early has what `decodeBlock` says. The first fault is the status. A tile without a usable
   ## tile-part returns `j2CutData`, and nothing is written.
   ##
-  ## `stop` is asked before each code-block, before the wavelet of each component and before the
-  ## pixels are written, and not again after it said true, which returns `j2Stopped`.
+  ## `stop` is asked while the packets are read, as `readPackets` tells, before each code-block,
+  ## before the wavelet of each component and before the pixels are written, and not again after
+  ## it said true, which returns `j2Stopped`.
   ##
   ## Charges the memory that `checkTiles` counts and what grows with the packets, and gives all of
   ## it back. The work stays charged. Returns `j2LimitReached` when the budget lacks either, and
@@ -254,7 +250,7 @@ proc decodeTile*(
       result = work.start(canvas, styles, plan, tile, budget, feature)
       if result == j2Ok:
         result = fault.goOn readPackets(
-          data, packets, work.components, budget, work.packets, work.blocks, past,
+          data, packets, work.components, stop, budget, work.packets, work.blocks, past,
           feature,
         )
       if result == j2Ok:

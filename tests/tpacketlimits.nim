@@ -12,26 +12,20 @@
 ## build had allocated. Also: trees made although the root includes nothing, or the header byte
 ## of such a root not charged; and each of the three checks on the number of blocks that are
 ## wanted.
+## And of when `stop` is asked, each alone: the question while the trees are made, while the
+## states of the blocks or of the precincts are, with none for few precincts, after a block,
+## after a packet and in its body; after each 65,536 packets; a question due by work asked once
+## when the packets make one due too; the end of the clearing after a stop; the work that is
+## postponed; the memory of a tree or of the precincts given back after a stop, and those
+## dropped; and the callback forgotten after the call.
 
 import std/[assertions, strutils]
 import
   nimJPEG2000io/[budget, coding, grid, layout, packets, segments, source, tables, types]
+from packetstreams import Tile, budgetOf, span
+from packetwriter import packed, rect
 
 const Ample = 1'i64 shl 40
-
-type Tile = object ## What `readPackets` is given.
-  components: seq[TileComponent]
-  data: seq[byte]
-  span: Span
-
-proc budgetOf(memory = Ample, work = Ample): Budget =
-  doAssert initBudget(memory, work, 0, result) == j2Ok
-
-func rect(x0, y0, x1, y1: int64): Rect =
-  Rect(x0: x0, y0: y0, x1: x1, y1: y1)
-
-func span(offset, len: int64): Span =
-  Span(offset: offset, len: len)
 
 proc planned(
     canvas: Canvas, styles: CodingSet, options = J2kOptions(), tile = 0'i64
@@ -47,22 +41,6 @@ proc planned(
     var tc: TileComponent
     doAssert plan.tileComponent(canvas, styles, tile, c, budget, tc, feature) == j2Ok
     result.add tc
-
-proc packed(bits: string): seq[byte] =
-  ## Header bits as bytes, with a zero bit stuffed after each FF. Blanks mean nothing.
-  var
-    current = 0'u8
-    free = 8
-  for c in bits:
-    if c != ' ':
-      dec free
-      current = current or (uint8(c == '1') shl free)
-      if free == 0:
-        result.add current
-        free = if current == 0xFF: 7 else: 8
-        current = 0
-  if free != 8:
-    result.add current
 
 func body(length: int): seq[byte] =
   newSeq[byte](length)
@@ -111,7 +89,8 @@ proc read(tile: Tile, budget: var Budget): tuple[status: J2kStatus, past: int64]
     feature: J2kFeature
   result.past = -1
   result.status = readPackets(
-    tile.data, tile.span, tile.components, budget, scratch, blocks, result.past, feature
+    tile.data, tile.span, tile.components, nil, budget, scratch, blocks, result.past,
+    feature,
   )
 
 const
@@ -163,7 +142,7 @@ proc testMemory() =
   var left: int64
   for turn in 0 .. 40:
     doAssert readPackets(
-      two.data, two.span, two.components, budget, scratch, blocks, past, feature
+      two.data, two.span, two.components, nil, budget, scratch, blocks, past, feature
     ) == j2Ok
     doAssert blocks.list.len == 2, "Every tile starts with an empty list"
     if turn == 0:
@@ -195,7 +174,7 @@ proc testRefusedMemory() =
       past: int64
       feature: J2kFeature
     status = readPackets(
-      stream.data, stream.span, stream.components, budget, scratch, blocks, past,
+      stream.data, stream.span, stream.components, nil, budget, scratch, blocks, past,
       feature,
     )
     doAssert status in {j2Ok, j2LimitReached}
@@ -229,7 +208,8 @@ proc testManyBlocks() =
     past: int64
     feature: J2kFeature
   doAssert readPackets(
-    stream.data, stream.span, stream.components, budget, scratch, kept, past, feature
+    stream.data, stream.span, stream.components, nil, budget, scratch, kept, past,
+    feature,
   ) == j2Ok
   doAssert kept.list.len == 100
   for i, entry in kept.list:
@@ -357,8 +337,8 @@ proc read(reader: var Reader, tile: Tile): J2kStatus =
     past: int64
     feature: J2kFeature
   readPackets(
-    tile.data, tile.span, tile.components, reader.budget, reader.scratch, reader.blocks,
-    past, feature,
+    tile.data, tile.span, tile.components, nil, reader.budget, reader.scratch,
+    reader.blocks, past, feature,
   )
 
 proc held(reader: Reader): int64 =
@@ -569,6 +549,243 @@ proc testCountsOfHugePictures() =
     budget = budgetOf(high(int64), high(int64))
     doAssert whole.read(budget).status == j2LimitReached
 
+# When `stop` is asked.
+
+type
+  Asked = ref object ## What a `stop` callback knows of the questions it was asked.
+    count: int
+    last: int ## The one it answers with true. None when zero.
+
+  Stoppable = object ## Storage that is used again, and what its last reading said.
+    reader: Reader
+    asked: Asked
+    status: J2kStatus
+    past: int64
+
+func stopper(asked: Asked): StopAsked =
+  result = proc(): bool {.gcsafe, raises: [].} =
+    inc asked.count
+    asked.count == asked.last
+
+proc read(s: var Stoppable, tile: Tile, last = 0) =
+  var feature: J2kFeature
+  s.asked = Asked(last: last)
+  s.past = -1
+  s.status = readPackets(
+    tile.data,
+    tile.span,
+    tile.components,
+    stopper(s.asked),
+    s.reader.budget,
+    s.reader.scratch,
+    s.reader.blocks,
+    s.past,
+    feature,
+  )
+
+proc stoppable(work = Ample): Stoppable =
+  Stoppable(reader: Reader(budget: budgetOf(work = work)))
+
+proc questionsDue(s: Stoppable): int =
+  ## One for each 2^20 units of the work that is charged.
+  var left = 0'i64
+  for shift in countdown(40, 0):
+    var probe = s.reader.budget
+    if probe.charge(costWork, left + (1'i64 shl shift)) == j2Ok:
+      left += 1'i64 shl shift
+  int((Ample - left) div WorkPerQuestion)
+
+proc checkGivenBack(s: var Stoppable) =
+  ## After a stop the storage reads the next tile as fresh storage does, and all of it goes back.
+  let next = tile(packed(TableB5) & body(8), width = 192, height = 128)
+  var fresh = stoppable()
+  s.read(next)
+  fresh.read(next)
+  doAssert s.status == j2Ok and s.past == fresh.past and s.asked.count == 0
+  doAssert s.reader.blocks.places == fresh.reader.blocks.places
+  doAssert s.reader.scratch.release(s.reader.budget) == j2Ok
+  doAssert s.reader.blocks.release(s.reader.budget) == j2Ok
+  doAssert s.reader.budget.unused(Ample), "All memory is given back"
+
+const Million = 4096
+  ## Samples a side of a precinct of 1024 by 1024 blocks: 1,048,576 blocks, and 1,398,101 nodes
+  ## in each tree.
+
+proc millionBlocks(data: seq[byte], options = J2kOptions(), components = 1): Tile =
+  tile(
+    data, Million, Million, blockSize = 2, components = components, options = options
+  )
+
+let OneSample = J2kOptions(region: J2kRect(width: 1, height: 1))
+  ## Not a constant: clang refuses the C code of one that holds a nil callback.
+
+proc testStopInsideAPacket() =
+  # One byte that builds the trees and walks them for a million blocks, and brings none.
+  let stream = millionBlocks(packed(NothingIncluded), OneSample)
+  var whole = stoppable()
+  whole.read(stream)
+  doAssert whole.status == j2Ok and whole.questionsDue >= 14
+  let asked = whole.asked.count
+  doAssert abs(asked - whole.questionsDue) <= 1, $asked & " questions"
+  for last in [1, 2, asked - 1]:
+    var s = stoppable()
+    s.read(stream, last)
+    doAssert s.status == j2Stopped and s.asked.count == last, "Question " & $last
+    doAssert s.past == 0 and s.reader.blocks.list.len == 0
+    # The first two come while the trees are made, so there is no storage yet but the list.
+    if last < 3:
+      doAssert s.reader.held == sizeof(TileBlock), "Question " & $last & " came late"
+    s.checkGivenBack()
+
+proc testStopWhileStatesAreMade() =
+  # The work ends with the last state, so nothing can ask after them: the third question comes
+  # while the states of the blocks are set.
+  let
+    stream = millionBlocks(packed(NothingIncluded), OneSample)
+    built = 2 * 1_398_101 + Million div 4 * (Million div 4) + 2
+      # The place and the header byte.
+  var s = Stoppable(reader: Reader(budget: budgetOf(work = built + 1)))
+  s.read(stream)
+  doAssert s.status == j2LimitReached and s.asked.count == 3, $s.asked.count
+  # The next precinct uses the storage again, and is asked for while that is cleared.
+  let two = millionBlocks(
+    packed(NothingIncluded) & packed(NothingIncluded), OneSample, components = 2
+  )
+  var whole = stoppable()
+  whole.read(two)
+  doAssert whole.status == j2Ok
+  doAssert abs(whole.asked.count - whole.questionsDue) <= 1, $whole.asked.count
+  s = stoppable()
+  s.read(two, whole.asked.count div 2 + 1)
+  doAssert s.status == j2Stopped and s.past == 1
+  s.checkGivenBack()
+
+proc testStopInABody() =
+  # Every one of 257 by 256 blocks has a byte. A stop leaves those before it.
+  const (Columns, Rows) = (257, 256)
+  var header = "1"
+  for y in 0 ..< Rows:
+    for x in 0 ..< Columns:
+      var levels = 1
+      while levels < 10 and x mod (1 shl levels) == 0 and y mod (1 shl levels) == 0:
+        inc levels
+      header.add repeat('1', 2 * levels) & "0 0 001"
+  let stream =
+    tile(packed(header) & body(Columns * Rows), 4 * Columns, 4 * Rows, blockSize = 2)
+  var whole = stoppable()
+  whole.read(stream)
+  doAssert whole.status == j2Ok and whole.reader.blocks.list.len == Columns * Rows
+  doAssert whole.asked.count == whole.questionsDue + 1, $whole.asked.count
+  var s = stoppable()
+  s.read(stream, whole.asked.count)
+  doAssert s.status == j2Stopped and s.past == 0
+  doAssert s.reader.blocks.places == whole.reader.blocks.places[0 ..< 1 shl 16]
+  s.checkGivenBack()
+
+proc testStopBetweenLayers() =
+  # The first packet brings a block, and very many empty ones follow. A stop between two of
+  # them leaves what the data leave that end there.
+  const Layers = 65_535
+  var stream = tile(
+    packed("1 1 1 0 0 001") & body(1) & newSeq[byte](9 * Layers - 1), components = 9
+  )
+  for tc in stream.components.mitems:
+    tc.style.packets.layers = Layers
+  # The 589,815 packets ask once for each 65,536 of them, and the work once.
+  var s = stoppable()
+  s.read(stream)
+  doAssert s.status == j2Ok and s.asked.count == 9 and s.questionsDue == 1,
+    $s.asked.count
+  s.read(stream, 1)
+  doAssert s.status == j2Stopped and s.asked.count == 1
+  doAssert s.past in 1 shl 16 .. 9 * Layers - 1
+  var cut = stream
+  cut.span.len = s.past
+  var ended = stoppable()
+  ended.read(cut)
+  doAssert ended.status == j2CutData and ended.past == s.past
+  doAssert s.reader.blocks.places == ended.reader.blocks.places
+  doAssert s.reader.blocks.places == @[(rect(0, 0, 8, 8), 1'i64)]
+  s.checkGivenBack()
+
+proc testStopWhilePrecinctsAreMade() =
+  # 1024 by 1025 precincts of 2 by 2 samples in two layers, and no packet: their states take
+  # much longer than a unit each. With fewer than 2^20 nothing is asked.
+  for (rows, questions) in [(1025'i64, 17), (64, 0)]:
+    var stream =
+      tile(@[], 2 * 1024, 2 * rows, blockSize = 2, precinct = 1, options = OneSample)
+    stream.components[0].style.packets.layers = 2
+    if questions > 0:
+      var s = stoppable()
+      s.read(stream, 2)
+      doAssert s.status == j2Stopped and s.asked.count == 2, $s.asked.count
+      s.checkGivenBack()
+    else:
+      var s = stoppable()
+      s.read(stream)
+      doAssert s.status == j2CutData and s.asked.count == 0
+
+proc testStopAfterManyPackets() =
+  # 16384 components of 8 by 8 samples in 9 layers: 147,456 packets of one zero byte, each
+  # empty. They charge too little work for a question by work, so one comes after each 65,536.
+  const Layers = 9
+  var stream = tile(newSeq[byte](16384 * Layers), components = 16384)
+  for tc in stream.components.mitems:
+    tc.style.packets.layers = Layers
+  var whole = stoppable()
+  whole.read(stream)
+  doAssert whole.status == j2Ok and whole.past == 16384 * Layers
+  doAssert whole.asked.count == 2, $whole.asked.count
+  var s = stoppable()
+  s.read(stream, 2)
+  doAssert s.status == j2Stopped and s.asked.count == 2, $s.asked.count
+  doAssert s.past == 2 * 65_536, $s.past
+  s.checkGivenBack()
+
+proc testDueQuestionIsAskedOnce() =
+  # A question that the work makes due is asked once, also when the packets make one due too.
+  var
+    asked = Asked()
+    budget = budgetOf()
+    questions = initQuestions(stopper(asked), budget)
+  doAssert budget.charge(costWork, WorkPerQuestion) == j2Ok
+  doAssert questions.askWhenDue(budget, anyway = true) == j2Ok
+  doAssert asked.count == 1, $asked.count
+  doAssert questions.askWhenDue(budget, anyway = true) == j2Ok
+  doAssert asked.count == 2, "No work is due, so the packets alone ask"
+  doAssert questions.askWhenDue(budget) == j2Ok
+  doAssert asked.count == 2, "Nothing is due and nothing asks"
+
+type Witness = object
+  gone: ptr bool
+
+proc `=destroy`(w: Witness) =
+  if w.gone != nil:
+    w.gone[] = true
+
+proc testCallbackIsNotKept() =
+  # The storage outlives the call, and what the callback holds does not.
+  var
+    gone = false
+    reader = Reader(budget: budgetOf())
+
+  proc readOnce(gone: ptr bool) =
+    let
+      witness = (ref Witness)(gone: gone)
+      stream = tile(@[0x00'u8])
+      stop = proc(): bool {.gcsafe, raises: [].} =
+        witness == nil
+    var
+      past: int64
+      feature: J2kFeature
+    doAssert readPackets(
+      stream.data, stream.span, stream.components, stop, reader.budget, reader.scratch,
+      reader.blocks, past, feature,
+    ) == j2Ok
+
+  readOnce(addr gone)
+  doAssert gone, "The scratch holds the callback"
+
 testMemory()
 testRefusedMemory()
 testManyBlocks()
@@ -584,3 +801,11 @@ testAnotherBudget()
 testShortBudgetReleasesNothing()
 testBlocksReleaseAllOrNothing()
 testEqualCountsOfOtherShapes()
+testStopInsideAPacket()
+testStopWhileStatesAreMade()
+testStopInABody()
+testStopBetweenLayers()
+testStopWhilePrecinctsAreMade()
+testStopAfterManyPackets()
+testDueQuestionIsAskedOnce()
+testCallbackIsNotKept()

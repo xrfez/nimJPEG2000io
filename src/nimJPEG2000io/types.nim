@@ -103,16 +103,21 @@ type
       ## negative or alone zero are an invalid request. With a reduction, a region narrower or
       ## lower than 2^reduce can hold no sample: the status is j2Ok and the output empty.
     stop*: proc(): bool {.gcsafe, raises: [].}
-      ## Optional callback; nil asks nothing. A decode calls it on the calling thread, at least
-      ## before each code-block and before the pixels are written. Once it returns true the
-      ## decode ends with `j2Stopped`, decodes no more and does not call it again. It is not
-      ## called after the pixels are written, so a whole picture is never `j2Stopped`. A peek
-      ## never calls it.
+      ## Optional callback; nil asks nothing. A decode calls it on the calling thread: while the
+      ## packets are read, at least once for each 2^20 units of the work that `maxWork` bounds
+      ## and for each 65,536 packets, and then before each code-block, before the wavelet of
+      ## each component and before the pixels are written. Once it returns true the decode ends
+      ## with `j2Stopped`, decodes no more and does not call it again. It is not called after the
+      ## pixels are written, so a whole picture is never `j2Stopped`. A peek never calls it.
       ##
-      ## It is not called while the headers and the packets are read, before the first
-      ## code-block. That took about 10 ms for pictures of 2048 by 2048 in code-blocks of 64 by
-      ## 64. It takes about half a second for each million code-blocks, and 0.2 seconds for the
-      ## most components a file can have. `maxWork` bounds it.
+      ## A step that has begun is finished, so a decode can end later than a deadline by the time
+      ## of one step. `stop` is not called
+      ## - until the headers are read and the packets counted, which takes longest with very many
+      ##   components and levels;
+      ## - while the memory for the samples is made, before the first code-block;
+      ## - during the wavelet of a component;
+      ## - while the pixels are written, after the last call.
+      ## The last three take longer the more samples are asked for, which `maxSamples` bounds.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
       ## A negative value is an invalid request. Judged from the headers: a picture past it is

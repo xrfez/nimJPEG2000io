@@ -1,13 +1,17 @@
 ## Checks T.800 B.10.1–B.10.5. Each guard of the module was removed alone and a block here failed:
 ## without the stuffing check a nonzero MSB is accepted, without the terminal FF step `finish`
 ## misses the stuffed byte, without the node threshold a query reads past its zero run, and
-## without the work or memory charges input is read on an exhausted budget.
+## without the work or memory charges input is read on an exhausted budget. Also each alone: the
+## questions in making and in clearing a tree, the memory given back when one is stopped, and
+## the work left out that is still ahead.
 
 import std/assertions
 import nimJPEG2000io/[budget, packetbits, types]
 
 proc makeBudget(memory = 1_000_000'i64, work = 100_000'i64): Budget =
   doAssert initBudget(memory, work, 0, result) == j2Ok
+
+var never: Questions ## Asks nobody.
 
 proc openBits(data: openArray[byte], bits: var Bits) =
   doAssert initBits(data, Span(len: int64(data.len)), bits) == j2Ok
@@ -85,7 +89,7 @@ proc checkTree(width, height: int, values, order: openArray[int]) =
   var
     b = makeBudget()
     tree: Tree
-  doAssert initTree(width, height, b, tree) == j2Ok
+  doAssert initTree(width, height, b, never, tree) == j2Ok
   for cycle in 0 .. 1:
     var enc = encoder(width, height, values)
     for threshold in [0, 1, 2, 5, 3, 6, 10, 10]:
@@ -105,7 +109,7 @@ proc checkTree(width, height: int, values, order: openArray[int]) =
       var tail: uint64
       doAssert readBits(bits, data, 9, b, tail) == j2Ok
       doAssert tail == 0x155, "tag tree must consume exactly the encoded bits"
-    clear(tree)
+    doAssert clear(tree, b, never) == j2Ok
   doAssert releaseTree(tree, b) == j2Ok
 
 block stuffedPositions:
@@ -242,7 +246,7 @@ block standardTree:
       value = -1
       status: J2kStatus
     doAssert initBits(data, Span(len: length), bits) == j2Ok
-    doAssert initTree(6, 3, b, tree) == j2Ok
+    doAssert initTree(6, 3, b, never, tree) == j2Ok
     for leaf, expected in [1, 3, 2]:
       status = readValue(bits, tree, data, leaf, 4, b, value)
       if status != j2Ok:
@@ -258,8 +262,8 @@ block packetExample:
     bits: Bits
     data: seq[byte]
     inclusion, zeroPlanes: Tree
-  doAssert initTree(3, 2, b, inclusion) == j2Ok
-  doAssert initTree(3, 2, b, zeroPlanes) == j2Ok
+  doAssert initTree(3, 2, b, never, inclusion) == j2Ok
+  doAssert initTree(3, 2, b, never, zeroPlanes) == j2Ok
 
   proc open(header: string) =
     var payload: seq[bool]
@@ -326,14 +330,14 @@ block treePrefixes:
     for leaf in 0 .. Values.high:
       payload.add enc.emit(leaf, threshold)
   let data = pack(payload)
-  doAssert initTree(5, 3, b, tree) == j2Ok
+  doAssert initTree(5, 3, b, never, tree) == j2Ok
 
   proc read(length: int): J2kStatus =
     var
       bits: Bits
       found: bool
       next: int64
-    clear(tree)
+    doAssert clear(tree, b, never) == j2Ok
     doAssert initBits(data, Span(len: length), bits) == j2Ok
     for threshold in [2, 10]:
       for leaf in 0 .. Values.high:
@@ -386,7 +390,7 @@ block treeLimits:
     found = true
   doAssert below(bits, tree, data, 0, 1, b, found) == j2InvalidRequest,
     "empty tree has no leaves"
-  doAssert initTree(1, 1, b, tree) == j2Ok
+  doAssert initTree(1, 1, b, never, tree) == j2Ok
   openBits(data, bits)
   doAssert below(bits, tree, data, -1, 1, b, found) == j2InvalidRequest, "negative leaf"
   doAssert below(bits, tree, data, 1, 1, b, found) == j2InvalidRequest,
@@ -410,7 +414,7 @@ block treeWork:
     tree: Tree
     found = false
     memory = makeBudget()
-  doAssert initTree(2, 2, memory, tree) == j2Ok
+  doAssert initTree(2, 2, memory, never, tree) == j2Ok
   openBits(data, bits)
   var work = makeBudget(work = 1)
   doAssert below(bits, tree, data, 0, 0, work, found) == j2LimitReached,
@@ -427,18 +431,20 @@ block treeMemory:
   var
     tree: Tree
     b = makeBudget(memory = 0)
-  doAssert initTree(1, 1, b, tree) == j2LimitReached, "reserve before allocating a node"
-  doAssert initTree(0, 1, b, tree) == j2InvalidRequest, "zero width"
-  doAssert initTree(1, -1, b, tree) == j2InvalidRequest, "negative height"
+  doAssert initTree(1, 1, b, never, tree) == j2LimitReached,
+    "reserve before allocating a node"
+  doAssert initTree(0, 1, b, never, tree) == j2InvalidRequest, "zero width"
+  doAssert initTree(1, -1, b, never, tree) == j2InvalidRequest, "negative height"
   b = makeBudget(memory = high(int64))
-  doAssert initTree(high(int64), 2, b, tree) == j2LimitReached, "overflowing node count"
-  doAssert initTree(1'i64 shl 32, 1'i64 shl 32, b, tree) == j2LimitReached,
+  doAssert initTree(high(int64), 2, b, never, tree) == j2LimitReached,
+    "overflowing node count"
+  doAssert initTree(1'i64 shl 32, 1'i64 shl 32, b, never, tree) == j2LimitReached,
     "node count that wraps to zero"
 
   var nodeBytes = 0'i64
   for size in 1'i64 .. 64'i64:
     var probe = makeBudget(memory = size)
-    if initTree(1, 1, probe, tree) == j2Ok:
+    if initTree(1, 1, probe, never, tree) == j2Ok:
       nodeBytes = size
       doAssert releaseTree(tree, probe) == j2Ok
       break
@@ -451,7 +457,8 @@ block treeMemory:
     doAssert treeNodes(width, height, nodes) == j2Ok
     doAssert nodes == count, "nodes of all levels"
     b = makeBudget(memory = nodes * NodeBytes)
-    doAssert initTree(width, height, b, tree) == j2Ok, "the count is what a tree takes"
+    doAssert initTree(width, height, b, never, tree) == j2Ok,
+      "the count is what a tree takes"
     doAssert charge(b, costMemory, 1) == j2LimitReached
     doAssert releaseTree(tree, b) == j2Ok
   var nodes = -1'i64
@@ -461,15 +468,15 @@ block treeMemory:
   doAssert nodes == -1
 
   b = makeBudget(memory = 24 * nodeBytes - 1)
-  doAssert initTree(5, 3, b, tree) == j2LimitReached,
+  doAssert initTree(5, 3, b, never, tree) == j2LimitReached,
     "charge all levels, including odd parents"
   b = makeBudget(memory = 24 * nodeBytes)
-  doAssert initTree(5, 3, b, tree) == j2Ok
-  doAssert initTree(1, 1, b, tree) == j2InvalidRequest,
+  doAssert initTree(5, 3, b, never, tree) == j2Ok
+  doAssert initTree(1, 1, b, never, tree) == j2InvalidRequest,
     "live tree cannot be initialized twice"
   doAssert charge(b, costMemory, 1) == j2LimitReached,
     "tree keeps its reservation when live"
-  clear(tree)
+  doAssert clear(tree, b, never) == j2Ok
   doAssert charge(b, costMemory, 1) == j2LimitReached, "clear retains its reservation"
   var other = makeBudget()
   doAssert releaseTree(tree, other) == j2InvalidRequest,
@@ -488,9 +495,40 @@ block rootToldBefore:
     value = -1
   let data = pack([false, true, true])
   tree.raiseRoot(2) # Without nodes there is no root, and nothing happens.
-  doAssert initTree(2, 1, b, tree) == j2Ok
+  doAssert initTree(2, 1, b, never, tree) == j2Ok
   tree.raiseRoot(2)
   tree.raiseRoot(1) # Less than is known.
   openBits(data, bits)
   doAssert readValue(bits, tree, data, 0, 10, b, value) == j2Ok
   doAssert value == 3, "The root goes on from what it was told: " & $value
+
+block stopsInLargeTrees:
+  # A question is due after 2^20 of the 1,398,101 nodes, in making the tree and in clearing it.
+  const Side = 1024
+  var
+    asked = 0
+    stopping = true
+    b = makeBudget(memory = 1 shl 26, work = 1 shl 23)
+    tree: Tree
+  let stop = proc(): bool {.gcsafe, raises: [].} =
+    {.cast(gcsafe).}:
+      inc asked
+      stopping
+  template postponed(work: int): Questions =
+    var questions = initQuestions(stop, b)
+    doAssert charge(b, costWork, work) == j2Ok
+    questions.postpone(work)
+    questions
+
+  var questions = postponed(1_398_101)
+  doAssert initTree(Side, Side, b, questions, tree) == j2Stopped and asked == 1
+  doAssert charge(b, costMemory, 1 shl 26) == j2Ok, "a stopped tree has no charge"
+  doAssert releaseMemory(b, 1 shl 26) == j2Ok
+  doAssert initTree(Side, Side, b, never, tree) == j2Ok, "the tree is still empty"
+  questions = postponed(1_398_101)
+  doAssert clear(tree, b, questions) == j2Stopped and asked == 2
+  # Work that is charged and comes only after the tree is due no question yet.
+  stopping = false
+  questions = postponed(4 * 1_398_101)
+  doAssert clear(tree, b, questions) == j2Ok and asked == 3, $asked
+  doAssert releaseTree(tree, b) == j2Ok
