@@ -12,6 +12,9 @@
 ## JPX one; and in `outputSize` the sample limit, the bound on the levels, either sum of the image's
 ## edges and the status of the plan. Also with the tiles across and down swapped, with the channels'
 ## list charged twice by the entry module, and with no memory for the layout in `outputSize`.
+## The regions of interest: seen to fail with the refusal of a shift taken out of
+## `layout.tileComponent`, and with a shift of 0 refused there too.
+## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 
 import std/[assertions, strutils, tables]
 import nimJPEG2000io
@@ -216,7 +219,7 @@ const Refused = {
   "grey53pptparts": j2fPpt,
   "grey53pptsop": j2fPpt,
   "grey53roi": j2fRgn,
-  "grey53roitile": j2fRgn,
+  "grey53roitile": j2fMultipleTiles,
   "grey53roiwholecomponent": j2fRgn,
   "rgb53roi": j2fRgn,
 }.toTable
@@ -643,14 +646,17 @@ proc orderOfFaults() =
   let tiled = siz(2, 9, @[Grey8], tileWidth = 1)
   let opacity = box("cdef", be(1, 2) & be(0, 2) & be(1, 2) & be(0, 2))
   # A marker that is refused comes before all that is found out later, and is named.
-  let rgn = "\xFF\x5E\x00\x05\x00\x00\x07"
-  let refusedMarker = siz(1, 9, @[Deep, Deep]) & rgn & Quantisation & Coding & Tile
+  let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
+  let refusedMarker = siz(1, 9, @[Deep, Deep]) & poc & Quantisation & Coding & Tile
   let r =
-    refusedMarker.expect(j2UnsupportedFeature, j2fRgn, options = J2kOptions(reduce: 9))
-  doAssert r.marker == 0xFF5E
+    refusedMarker.expect(j2UnsupportedFeature, j2fPoc, options = J2kOptions(reduce: 9))
+  doAssert r.marker == 0xFF5F
   # The settings of a single component are read, and stand in nobody's way.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
   (siz(1, 9, @[Grey8]) & coc & Quantisation & Coding & Tile).expect(j2Ok)
+  # A main header refused at its end, for a second COC, still tells the levels of its COD.
+  let twice = siz(1, 9, @[Grey8]) & coc & coc & Quantisation & Coding & Tile
+  doAssert twice.expect(j2BadHeader).info.mainLevels == 1
   # Layout, channels, pixels, output, tiles.
   let two = siz(2, 9, @[Deep], tileWidth = 1).stream
   file(opacity, two).expect(j2UnsupportedFeature, j2fMultipleTiles)
@@ -683,6 +689,29 @@ proc orderOfFaults() =
   let whole = file()
   let at = whole.rfind("jp2c") - 4
   (whole[0 ..< at] & be(500, 4) & whole[at + 4 .. ^1]).expect(j2CutData)
+
+func rgn(component, shift: int): string =
+  "\xFF\x5E\x00\x05" & char(component) & "\x00" & char(shift)
+
+func tileWith(header: string): string =
+  ## `Tile` with `header` between its SOT and SOD, and a length that counts it.
+  const SotLen = 12
+  Tile[0 ..< 6] & be(Tile.len - 2 + header.len, 4) & Tile[10 ..< SotLen] & header &
+    Tile[SotLen .. ^1]
+
+proc regionsOfInterest() =
+  ## A shift is refused wherever its RGN stands; the four reference pictures with regions are
+  ## held to the same by `referencePictures`.
+  let start = siz(1, 9, @[Grey8, Grey8, Grey8])
+  for shift in [0, 7]:
+    for data in [
+      start & rgn(1, shift) & Quantisation & Coding & Tile,
+      start & Quantisation & Coding & tileWith(rgn(1, shift)),
+    ]:
+      if shift == 0:
+        data.expect(j2Ok)
+      else:
+        data.expect(j2UnsupportedFeature, j2fRgn)
 
 proc inventedInfo() =
   ## `outputSize` takes what a program hands it.
@@ -728,6 +757,7 @@ proc main*() =
   codestreamWins()
   shortStreams()
   orderOfFaults()
+  regionsOfInterest()
   inventedInfo()
 
 when isMainModule:

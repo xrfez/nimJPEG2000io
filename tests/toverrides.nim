@@ -1,6 +1,9 @@
-## Reads the settings of single components, COC and QCC, and resolves styles from all levels.
+## Reads the settings of single components, COC, QCC and RGN, and resolves styles from all levels.
 ## Seen to fail with each check of the component settings in coding.nim taken out alone, with a
 ## number of one width only, without the sorting, and without each of its charges.
+## `regionLevels` was seen to fail with the regions of one of the two headers not applied, and
+## with those of the main header applied last. What `release` leaves: seen to fail with the lists
+## emptied and COD and QCD kept.
 
 import std/[algorithm, assertions, sequtils]
 import nimJPEG2000io/[budget, coding, types]
@@ -25,11 +28,16 @@ func qccBytes(component: int, body: openArray[byte], components = 3): seq[byte] 
   ## `body` starts with Sqcc.
   segment(number(component, components) & @body)
 
+func rgnBytes(component: int, body: openArray[byte], components = 3): seq[byte] =
+  ## `body` starts with Srgn.
+  segment(number(component, components) & @body)
+
 type Kind = enum
   aCod
   aCoc
   aQcd
   aQcc
+  aRgn
 
 proc add(
     header: var CodingHeader,
@@ -49,6 +57,8 @@ proc add(
     readQcd(data, span, extensions, budget, header)
   of aQcc:
     readQcc(data, span, components, extensions, budget, header)
+  of aRgn:
+    readRgn(data, span, components, extensions, budget, header)
 
 proc one(
     kind: Kind,
@@ -69,9 +79,22 @@ proc one(
 const
   PlainCoding = [0'u8, 0, 4, 4, 0, 1] # Scoc, no levels, blocks of 64 by 64, 5/3.
   PlainQuant = [0x40'u8, 0x48] # Two guard bits, exponent 9.
+  PlainRegion = [0'u8, 37] # Maxshift by 37.
+
+func plain(kind: Kind, component: int, components = 3): seq[byte] =
+  ## A sound segment for one component.
+  case kind
+  of aCoc:
+    cocBytes(component, PlainCoding, components)
+  of aQcc:
+    qccBytes(component, PlainQuant, components)
+  of aRgn:
+    rgnBytes(component, PlainRegion, components)
+  of aCod, aQcd:
+    @[]
 
 block componentNumbers:
-  # T.800 Tables A.22 and A.31: one byte below 257 components, else two.
+  # T.800 Tables A.22, A.24 and A.31: one byte below 257 components, else two.
   var header: CodingHeader
   for (components, last) in [(1, 0), (3, 2), (256, 255), (257, 256), (16384, 16383)]:
     for id in [0, last]:
@@ -79,12 +102,19 @@ block componentNumbers:
         j2Ok
       doAssert header.codings.len == 1 and int(header.codings[0].id) == id
       doAssert header.codings[0].coding.blockWidth == 6, "read from the wrong place"
-      doAssert header.quants.len == 0 and not header.hasCod and header.hasSettings
+      doAssert header.quants.len == 0 and not header.hasCod and
+        header.hasCodingQuantOrRegion
       doAssert one(aQcc, qccBytes(id, PlainQuant, components), header, components) ==
         j2Ok
       doAssert header.quants.len == 1 and int(header.quants[0].id) == id
       doAssert header.quants[0].quant.steps[0] == Step(exponent: 9)
-      doAssert header.codings.len == 0 and not header.hasQuant and header.hasSettings
+      doAssert header.codings.len == 0 and not header.hasQuant and
+        header.hasCodingQuantOrRegion
+      doAssert one(aRgn, plain(aRgn, id, components), header, components) == j2Ok
+      doAssert header.regions ==
+        @[ComponentRegion(id: uint16(id), region: Region(shift: 37))]
+      doAssert header.hasCodingQuantOrRegion and not header.hasCodingOrQuant,
+        "CAP depends on no region"
     if components != 256:
       for id in [last + 1, 255, 65535]:
         if id > last and (components > 256 or id < 256):
@@ -93,6 +123,8 @@ block componentNumbers:
             j2BadHeader, message
           doAssert one(aQcc, qccBytes(id, PlainQuant, components), header, components) ==
             j2BadHeader, message
+          doAssert one(aRgn, plain(aRgn, id, components), header, components) ==
+            j2BadHeader, message
   # The other width leaves a byte too many or too few.
   for (bytes, components) in [(256, 257), (257, 256)]:
     doAssert one(aCoc, cocBytes(0, PlainCoding, bytes), header, components) ==
@@ -100,6 +132,8 @@ block componentNumbers:
     # A QCC with one byte less has no step, and with one more a step too many.
     doAssert one(aQcc, qccBytes(0, PlainQuant, bytes), header, components) == j2BadHeader,
       "QCC of the other width"
+    doAssert one(aRgn, plain(aRgn, 0, bytes), header, components) == j2BadHeader,
+      "RGN of the other width"
 
 block overrideFields:
   var header: CodingHeader
@@ -166,12 +200,33 @@ block overrideFields:
   doAssert header.quants[0].quant ==
     Quantisation(kind: quantPart2, kindId: 3, values: Span(offset: 4, len: 2))
 
+block regionFields:
+  var header: CodingHeader
+  for shift in 0'u8 .. 255:
+    doAssert one(aRgn, rgnBytes(1, [0'u8, shift]), header) == j2Ok
+    doAssert header.regions[0].region == Region(shift: shift)
+  # T.800 Table A.25 reserves every other style. Part 2 gives some a meaning and parameters of
+  # their own.
+  for style in 1'u8 .. 255:
+    let data = rgnBytes(1, [style, 5, 6, 7])
+    doAssert one(aRgn, data, header) == j2BadHeader, "Srgn " & $style
+    doAssert one(aRgn, data, header, extensions = {extHt}) == j2BadHeader
+    doAssert one(aRgn, data, header, extensions = {extPart2}) == j2Ok
+    doAssert header.regions[0].region ==
+      Region(kind: regionPart2, kindId: style, values: Span(offset: 4, len: 3))
+  # Maxshift stays as it is there.
+  doAssert one(aRgn, rgnBytes(1, [0'u8, 5]), header, extensions = {extPart2}) == j2Ok
+  doAssert header.regions[0].region == Region(shift: 5)
+  doAssert one(aRgn, rgnBytes(1, [0'u8, 5, 6]), header, extensions = {extPart2}) ==
+    j2BadHeader
+
 block overrideLengths:
   var header: CodingHeader
   for components in [256, 257]:
     for (kind, whole) in {
       aCoc: cocBytes(0, PlainCoding, components),
       aQcc: qccBytes(0, PlainQuant, components),
+      aRgn: plain(aRgn, 0, components),
     }:
       for n in 0 ..< whole.len:
         let cut = whole[0 ..< n]
@@ -255,8 +310,56 @@ block sixtyFourLevels:
       doAssert int(style.coding.blockWidth) == 2 + (if has(0): 2 else: 1), message
       doAssert int(style.quant.steps[0].exponent) == (if has(3): 2 else: 1), message
 
+block regionLevels:
+  # Component 1 with a region in neither header, in one or in both, among those of the others.
+  # T.800 A.6.3: the tile's counts, also when it has no shift.
+  const None = -1
+  for inMain in [None, 0, 1, 37, 255]:
+    for inTile in [None, 0, 1, 37, 255]:
+      for beside in [@[], @[2, 0]]:
+        var budget: Budget
+        doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+        var styles = CodingSet(tiles: @[TileCoding(id: 5)])
+        let cod = segment(@[0'u8, 0, 0, 1, 0] & PlainCoding[1 .. ^1])
+        doAssert styles.main.add(aCod, cod, budget) == j2Ok
+        doAssert styles.main.add(aQcd, segment(PlainQuant), budget) == j2Ok
+        proc fill(header: var CodingHeader, own, other: int) =
+          for id in beside:
+            doAssert header.add(aRgn, rgnBytes(id, [0'u8, byte(other)]), budget) == j2Ok
+          if own != None:
+            doAssert header.add(aRgn, rgnBytes(1, [0'u8, byte(own)]), budget) == j2Ok
+          doAssert header.finish(budget) == j2Ok
+
+        styles.main.fill(inMain, 88)
+        styles.tiles[0].header.fill(inTile, 99)
+        for (tile, component, shift) in [
+          (4, 1, max(inMain, 0)),
+          (
+            5,
+            1,
+            if inTile == None:
+              max(inMain, 0)
+            else:
+              inTile,
+          ),
+          (4, 2, if beside.len > 0: 88 else: 0),
+          (5, 0, if beside.len > 0: 99 else: 0),
+        ]:
+          var style: Style
+          doAssert resolve(styles, uint16(tile), uint16(component), budget, style) ==
+            j2Ok
+          doAssert style.region == Region(shift: uint8(shift)),
+            "main " & $inMain & ", tile " & $inTile & ": " & $style.region
+          # A region touches nothing else.
+          style.region = Region()
+          var without = CodingSet(main: styles.main)
+          without.main.regions = @[]
+          var bare: Style
+          doAssert resolve(without, 0, uint16(component), budget, bare) == j2Ok
+          doAssert style == bare
+
 block anyOrder:
-  # The segments of two components among COD and QCD, in all 720 orders.
+  # The segments of two components among COD and QCD, in all 5040 orders.
   let segments = [
     (aCod, @[0'u8, 12, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]),
     (aQcd, segment(PlainQuant)),
@@ -264,6 +367,7 @@ block anyOrder:
     (aCoc, cocBytes(0, [0'u8, 0, 3, 4, 0, 1])),
     (aQcc, qccBytes(2, PlainQuant)),
     (aQcc, qccBytes(0, [0x20'u8, 0x50])),
+    (aRgn, plain(aRgn, 1)),
   ]
   var order = toSeq(0 .. segments.high)
   var expected = CodingHeader()
@@ -282,28 +386,25 @@ block anyOrder:
       doAssert header.quants.mapIt(int(it.id)) == @[0, 2]
     doAssert header == expected, "the order of the segments counts"
     doAssert header.overrideBytes ==
-      2 * (sizeof(ComponentCoding) + sizeof(ComponentQuant))
+      2 * (sizeof(ComponentCoding) + sizeof(ComponentQuant)) + sizeof(ComponentRegion)
     doAssert header.release(budget) == j2Ok and header.overrideBytes == 0
-    doAssert header.codings.len == 0 and header.quants.len == 0 and header.hasCod
+    doAssert header.codings.len == 0 and header.quants.len == 0
+    doAssert header.regions.len == 0
+    doAssert not (header.hasCod or header.hasQuant), "COD or QCD stayed"
     doAssert budget.charge(costMemory, Ample) == j2Ok, "memory stays charged"
     inc orders
     if not order.nextPermutation():
       break
-  doAssert orders == 720
+  doAssert orders == 5040
 
 block twice:
-  for kind in [aCoc, aQcc]:
+  for kind in [aCoc, aQcc, aRgn]:
     for ids in [@[1, 1], @[0, 1, 0], @[2, 1, 0, 1], @[0, 1, 2, 2]]:
       var budget: Budget
       doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
       var header: CodingHeader
       for id in ids:
-        let data =
-          if kind == aCoc:
-            cocBytes(id, PlainCoding)
-          else:
-            qccBytes(id, PlainQuant)
-        doAssert header.add(kind, data, budget) == j2Ok
+        doAssert header.add(kind, plain(kind, id), budget) == j2Ok
       doAssert header.finish(budget) == j2BadHeader, $kind & " twice: " & $ids
       doAssert header == CodingHeader(), "settings nobody can trust stay"
       doAssert budget.charge(costMemory, Ample) == j2Ok, "memory stays charged"
@@ -335,12 +436,7 @@ block manyOverrides:
     for i in 0 ..< Count:
       if result[0] == j2Ok:
         let id = componentAt(order, i)
-        let data =
-          if kind == aCoc:
-            cocBytes(id, PlainCoding, Count)
-          else:
-            qccBytes(id, PlainQuant, Count)
-        result[0] = header.add(kind, data, budget, Count)
+        result[0] = header.add(kind, plain(kind, id, Count), budget, Count)
     if result[0] == j2Ok:
       result[0] = header.finish(budget)
     result[1] = header
@@ -349,8 +445,11 @@ block manyOverrides:
 
   doAssert sizeof(ComponentCoding) < 100, "a COC pays for steps"
   doAssert sizeof(ComponentQuant) < 440, "a QCC pays for precincts"
+  doAssert sizeof(ComponentRegion) <= 40, "an RGN pays for steps"
   for (kind, bytes, record) in {
-    aCoc: (10, sizeof(ComponentCoding)), aQcc: (6, sizeof(ComponentQuant))
+    aCoc: (10, sizeof(ComponentCoding)),
+    aQcc: (6, sizeof(ComponentQuant)),
+    aRgn: (6, sizeof(ComponentRegion)),
   }.mapIt((it[0], it[1][0], it[1][1])):
     # The records, and half as many again while they move into twice the room or are sorted.
     let memory = int64(Count) * record + int64(Count div 2) * record
@@ -367,10 +466,13 @@ block manyOverrides:
       doAssert header.overrideBytes == int64(Count) * record, message
       for i in 0 ..< Count:
         let id =
-          if kind == aCoc:
+          case kind
+          of aCoc:
             header.codings[i].id
-          else:
+          of aQcc:
             header.quants[i].id
+          else:
+            header.regions[i].id
         doAssert int(id) == i, message & ": out of order"
       doAssert fill(kind, order, memory, work - 1)[0] == j2LimitReached,
         message & ": work not charged"
@@ -378,23 +480,17 @@ block manyOverrides:
         message & ": memory not charged"
 
   # Sorting alone lacks the memory: three entries have room for four, and need one more.
-  for kind in [aCoc, aQcc]:
-    let record =
-      if kind == aCoc:
-        sizeof(ComponentCoding)
-      else:
-        sizeof(ComponentQuant)
+  for (kind, record) in {
+    aCoc: sizeof(ComponentCoding),
+    aQcc: sizeof(ComponentQuant),
+    aRgn: sizeof(ComponentRegion),
+  }:
     for lacking in [0, 1]:
       var budget: Budget
       doAssert initBudget(7'i64 * record - lacking, Ample, 0, budget) == j2Ok
       var header: CodingHeader
       for id in [2, 1, 0]:
-        let data =
-          if kind == aCoc:
-            cocBytes(id, PlainCoding)
-          else:
-            qccBytes(id, PlainQuant)
-        doAssert header.add(kind, data, budget) == j2Ok
+        doAssert header.add(kind, plain(kind, id), budget) == j2Ok
       # Only what sorting needs is left.
       doAssert budget.charge(costMemory, 2'i64 * record) == j2Ok
       doAssert header.finish(budget) == (if lacking == 0: j2Ok else: j2LimitReached)

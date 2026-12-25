@@ -47,6 +47,11 @@ proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
   for i, own in r.styles.main.quants:
     doAssert int(own.id) < r.canvas.components.len, "a component that is not there"
     doAssert i == 0 or r.styles.main.quants[i - 1].id < own.id, "QCC out of order"
+  for i, own in r.styles.main.regions:
+    doAssert int(own.id) < r.canvas.components.len, "a component that is not there"
+    doAssert i == 0 or r.styles.main.regions[i - 1].id < own.id, "RGN out of order"
+    doAssert own.region.kind == regionMaxshift or extPart2 in r.header.extensions,
+      "Part 2 unsaid"
   if r.status == j2Ok:
     doAssert whole and r.styles.main.hasCod and r.styles.main.hasQuant,
       "records missing"

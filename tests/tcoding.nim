@@ -1,8 +1,8 @@
 ## Reads COD and QCD and resolves styles. Seen to fail with each check of coding.nim taken out
 ## alone, with tile overrides applied before the main header's, with equation E-5 counting
 ## sub-bands instead of levels, and with the default precinct exponent 14.
-## The override lookup was seen to fail when it scanned the list, did not charge its steps, or
-## bisected one entry off. It was seen to hang when the lookup went on after a refused step.
+## The override lookup was seen to fail when it scanned the list, did not charge its work, charged
+## it step by step, or bisected one entry off.
 ## `bandPlanes` was seen to fail without the lower bound of zero, and without either end of the
 ## check that the band has a step.
 ## COC and QCC are read in toverrides.nim.
@@ -470,10 +470,10 @@ block workLimits:
   s.tiles = @[TileCoding(id: 0)]
   doAssert initBudget(0, 4, 0, budget) == j2Ok
   doAssert resolve(s, 0, 0, budget, style) == j2LimitReached, "tile work bypassed"
-  # A lookup refused its first step has to end; one that goes on never returns.
+  # The refusal of a lookup's work is not lost behind the entry it would find.
   s.main.codings = @[ComponentCoding(id: 0)]
   var none: Budget
-  doAssert resolve(s, 0, 0, none, style) == j2LimitReached, "refused lookup step lost"
+  doAssert resolve(s, 0, 0, none, style) == j2LimitReached, "refused lookup lost"
 
 proc overrides(ids: openArray[uint16]): seq[ComponentCoding] =
   ## One coding override a component, told apart by its code-block width.
@@ -512,6 +512,29 @@ block overrideLookup:
       doAssert int(style.coding.blockWidth) == width, "wrong component override"
       doAssert resolve(inTiles, id, 0, budget, style) == j2Ok
       doAssert int(style.coding.blockWidth) == width, "wrong tile override"
+
+block lookupCost:
+  # floor(log2 n) + 1 units whatever is looked for, and one for the only step of the style.
+  for (count, cost) in [(0, 0), (1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (8, 4)]:
+    var s = CodingSet(
+      main: CodingHeader(
+        hasCod: true,
+        cod: Cod(coding: codingParams(2)),
+        hasQuant: true,
+        quant: quantisation(2),
+        codings: overrides(toSeq(0 ..< count).mapIt(uint16(it))),
+      )
+    )
+    for id in 0 .. count:
+      for lacking in [0, 1]:
+        var budget: Budget
+        doAssert initBudget(0, cost + 1 - lacking, 0, budget) == j2Ok
+        var style: Style
+        let message = "component " & $id & " among " & $count
+        doAssert resolve(s, 0, uint16(id), budget, style) ==
+          (if lacking == 0: j2Ok else: j2LimitReached), message
+        doAssert lacking == 1 or budget.charge(costWork, 1) == j2LimitReached,
+          message & ": charged too little"
 
 block lookupWork:
   const

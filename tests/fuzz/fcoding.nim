@@ -1,7 +1,8 @@
-## Fuzz COD, COC, QCD, QCC and style resolution with libFuzzer. The first bytes of the input
+## Fuzz COD, COC, QCD, QCC, RGN and style resolution with libFuzzer. The first bytes of the input
 ## choose the signalled extensions, the marker order, which of the four levels the segments go
 ## to, the tile and component resolved, the budgets, the number of components and where the
-## first segment ends. The same two segments are read as COD and QCD and as COC and QCC.
+## first segment ends. The same two segments are read as COD and QCD, as COC and QCC, and the
+## second one as RGN too.
 ##
 ## The last bytes of the input are runs of component settings: which list a run goes to, its
 ## first component, the step to the next one, how many there are and their value. So a few bytes
@@ -23,12 +24,16 @@ const
   Memory = 40_000_000'i64
 
 type
+  List = enum
+    listCodings
+    listQuants
+    listRegions
+
   Run = object ## Settings of one list, whose components go up or down by steps.
     first, step, count: int
-    value: uint8 ## 0 to 7: the exponent, and the block width less 2.
+    value: uint8 ## 0 to 7: the exponent, the block width less 2, and the shift.
 
-  Level = object ## What the runs put into one header.
-    codings, quants: seq[Run]
+  Level = array[List, seq[Run]] ## What the runs put into one header.
 
 proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
 
@@ -69,7 +74,9 @@ proc readDefaults(
     discard readQcc(data, qcdSpan, components, extensions, budget, header)
     discard readCoc(data, codSpan, components, extensions, budget, header)
     discard readCod(data, codSpan, extensions, budget, header)
+    discard readRgn(data, qcdSpan, components, extensions, budget, header)
   else:
+    discard readRgn(data, qcdSpan, components, extensions, budget, header)
     discard readCod(data, codSpan, extensions, budget, header)
     discard readCoc(data, codSpan, components, extensions, budget, header)
     discard readQcd(data, qcdSpan, extensions, budget, header)
@@ -81,12 +88,15 @@ func ordered(header: CodingHeader): bool {.raises: [].} =
     result = result and header.codings[i - 1].id < header.codings[i].id
   for i in 1 ..< header.quants.len:
     result = result and header.quants[i - 1].id < header.quants[i].id
+  for i in 1 ..< header.regions.len:
+    result = result and header.regions[i - 1].id < header.regions[i].id
 
 proc giveBack(
     header: var CodingHeader, budget: var Budget, memory: int64
 ) {.raises: [].} =
   doAssert header.release(budget) == j2Ok, "more given back than charged"
-  doAssert header.overrideBytes == 0 and header.codings.len + header.quants.len == 0
+  doAssert header.overrideBytes == 0
+  doAssert header.codings.len + header.quants.len + header.regions.len == 0
   doAssert budget.charge(costMemory, memory) == j2Ok, "memory stays charged"
 
 proc exerciseSegments(data: openArray[byte]) {.raises: [].} =
@@ -110,6 +120,12 @@ proc exerciseSegments(data: openArray[byte]) {.raises: [].} =
     doAssert int(own.id) < components, "a component that is not there"
   for own in header.quants:
     doAssert int(own.id) < components, "a component that is not there"
+  for own in header.regions:
+    doAssert int(own.id) < components, "a component that is not there"
+    if own.region.kind == regionPart2:
+      doAssert extPart2 in extensions and own.region.shift == 0, "Part 2 unsaid"
+    else:
+      doAssert own.region == Region(shift: own.region.shift)
   doAssert header.finish(budget) in {j2Ok, j2LimitReached}
   var styles = CodingSet(main: header)
   if (flags and 16) != 0:
@@ -135,32 +151,35 @@ func runsOf(data: openArray[byte], levels: var array[2, Level]) {.raises: [].} =
       value: data[at + 5] and 7,
     )
     let level = int(data[at] and 1)
-    if (data[at] and 2) != 0:
-      levels[level].codings.add run
-    else:
-      levels[level].quants.add run
+    let list =
+      if (data[at] and 2) != 0:
+        listCodings
+      elif (data[at] and 4) != 0:
+        listRegions
+      else:
+        listQuants
+    levels[level][list].add run
     at -= RunBytes
     inc runs
 
 proc add(
-    header: var CodingHeader,
-    run: Run,
-    coding: bool,
-    components: int,
-    budget: var Budget,
+    header: var CodingHeader, run: Run, list: List, components: int, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Reads a segment for each component of the run.
   result = j2Ok
   # The length, the component in one byte or two, and the parameters.
   let start = if components > 256: 4 else: 3
-  let past = start + (if coding: 6 else: 2)
+  let past = start + (if list == listCodings: 6 else: 2)
   var bytes: array[10, byte]
   bytes[1] = byte(past)
-  if coding:
+  case list
+  of listCodings:
     bytes[start + 2] = run.value
     bytes[start + 5] = 1
-  else:
+  of listQuants:
     bytes[start + 1] = run.value shl 3
+  of listRegions:
+    bytes[start + 1] = run.value
   for i in 0 ..< run.count:
     if result == j2Ok:
       let id = run.componentAt(i, components)
@@ -168,21 +187,22 @@ proc add(
       bytes[start - 1] = byte(id and 255)
       let span = Span(len: past)
       result =
-        if coding:
+        case list
+        of listCodings:
           readCoc(bytes, span, components, {}, budget, header)
-        else:
+        of listQuants:
           readQcc(bytes, span, components, {}, budget, header)
+        of listRegions:
+          readRgn(bytes, span, components, {}, budget, header)
 
 proc fill(
     header: var CodingHeader, level: Level, components: int, budget: var Budget
 ): J2kStatus {.raises: [].} =
   result = j2Ok
-  for run in level.codings:
-    if result == j2Ok:
-      result = header.add(run, true, components, budget)
-  for run in level.quants:
-    if result == j2Ok:
-      result = header.add(run, false, components, budget)
+  for list, runs in level:
+    for run in runs:
+      if result == j2Ok:
+        result = header.add(run, list, components, budget)
   let finished = header.finish(budget)
   if result == j2Ok:
     result = finished
@@ -211,16 +231,14 @@ proc exerciseLists(data: openArray[byte]) {.raises: [].} =
     styles.main.fill(levels[0], components, budget),
     styles.tiles[0].header.fill(levels[1], components, budget),
   ]
-  var values = [0'u8, 0]
+  var values: array[List, uint8]
   var twice = false
-  for i, level in levels:
-    let coding = level.codings.find(component, components)
-    let quant = level.quants.find(component, components)
-    twice = twice or coding.times > 1 or quant.times > 1
-    if coding.times > 0:
-      values[0] = coding.value
-    if quant.times > 0:
-      values[1] = quant.value
+  for level in levels:
+    for list, runs in level:
+      let own = runs.find(component, components)
+      twice = twice or own.times > 1
+      if own.times > 0:
+        values[list] = own.value
   if status == [j2Ok, j2Ok]:
     doAssert not twice, "a component twice"
     styles.main.hasCod = true
@@ -232,8 +250,11 @@ proc exerciseLists(data: openArray[byte]) {.raises: [].} =
     discard initBudget(0, 100, 0, ample)
     var style: Style
     doAssert resolve(styles, 1, uint16(component), ample, style) == j2Ok
-    doAssert style.coding.blockWidth == values[0] + 2, "another component's coding"
-    doAssert style.quant.steps[0].exponent == int16(values[1]), "another one's steps"
+    doAssert style.coding.blockWidth == values[listCodings] + 2,
+      "another component's coding"
+    doAssert style.quant.steps[0].exponent == int16(values[listQuants]),
+      "another one's steps"
+    doAssert style.region == Region(shift: values[listRegions]), "another one's region"
   else:
     for s in status:
       doAssert s in {j2Ok, j2BadHeader, j2LimitReached}

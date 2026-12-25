@@ -52,7 +52,7 @@ const
   }
 
   MarkersUnsupportedFeatures* =
-    {j2fRgn, j2fPoc, j2fPpm, j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified} +
+    {j2fPoc, j2fPpm, j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified} +
     Part2MarkerFeatures
     ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
     ## Part 2 as Rsiz signals it and for its quantisation markers, `j2fUnspecified` for a
@@ -76,7 +76,7 @@ type
     rsiz*: uint16 ## Capabilities as SIZ signals them (T.800 Table A.10).
     pcap*: uint32
       ## The parts whose capabilities CAP signals, Part 1 in the top bit. Zero without a CAP.
-    extensions*: set[CodingExtension] ## What COD, COC, QCD and QCC are read with.
+    extensions*: set[CodingExtension] ## What COD, COC, QCD, QCC and RGN are read with.
     sot*: int64
       ## Offset of the first SOT marker in the data, zero when it was not reached.
     marker*: uint16
@@ -258,7 +258,7 @@ proc readCap(
     data: openArray[byte], content: Span, styles: CodingHeader, header: var MainHeader
 ): J2kStatus =
   # T.800 A.5.2: CAP stands before the segments whose reading depends on it.
-  if header.pcap != 0 or styles.hasSettings:
+  if header.pcap != 0 or styles.hasCodingOrQuant:
     result = j2BadHeader
   else:
     var cursor: Cursor
@@ -310,7 +310,8 @@ proc collect(
     result =
       readQcc(data, segment.content, components, header.extensions, budget, styles)
   of MarkerRgn:
-    header.refuse(j2fRgn, segment.marker)
+    result =
+      readRgn(data, segment.content, components, header.extensions, budget, styles)
   of MarkerPoc:
     header.refuse(j2fPoc, segment.marker)
   of MarkerPpm:
@@ -365,10 +366,13 @@ proc readMainHeader*(
 ): J2kStatus {.raises: [].} =
   ## Reads the main header of the codestream in `span` into `canvas`, `styles.main` and `header`,
   ## and gives the place of the first tile-part in `header.sot`.
-  ## All three records start empty and keep what was read when something stops the reading. The
-  ## canvas is empty or valid. The memory of its components stays charged to the budget whenever
-  ## the canvas is filled, on success and on failure alike. So does that of `styles.main.codings`
-  ## and `styles.main.quants`, until `release` of `styles.main` returns it.
+  ## All three records are filled anew; `release` of `styles.main` comes first when it still holds
+  ## a charge. They keep what was read when something stops the reading. The canvas is empty or
+  ## valid. The memory of its components stays charged to the budget whenever the canvas is filled,
+  ## on success and on failure alike. So does that of the component lists of `styles.main`, until
+  ## its `release` returns it.
+  ## A region of interest (RGN) is read and not refused here: `resolve` tells it, and `plan`
+  ## refuses it.
   ## The places of CAP and PRF right after SIZ (T.800 A.5.2 and A.5.3) are not enforced, but for
   ## CAP before COD, COC, QCD and QCC: what CAP signals changes how those are read, while no
   ## other reading here depends on either place.
@@ -378,27 +382,33 @@ proc readMainHeader*(
   ##   holds even if a later segment is cut, damaged or past a limit;
   ## - `j2CutData` when the span ends before the first SOT marker, also for an empty span;
   ## - `j2BadHeader` for an illegal value or length, a marker out of place, a missing or
-  ##   second SIZ, COD or QCD, and a COC or QCC for a component that is not there or has one
+  ##   second SIZ, COD or QCD, and a COC, QCC or RGN for a component that is not there or has one
   ##   already. A second one shows only at the header's end: `header.marker` is then SOT, and
-  ##   the lists of both are empty. A file that uses Part 2 without announcing it in Rsiz can get
-  ##   this status too: a COD, COC, QCD or QCC only Part 2 allows is called bad when it stands
-  ##   before the first marker of Part 2;
-  ## - `j2InvalidRequest` for a span with a negative offset or length;
+  ##   the lists of all three are empty. A file that uses Part 2 without announcing it in Rsiz can
+  ##   get this status too: a COD, COC, QCD, QCC or RGN only Part 2 allows is called bad when it
+  ##   stands before the first marker of Part 2;
+  ## - `j2InvalidRequest` for a span with a negative offset or length, and for a `styles.main`
+  ##   that still holds the charge of a call before, which leaves the records and the budget as
+  ##   they were;
   ## - `j2LimitReached` when the budget lacks the work, or the memory for the components, for
   ##   the settings of single ones or to sort those. In the last case their lists are empty.
-  canvas = Canvas()
-  styles = CodingSet()
-  header = MainHeader()
-  var cursor: Cursor
-  result = initCursor(data, span.offset, span.len, cursor)
-  if result == j2Ok:
-    result = cursor.readStart(data, budget, canvas, header)
+  if styles.main.overrideBytes != 0:
+    # Emptied now, they could never give their charge back.
+    result = j2InvalidRequest
+  else:
+    canvas = Canvas()
+    styles = CodingSet()
+    header = MainHeader()
+    var cursor: Cursor
+    result = initCursor(data, span.offset, span.len, cursor)
     if result == j2Ok:
-      result =
-        cursor.walkSegments(data, canvas.components.len, budget, styles.main, header)
-      # Also what stopped early is left in order.
-      let finished = styles.main.finish(budget)
+      result = cursor.readStart(data, budget, canvas, header)
       if result == j2Ok:
-        result = finished
-    if header.refused:
-      result = j2UnsupportedFeature
+        result =
+          cursor.walkSegments(data, canvas.components.len, budget, styles.main, header)
+        # Also what stopped early is left in order.
+        let finished = styles.main.finish(budget)
+        if result == j2Ok:
+          result = finished
+      if header.refused:
+        result = j2UnsupportedFeature

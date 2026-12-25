@@ -18,8 +18,10 @@ block damagedTiles:
     (@[0xFF'u8, 0xD9], j2BadHeader, 0xFFD9),
     (@[0xFF'u8, 0x64, 0, 99], j2BadHeader, 0xFF64), # Longer than the part.
     (@[1'u8, 2], j2BadHeader, 0),
-    (Rgn, j2UnsupportedFeature, 0xFF5E),
-    (Rgn & BadCod, j2UnsupportedFeature, 0xFF5E),
+    (Poc, j2UnsupportedFeature, 0xFF5F),
+    (Poc & BadCod, j2UnsupportedFeature, 0xFF5F),
+    (rgn(0, 7) & rgn(0, 7), j2BadHeader, 0xFF93), # Told at the header's end.
+    (rgn(1, 7), j2BadHeader, 0xFF5E), # No such component.
   ]
   # One tile of four, wherever it stands.
   for fault in Faults:
@@ -36,7 +38,7 @@ block damagedTiles:
       doAssert r.index.find(uint16(bad)) == bad, message & ": called missing"
       doAssert r.index.tiles.allIt(it.count == 1 and it.announced == 1), message
       if fault.status == j2UnsupportedFeature:
-        doAssert r.index.feature == j2fRgn, message
+        doAssert r.index.feature == j2fPoc, message
       else:
         doAssert r.index.feature == default(J2kFeature), message
         # Nothing is kept of a header that was not read to its end.
@@ -133,11 +135,11 @@ block wrongLengths:
 
 block twoFaults:
   # The first one names the stream, whatever comes behind it.
-  let refused = part(0, 0, 1, header = Rgn)
+  let refused = part(0, 0, 1, header = Poc)
   let damaged = part(1, 0, 1, header = BadCod)
   let misplaced = part(2, 0, 1, header = segment(0xFF55, @[0'u8]))
   for (data, status, marker) in {
-    refused & damaged & misplaced: (j2UnsupportedFeature, 0xFF5E),
+    refused & damaged & misplaced: (j2UnsupportedFeature, 0xFF5F),
     damaged & refused & misplaced: (j2BadHeader, 0xFF52),
     misplaced & damaged & refused: (j2BadHeader, 0xFF55),
   }.mapIt((it[0], it[1][0], it[1][1])):
@@ -145,7 +147,7 @@ block twoFaults:
       if status == j2BadHeader:
         default(J2kFeature)
       else:
-        j2fRgn
+        j2fPoc
     for (tail, parts) in {
       part(3, 0, 1) & Eoc: 4, # Sound.
       part(3, 0, 1): 4, # No EOC.
@@ -172,7 +174,7 @@ block allDamaged:
   const Count = 65535
   let bad = [
     segment(0xFF55, @[]), # Refused at the marker.
-    Rgn
+    Poc
   ]
   for i, header in bad:
     var data = newSeqOfCap[byte](20 * Count)
@@ -185,7 +187,7 @@ block allDamaged:
     r.expect(
       if i == 0: j2BadHeader else: j2UnsupportedFeature,
       Count,
-      if i == 0: 0xFF55 else: 0xFF5E,
+      if i == 0: 0xFF55 else: 0xFF5F,
       "every tile damaged",
     )
     doAssert r.work == work, "work " & $r.work
@@ -202,8 +204,6 @@ block allDamaged:
   r.expect(j2BadHeader, 256, 0xFF52, "every part damaged")
   doAssert r.decodable(2) == @[1] and r.unusable.len == 255
 
-const Poc = segment(0xFF5F, @[0'u8])
-
 block usableParts:
   # Two sound parts of tile 0 and one of tile 1, then a third part of tile 0 that is not.
   proc tile0(r: Outcome): tuple[decodable: bool, usable, count: int] =
@@ -215,7 +215,7 @@ block usableParts:
   for (header, status, marker) in [
     (BadCod, j2BadHeader, 0xFF52),
     (Cod, j2BadHeader, 0xFF52), # Sound, but not in a third part.
-    (Rgn, j2BadHeader, 0xFF5E),
+    (rgn(0, 7), j2BadHeader, 0xFF5E), # The same.
     (Poc, j2UnsupportedFeature, 0xFF5F),
     (Poc & BadCod, j2UnsupportedFeature, 0xFF5F),
   ]:

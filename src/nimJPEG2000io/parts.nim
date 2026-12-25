@@ -2,13 +2,12 @@
 ## and the data of each one lie. It goes from part to part by the lengths that SOT gives, past a
 ## damaged header too, and never looks for a marker inside data.
 
-import std/algorithm
 import ./[budget, coding, grid, markers, source, types]
 
 const
   PartsUnsupportedFeatures* = {
-    j2fRgn, j2fPoc, j2fPpt, j2fPart2AnnexA, j2fPart2AnnexB, j2fPart2AnnexE,
-    j2fPart2AnnexF, j2fPart2AnnexH, j2fPart2AnnexJ, j2fPart2AnnexK,
+    j2fPoc, j2fPpt, j2fPart2AnnexA, j2fPart2AnnexB, j2fPart2AnnexE, j2fPart2AnnexF,
+    j2fPart2AnnexH, j2fPart2AnnexJ, j2fPart2AnnexK,
   }
     ## What the header of a tile-part can name and `readParts` refuses. Those of Part 2 are the
     ## ones `part2Feature` gives. More than one tile or part is not refused here.
@@ -49,8 +48,8 @@ type
       ## How many parts, from the first one on, have sound headers that name nothing refused.
       ## As many as `count` unless one of those found is unusable.
     stylesLost*: bool
-      ## The tile has settings of its own, but memory lacked to keep them in
-      ## `CodingSet.tiles`. Nothing of the tile can be decoded without them.
+      ## The tile has settings of its own, but the budget lacked what it takes to keep them in
+      ## order in `CodingSet.tiles`. Nothing of the tile can be decoded without them.
     damaged: bool ## A part is unusable, be it in the index or the one the walk ended in.
     first*: int32
       ## Where `PartIndex.parts` holds part 0. The others follow by `Part.next`.
@@ -71,7 +70,9 @@ type
       ## The refused feature when the status is `j2UnsupportedFeature`.
     fault: J2kStatus
       ## The status of the first fault the walk went on behind, `j2Ok` for none.
-    charged: int64 ## Bytes charged for the index and for `CodingSet.tiles`.
+    charged: int64 ## Bytes charged for the index. Not zero when `styleBytes` is not.
+    styleBytes: int64
+      ## Bytes charged for `CodingSet.tiles` and the lists in the headers there.
 
   Picture = object ## What the main header says that the parts are read with.
     tiles: int64
@@ -143,12 +144,12 @@ proc add(
   ## Adds a part with its place in the chain of its tile, and the tile's own coding styles, which
   ## leaves `own` empty. The parts that follow an unusable one are unusable too.
   let tile = index.find(part.tile)
-  let overrides = own.hasSettings
+  let overrides = own.hasCodingQuantOrRegion
   result = index.parts.reserve(budget, index.charged)
   if result == j2Ok and tile < 0:
     result = index.tiles.reserve(budget, index.charged)
   if result == j2Ok and overrides:
-    result = styles.tiles.reserve(budget, index.charged)
+    result = styles.tiles.reserve(budget, index.styleBytes)
   if result == j2Ok:
     # At most 255 parts for each of 65535 tiles, which an int32 counts.
     let place = int32(index.parts.len)
@@ -176,7 +177,7 @@ proc add(
       else:
         inc index.tiles[tile].usable
     if overrides:
-      index.charged += own.overrideBytes
+      index.styleBytes += own.handOver
       styles.tiles.add TileCoding(id: part.tile)
       swap(styles.tiles[^1].header, own)
 
@@ -263,7 +264,9 @@ proc collect(
         data, segment.content, picture.components, picture.extensions, budget, own
       )
     of MarkerRgn:
-      index.refuse(part, j2fRgn, segment.marker)
+      result = readRgn(
+        data, segment.content, picture.components, picture.extensions, budget, own
+      )
     of MarkerPoc:
       index.refuse(part, j2fPoc, segment.marker)
     of MarkerPpt:
@@ -367,7 +370,6 @@ proc readPart(
     if startsNext(data, stop, available):
       index.passDamaged(part, Span(offset: start, len: stop - start))
       discard own.release(budget)
-      own = CodingHeader()
       result = j2Ok
   if result == j2Ok:
     result = index.add(part, sot.count, own, budget, styles)
@@ -425,19 +427,15 @@ proc sortTiles(
 ): J2kStatus =
   ## Brings the styles of the tiles into the order `resolve` relies on. The file may have the
   ## tiles in any order.
-  result = j2Ok
-  if not styles.tiles.isSorted(byId[TileCoding]):
-    result = styles.tiles.sortById(budget)
-    if result != j2Ok:
-      # Out of order they would be read as if some were not there, and without them their tiles
-      # would be decoded with the styles of the main header.
-      var held = int64(styles.tiles.capacity) * sizeof(TileCoding)
-      for own in styles.tiles:
-        index.tiles[index.find(own.id)].stylesLost = true
-        held += own.header.overrideBytes
-      styles.tiles = @[]
-      index.charged -= held
-      discard budget.releaseMemory(held)
+  result = styles.tiles.sortById(budget)
+  if result != j2Ok:
+    # Out of order they would be read as if some were not there, and without them their tiles
+    # would be decoded with the styles of the main header.
+    for own in styles.tiles:
+      index.tiles[index.find(own.id)].stylesLost = true
+    styles.tiles = @[]
+    discard budget.releaseMemory(index.styleBytes)
+    index.styleBytes = 0
 
 proc readParts*(
     data: openArray[byte],
@@ -450,8 +448,9 @@ proc readParts*(
 ): J2kStatus {.raises: [].} =
   ## Walks the tile-parts of the codestream in `span` and fills `index` anew; `release` comes
   ## first when it is filled already. `canvas` and `header` are those `readMainHeader` filled from
-  ## the same span, with the first SOT reached. The COD, COC, QCD and QCC of a tile go to
-  ## `styles.tiles`, which is filled anew in ascending order of tile; `styles.main` stays.
+  ## the same span, with the first SOT reached. The COD, COC, QCD, QCC and RGN of a tile go to
+  ## `styles.tiles`, which is filled anew in ascending order of tile; `styles.main` stays. A region
+  ## of interest is not refused here: `resolve` tells it, and `tileComponent` refuses it.
   ##
   ## `index.decodable` tells which tiles can be decoded, whatever the status is, and
   ## `TileParts.usable` how much of the others. A damaged part costs its tile that part and those
@@ -471,25 +470,26 @@ proc readParts*(
   ## - TNsot is zero in every part, and a part that is not the last has a Psot of zero: the parts
   ##   behind it count as its data;
   ## - TNsot is zero in every part, and the file ends exactly behind one of them;
-  ## - the last part has a Psot of zero, and its data is cut: its `cut` is false.
+  ## - the last part has a Psot of zero, and its data is cut: `partCut in flags` is false for it.
   ##
   ## Returns the status of the first fault, and `index.marker` is its marker. It stays even if a
-  ## later part is cut or damaged, the walk meets a limit or memory lacks to sort the styles.
+  ## later part is cut or damaged, the walk meets a limit or the styles cannot be sorted.
   ## - `j2UnsupportedFeature` for a legal header that needs a feature of
   ##   `PartsUnsupportedFeatures`, named in `index.feature`;
   ## - `j2CutData` when the span ends within a header or before the data of a part does, and when
   ##   a tile has no part or fewer than announced, with EOC or without;
   ## - `j2BadHeader` for an illegal value, a marker out of place, a header longer than its part,
   ##   bytes between two parts, a canvas without tiles, a tile the canvas does not have, and part
-  ##   numbers that do not count up from zero or pass the number announced. A second COC or QCC
-  ##   for one component shows only at the header's end: `index.marker` is then SOD;
+  ##   numbers that do not count up from zero or pass the number announced. A second COC, QCC
+  ##   or RGN for one component shows only at the header's end: `index.marker` is then SOD;
   ## - `j2InvalidRequest` for a span with a negative offset or length, when `header.sot` is not
   ##   behind the span's first byte or is past its end, and for an `index` that still holds the
   ##   charge of a call before, which leaves `index`, `styles` and the budget as they were;
   ## - `j2LimitReached` when the budget lacks the work, one unit a marker, the bytes of COD, COC,
-  ##   QCD and QCC and what `finish` takes, or the memory for the parts found and the styles of
-  ##   tiles. When it lacks only the memory to sort those styles, `styles.tiles` is empty, and
-  ##   the tiles they belong to have `stylesLost` set, also when a fault before gives the status.
+  ##   QCD, QCC and RGN, what `finish` takes and n log n units for the styles of n tiles in
+  ##   disorder, or the memory for the parts found and the styles of tiles. When it lacks what
+  ##   sorting those styles takes, `styles.tiles` is empty, and the tiles they belong to have
+  ##   `stylesLost` set, also when a fault before gives the status.
   ##
   ## The memory stays charged until `release`, on success and on failure alike.
   if index.charged != 0:
@@ -523,7 +523,7 @@ proc release*(
 ): J2kStatus {.raises: [].} =
   ## Empties the index and `styles.tiles` and returns their charge to the budget that
   ## `readParts` was given.
-  result = budget.releaseMemory(index.charged)
+  result = budget.releaseMemory(index.charged + index.styleBytes)
   if result == j2Ok:
     index = PartIndex()
     styles.tiles = @[]
