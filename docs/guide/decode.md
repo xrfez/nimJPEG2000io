@@ -1,0 +1,64 @@
+# Decode a picture to pixels
+
+The program reads `photo.jp2`, asks what it holds, and decodes it.
+
+```nim
+import nimJPEG2000io
+
+proc sample(pixels: openArray[byte], at: int, channel: J2kOutputChannel): int =
+  ## The sample that starts at byte `at`: low byte first, two's complement when signed.
+  for i in 0 ..< int(channel.bytes):
+    result = result or (int(pixels[at + i]) shl (8 * i))
+  let bits = 8 * int(channel.bytes)
+  if channel.signed and (result and (1 shl (bits - 1))) != 0:
+    result -= 1 shl bits
+
+let data = readFile("photo.jp2")
+let peek = peekJ2k(data.toOpenArrayByte(0, data.high))
+var pixels = newSeq[byte](outputSize(peek.info))
+let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
+if picture.written == 0:
+  quit picture.describe
+if not picture.ok:
+  echo "Only part of the picture: ", picture.describe
+
+let info = picture.info
+doAssert info.output.width == 61 and info.output.height == 43
+doAssert info.outputChannels.len == 3
+doAssert info.pixelStride == 3
+doAssert info.colourSpaces[0].kind == j2cSrgb
+
+# The pixel in column x of row y. Rows run from top to bottom without padding.
+let x = 10
+let y = 20
+let at = (y * int(info.output.width) + x) * int(info.pixelStride)
+for channel in info.outputChannels:
+  echo sample(pixels, at + int(channel.offset), channel)
+```
+
+## What comes out
+
+`pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
+`info.outputChannels`: here R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,
+whether it is `signed`, and how many `bytes` it takes. A sample of up to 8 bits takes one byte, a deeper one
+two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 65535.
+
+`info.colourSpaces` says what the channels mean. It is empty for a bare codestream. For an ICC profile
+(`j2cIcc`), `iccProfile.offset` and `iccProfile.len` say where the profile stands in the bytes you gave.
+
+`info.channels` says which channel is a colour and which is opacity.
+
+## Eight bits for a screen
+
+To show a sample as 8 bits, whatever its depth: add `2^(depth-1)` when it is `signed`, then multiply by 255
+and divide by `2^depth - 1`. A 12-bit sample of 4095 gives 255, and a signed 16-bit sample of -32768 gives 0.
+
+## What can go wrong
+
+- The file uses something that is not decoded: `written` is 0, and `describe` names it.
+  `peek.ok` is false already, and `peek.info` holds what the headers told. Check that a list has entries
+  before you index it.
+- The file is cut or damaged: see [A file you do not trust](untrusted.md).
+- The picture passes `maxWidth`, `maxHeight` or `maxSamples`: `outputSize` is 0. For `maxBytes` or `maxWork`
+  the size is not 0, and `written` is 0. See [limits](../limits.md#what-a-hostile-file-can-cost).
+- Every status: [the table](../limits.md#statuses).

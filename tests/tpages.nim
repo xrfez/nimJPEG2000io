@@ -1,0 +1,188 @@
+## Guard test: the pages people and coding agents read (README.md and docs/) are true. It fails when
+## a link leads nowhere (a file or a heading), when a page cannot be reached from docs/index.md, when README.md grows past
+## `ReadmeLines` or does not lead to docs/index.md, when docs/api.md is not what `nim apidoc` writes,
+## when a status of `J2kStatus` has no row in docs/limits.md, and when an example does not compile and run.
+## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong width in a doAssert of
+## docs/guide/decode.md, and the row of `j2Stopped` taken out of docs/limits.md.
+##
+## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
+## reader copies it. One program imports them all and runs in a folder that holds only `Photo`, a copy of
+## `Fixture`. A block that is not a whole example has a second word after
+## `nim`: "```nim fragment".
+
+import std/[os, osproc, sets, strutils, tables]
+from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
+import nimJPEG2000io
+import ../tools/apidoc
+
+const
+  ReadmeLines = 150
+  Photo = "photo.jp2" ## The file the examples read.
+  Fixture = "tests/fixtures/rgb53.jp2"
+
+type Place = enum
+  text ## an ordinary line
+  fence ## the line that opens or closes a code block
+  code ## a line of a block that is no whole Nim example
+  example ## a line of a whole Nim example
+
+iterator places(page: string): (Place, string) =
+  ## Each line of `page` with where it stands. A block opens with three or more backticks or
+  ## tildes and closes with at least as many of the same; its first word is the language.
+  var open = ""
+  var inside = text
+  for line in readFile(page).splitLines:
+    let bare = line.strip
+    var mark = ""
+    if bare.startsWith("```") or bare.startsWith("~~~"):
+      mark =
+        bare[0].repeat(bare.len - bare.strip(trailing = false, chars = {bare[0]}).len)
+    let info = bare[mark.len .. ^1].splitWhitespace
+    if open.len == 0 and mark.len > 0:
+      open = mark
+      inside = if info.len == 1 and info[0].toLowerAscii == "nim": example else: code
+      yield (fence, line)
+    elif open.len > 0 and mark.startsWith(open) and info.len == 0:
+      open = ""
+      yield (fence, line)
+    elif open.len > 0:
+      yield (inside, line)
+    else:
+      yield (text, line)
+
+proc links(page: string): seq[string] =
+  ## Where the Markdown links of `page` lead, headings included, code blocks left out.
+  for place, line in page.places:
+    if place != text:
+      continue
+    var at = line.find("](")
+    while at >= 0:
+      let stop = line.find(')', at)
+      if stop < 0:
+        break
+      let target = line[at + 2 ..< stop]
+      if target.len > 0 and ":" notin target:
+        result.add target
+      at = line.find("](", stop)
+
+proc headings(page: string): HashSet[string] =
+  ## The names a repository page gives the headings of `page`: small letters, "-" for a space,
+  ## other marks left out; the second of the same name ends in "-1".
+  var seen: CountTable[string]
+  for place, line in page.places:
+    let title = line.strip(trailing = false, chars = {'#'})
+    if place != text or title.len == line.len or not title.startsWith(" "):
+      continue
+    var name = ""
+    for letter in title.strip.runes:
+      if letter == Rune(' '):
+        name.add '-'
+      elif letter.isAlpha or letter.size > 1 or char(letter) in Digits + {'-', '_'}:
+        name.add $letter.toLower
+    result.incl(
+      if seen[name] == 0:
+        name
+      else:
+        name & "-" & $seen[name]
+    )
+    seen.inc name
+
+proc examples(page: string): seq[string] =
+  ## The page's whole examples, each as it stands there.
+  var before = text
+  for place, line in page.places:
+    if place == example:
+      if before != example:
+        result.add ""
+      result[^1].add line & "\n"
+    before = place
+
+proc main*() =
+  let root = currentSourcePath().parentDir.parentDir
+  let index = root / "docs" / "index.md"
+  var pages = @[root / "README.md"]
+  for page in walkDirRec(root / "docs"):
+    if page.endsWith(".md"):
+      pages.add page
+
+  for page in pages:
+    for link in page.links:
+      let parts = link.split('#')
+      let target =
+        if parts[0].len == 0:
+          page
+        else:
+          page.parentDir / parts[0]
+      doAssert fileExists(target) or dirExists(target),
+        page.relativePath(root) & " links to " & link & ", which is not there"
+      if parts.len == 2 and target.endsWith(".md"):
+        doAssert parts[1] in target.headings,
+          page.relativePath(root) & " links to " & link & ", a heading that is not there"
+
+  var reached = [index].toHashSet
+  var next = @[index]
+  while next.len > 0:
+    let page = next.pop
+    for link in page.links:
+      let target = normalizedPath(page.parentDir / link.split('#')[0])
+      if target.endsWith(".md") and fileExists(target) and
+          not reached.containsOrIncl(target):
+        next.add target
+  for page in pages[1 .. ^1]:
+    doAssert page in reached,
+      page.relativePath(root) & " cannot be reached from docs/index.md"
+
+  let readme = readFile(root / "README.md")
+  # The line end that closes the last line opens no other.
+  doAssert readme.countLines - ord(readme.endsWith('\n')) <= ReadmeLines,
+    "README.md has over " & $ReadmeLines & " lines: move detail to docs/"
+  doAssert "docs/index.md" in readme, "README.md does not lead to docs/index.md"
+
+  let limits = readFile(root / "docs" / "limits.md")
+  for status in J2kStatus:
+    doAssert "\n| `" & $status & "` |" in limits,
+      "docs/limits.md has no row for " & $status
+
+  when not defined(windows): # the compiler words some effects by platform
+    doAssert readFile(root / "docs" / "api.md") == apiText(root),
+      "docs/api.md is out of date: run `nim apidoc`"
+
+  # The dependencies, as nim.cfg gives them.
+  var paths = @["--path:" & root / "src"]
+  for line in lines(root / "nim.cfg"):
+    if line.startsWith("--path:"):
+      paths.add "--path:" & root / line["--path:".len .. ^1].strip(chars = {'"', ' '})
+
+  let scratch = getTempDir() / "nimJPEG2000io-pages-" & $getCurrentProcessId()
+  createDir(scratch / "run")
+  defer:
+    removeDir(scratch)
+  copyFile(root / Fixture, scratch / "run" / Photo)
+  for i, page in pages:
+    var program = ""
+    for k, code in page.examples:
+      # An imported module is not the main one: such a block would be skipped, and its faults with it.
+      doAssert "isMainModule" notin code,
+        page.relativePath(root) & ", example " & $(k + 1) &
+          ": leave `when isMainModule` out, its body would not be tried"
+      # The number says which one the compiler means.
+      let name = "page" & $i & "example" & $(k + 1)
+      writeFile(scratch / name & ".nim", code)
+      program.add "import " & name & "\n"
+    if program.len == 0:
+      continue
+    let file = scratch / "page" & $i & ".nim"
+    writeFile(file, program)
+    let (output, code) = execCmdEx(
+      quoteShellCommand(
+        @[getCurrentCompilerExe(), "r", "--hints:off", "--warnings:off"] & paths &
+          @["--nimcache:" & scratch / "cache" & $i, file]
+      ),
+      workingDir = scratch / "run",
+    )
+    doAssert code == 0,
+      "the examples of " & page.relativePath(root) & " fail:\n" & output
+  doAssert examples(root / "README.md").len > 0, "README.md has no example"
+
+when isMainModule:
+  main()
