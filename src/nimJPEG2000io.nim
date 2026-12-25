@@ -202,7 +202,7 @@ proc planRequest(
   if r.ok:
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
-      standing, made.budget, feature,
+      standing, options.stop, made.budget, feature,
     )
     r.note(tiles, feature)
     if tiles == j2InvalidRequest:
@@ -250,6 +250,7 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the
   ## first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
   ## a limit of `options`. `info` is filled in either case, as far as the headers could be read.
+  ## `j2Stopped` says that `options.stop` returned true, before all tiles were checked.
   ## `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or
   ## damaged. They are told when nothing else is in the way.
   ##

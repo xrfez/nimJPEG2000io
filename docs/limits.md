@@ -166,11 +166,12 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
   It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).
-- **Time.** Set a deadline with `stop`. It is asked again and again while a picture is decoded;
+- **Time.** Set a deadline with `stop`, for a peek as well as for a decode. It is asked again and again while
+  the tiles of a picture are checked and while it is decoded;
   [`J2kOptions.stop`](api.md) says when, and in which steps it is not. `maxWork` bounds the work as well, in
   units of the library's own, not in seconds. A unit takes 5 to 11 nanoseconds, measured on 2026-12-25 with
   `-d:release` on one desktop processor. With the default limit and no `stop`, a file of 80 kB made to be slow
-  kept a decode busy for 23 seconds.
+  kept a decode busy for 23 seconds, and one of 0.9 MB with 65,025 tiles a peek for 37 seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
 times channels, after `reduce` and `region`, counted in pixels: a picture whose components are all spaced 2 by

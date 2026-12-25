@@ -57,7 +57,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 5. `channels.nim`: what each channel is and where it comes from.
 6. `layout.nim`: the region and reduction, checked against the size, and the tiles they touch.
 7. `pixels.nim`: how the channels lie in the caller's buffer.
-8. `tile.nim`, for each of these tiles: its settings, also that it has
+8. `tile.nim`, for each of these tiles, with `stop` asked between two of them: its settings, also that it has
    fewer levels than the request skips, what the output, the packets, their order and the coding passes refuse,
    and the memory it takes. Each stage counts its own memory; only the sum is made here. The largest tile has
    to be within the limit. What the settings of a component refuse is told before a reduction above the levels

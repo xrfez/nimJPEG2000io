@@ -6,13 +6,19 @@
 
 import ./[budget, coding, grid, lift53, lift97, sampling, tables, types]
 
-const LayoutUnsupportedFeatures* =
-  {j2fPpm, j2fPpt, j2fPoc, j2fRgn, j2fPart2AnnexA, j2fPart2AnnexL}
-  ## What `tileComponent` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
-  ## define its filter. `j2fPpm` and `j2fPpt` are for a tile whose packet headers stand apart from
-  ## its packets, `j2fPoc` for one whose packets change their order. The region of
-  ## interest of a component is `j2fRgn` when it has a shift, and `j2fPart2AnnexL` when its style
-  ## is one of Part 2.
+const
+  LayoutUnsupportedFeatures* =
+    {j2fPpm, j2fPpt, j2fPoc, j2fRgn, j2fPart2AnnexA, j2fPart2AnnexL}
+    ## What `tileComponent` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
+    ## define its filter. `j2fPpm` and `j2fPpt` are for a tile whose packet headers stand apart from
+    ## its packets, `j2fPoc` for one whose packets change their order. The region of
+    ## interest of a component is `j2fRgn` when it has a shift, and `j2fPart2AnnexL` when its style
+    ## is one of Part 2.
+
+  # What a tile-component is charged beyond the reading of its settings: for all that is worked out
+  # and asked of it before a packet is read, so that a unit takes as long there as elsewhere.
+  ComponentWork = 200
+  LevelWork = 25 ## For each wavelet level it has.
 
 type
   Plan* = object ## A request that was checked against the headers.
@@ -170,7 +176,10 @@ proc tileComponent*(
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Works out what the plan needs of one tile-component. `canvas` is the one the plan was
-  ## made from, and `styles` are those of its tiles. The style is resolved here, which charges its work to `budget`.
+  ## made from, and `styles` are those of its tiles.
+  ##
+  ## Charges 200 units of work to `budget` before the style is resolved, then what `resolve` takes
+  ## and 25 for each wavelet level: a file can have very many tiles and components of a few bytes.
   ##
   ## The window holds the samples that the pixels of `plan.output` show: with k pixels to a
   ## sample along an axis, pixel m shows sample m div k, held within the samples that the
@@ -188,7 +197,12 @@ proc tileComponent*(
   var reach = 0'i64
   result = tileComponentRect(canvas, tile, component, part.bounds)
   if result == j2Ok:
+    result = budget.charge(costWork, ComponentWork)
+  if result == j2Ok:
     result = resolve(styles, uint16(tile), uint16(component), budget, part.style)
+  if result == j2Ok:
+    # Only the resolved style tells the levels, 32 at most.
+    result = budget.charge(costWork, LevelWork * part.style.coding.levels)
   if result == j2Ok:
     result = styleRefusal(part.style, feature)
   if result == j2Ok:

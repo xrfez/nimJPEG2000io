@@ -15,6 +15,12 @@ const
     ## touches only one of them.
   SampleBytes = sizeof(int64)
 
+  # The work that is charged for judging a tile, beside that of `tileComponent`. Measured, so that
+  # a unit takes as long as in a decode.
+  SourceWork = 4 ## For each source.
+  PrecinctWork = 40 ## For each precinct that `packetMemory` looks at.
+  PrecinctsSeen = 9 ## The most it looks at of one resolution.
+
 static:
   # Both wavelets count in samples of this size, and their records are of one size.
   doAssert sizeof(float64) == SampleBytes
@@ -148,6 +154,20 @@ proc tileComponents*(
         canvas, styles, tile, i, budget, first, components[i], feature
       )
 
+proc chargePrecincts(
+    components: openArray[TileComponent], budget: var Budget
+): J2kStatus =
+  ## Pays for the precincts that `packetMemory` looks at, of all resolutions: small ones take
+  ## longer than all else that is asked of a tile.
+  var seen = 0'i64
+  for tc in components:
+    for r in 0 .. int(tc.style.coding.levels):
+      var precincts: PrecinctGrid
+      # More of them than can be counted are for `packetMemory` to refuse.
+      if tc.precinctGrid(r, precincts) == j2Ok:
+        seen += min(precincts.size.count, PrecinctsSeen)
+  result = budget.charge(costWork, seen * PrecinctWork)
+
 proc checkTile(
     canvas: Canvas,
     styles: CodingSet,
@@ -164,7 +184,9 @@ proc checkTile(
   result = plan.tileComponents(canvas, styles, tile, budget, components, feature)
   if result == j2Ok:
     # A file can name very many sources, and every tile has them walked.
-    result = budget.charge(costWork, int64(channels.sources.len))
+    result = budget.charge(costWork, SourceWork * int64(channels.sources.len))
+  if result == j2Ok:
+    result = components.chargePrecincts(budget)
   if result == j2Ok:
     result = refusal(
       canvas.components, channels.sources, components[0].style.transform, feature
@@ -205,14 +227,19 @@ proc largestTile(
     format: PixelFormat,
     channels: Channels,
     isOnly: bool,
+    stop: StopAsked,
     budget: var Budget,
     largest: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
   ## Judges the tiles up to the first that is refused, and returns the memory of the largest.
   var components = newSeq[TileComponent](canvas.components.len)
+  var questions = initQuestions(stop, budget)
   result = j2Ok
   for tile in plan.tilesToJudge(index, isOnly):
+    if result == j2Ok:
+      # None is due before the first tile, nor asked after the last.
+      result = questions.askWhenDue(budget)
     if result == j2Ok:
       var bytes = 0'i64
       result = checkTile(
@@ -226,13 +253,17 @@ proc checkComponents(
     index: PartIndex,
     plan: Plan,
     isOnly: bool,
+    stop: StopAsked,
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus =
   ## Asks for the components of the same tiles one at a time, which takes no memory, up to the
   ## first that the plan cannot have.
+  var questions = initQuestions(stop, budget)
   result = j2Ok
   for tile in plan.tilesToJudge(index, isOnly):
+    if result == j2Ok:
+      result = questions.askWhenDue(budget)
     var first = ctNone
     for component in 0 ..< canvas.components.len:
       if result == j2Ok:
@@ -249,6 +280,7 @@ proc checkTiles*(
     format: PixelFormat,
     channels: Channels,
     standing: J2kStatus,
+    stop: StopAsked,
     budget: var Budget,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
@@ -284,7 +316,11 @@ proc checkTiles*(
   ## the blocks' spans, and the bytes of a block that several packets bring.
   ##
   ## The memory is charged and given back, so that `budget` has as much left as before. The work
-  ## stays charged: that of `tileComponent`, and one unit a tile for each source.
+  ## stays charged: that of `tileComponent`, and for each tile 4 units for each source and
+  ## 40 for each precinct that `packetMemory` looks at.
+  ##
+  ## `stop` is asked between two tiles, when another `WorkPerQuestion` units are done, and not again
+  ## after it said true, which returns `j2Stopped`. A picture of one tile brings no question.
   ##
   ## Returns, for the first tile where one applies:
   ## - what `tileComponents` returns for a component that the plan cannot have, among it
@@ -312,7 +348,8 @@ proc checkTiles*(
     if inTheWay == j2Ok:
       var largest = 0'i64
       result = largestTile(
-        canvas, styles, index, plan, format, channels, isOnly, budget, largest, feature
+        canvas, styles, index, plan, format, channels, isOnly, stop, budget, largest,
+        feature,
       )
       if result == j2Ok:
         result = budget.charge(costMemory, largest)
@@ -323,6 +360,7 @@ proc checkTiles*(
         feature = j2fMultipleTiles
         result = j2UnsupportedFeature
     else:
-      result = checkComponents(canvas, styles, index, plan, isOnly, budget, feature)
+      result =
+        checkComponents(canvas, styles, index, plan, isOnly, stop, budget, feature)
       if result == j2Ok:
         result = inTheWay

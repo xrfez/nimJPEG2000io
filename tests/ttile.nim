@@ -12,6 +12,8 @@
 ## from the first component in place of the output, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
 ## bypass or TERMALL let through by the packets.
+## `workOfATile` was seen to fail without any one of the charges for a component, for its levels and
+## for the precincts, and with the first of them behind `resolve`.
 ## `sourcesAreCharged` was seen to fail without the charge for the sources, and with it behind
 ## `refusal`.
 ## `rowsOfSpacedPictures` was seen to fail with a pixel spacing of 1 for every picture.
@@ -111,7 +113,7 @@ proc check(
 ): tuple[status: J2kStatus, feature: J2kFeature] =
   result.status = checkTiles(
     picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
-    picture.channels, standing, budget, result.feature,
+    picture.channels, standing, nil, budget, result.feature,
   )
 
 proc check(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
@@ -552,18 +554,47 @@ proc leastWork(picture: Picture): int64 =
     else:
       result = middle
 
+proc workOfATile() =
+  ## A component of a tile costs 200 units and 25 a level, beside the 1 + 3 a level that `resolve`
+  ## charges for its steps, 40 for each precinct that is looked at, and 4 for its channel.
+  func expected(levels, precincts: int64): int64 =
+    200 + 25 * levels + (1 + 3 * levels) + 40 * precincts + 4
+
+  for levels in [0, 1, 5, 32]:
+    let one = handMade(128, 128, levels)
+    doAssert one.leastWork == expected(levels, levels + 1), $levels
+    if levels <= 5:
+      # With more, the tiles behind the first have no sample in the lowest ones.
+      doAssert handMade(5 * 128, 128, levels).leastWork == 5 * one.leastWork, $levels
+    var two = one
+    two.canvas.components.add two.canvas.components[0]
+    two.planned(J2kOptions())
+    doAssert two.leastWork == 2 * one.leastWork, $levels
+  # 128 by 64 samples: 8 by 4 precincts of 16 by 16 in resolution 1, 4 by 2 in resolution 0.
+  var small = handMade(128, 128)
+  for r in 0 .. 1:
+    small.styles.main.cod.coding.precincts[r] = Precinct(x: 4, y: 4)
+  doAssert small.leastWork == expected(1, 9 + 8)
+  # The first 200 are paid before the settings are looked at, which are missing here.
+  var none = handMade(128, 128)
+  none.styles = CodingSet()
+  var short = budgetOf(work = 199)
+  doAssert none.check(short).status == j2LimitReached
+  var enough = budgetOf(work = 200)
+  doAssert none.check(enough).status == j2BadHeader
+
 proc sourcesAreCharged() =
-  ## One unit for each source, before any is looked at.
+  ## Four units for each source, before any is looked at.
   func many(count: int): seq[ChannelSource] =
     for _ in 0 ..< count:
       result.add ChannelSource(column: NoColumn, depth: 8)
 
   let picture = opened("grey53.jp2")
   let one = picture.leastWork
-  doAssert picture.through(many(300)).leastWork - one == 299
+  doAssert picture.through(many(300)).leastWork - one == 4 * 299
   var absent = picture.through(many(300))
   absent.channels.sources[0].component = 7
-  var budget = budgetOf(work = one + 298)
+  var budget = budgetOf(work = one + 4 * 299 - 1)
   doAssert absent.check(budget).status == j2LimitReached,
     "looked at before it was paid for"
   doAssert absent.check.status == j2InvalidRequest
@@ -1053,6 +1084,7 @@ proc main*() =
   tilesWithoutParts()
   severalTilesComeLast()
   workIsLimited()
+  workOfATile()
   whatStandsInTheWay()
   sourcesAreCharged()
   stylesAreAsked()

@@ -89,17 +89,20 @@ type
       ## narrower or lower than pixelSpacing times 2^reduce can lie between two output pixels and
       ## hold none: the status is j2Ok and the output empty.
     stop*: proc(): bool {.gcsafe, raises: [].}
-      ## Optional callback; nil asks nothing. A decode calls it on the calling thread: while the
-      ## packets are read, at least once for each 2^20 units of the work that `maxWork` bounds
-      ## and for each 65,536 packets, and then before each code-block, before the wavelet of
-      ## each component and before the pixels are written. Once it returns true the decode ends
-      ## with `j2Stopped`, decodes no more and does not call it again. It is not called after the
-      ## pixels are written, so a whole picture is never `j2Stopped`. A peek never calls it.
+      ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
+      ## decode call it while they check the tiles of the request: between two tiles, once for
+      ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it while the
+      ## packets are read, at least once for each 2^20 units and for each 65,536 packets, and then
+      ## before each code-block, before the wavelet of each component and before the pixels are
+      ## written. Once it returns true the call ends with `j2Stopped`, does no more and does not
+      ## call it again; `info` holds what the headers told. It is not called after the pixels are
+      ## written, so a whole picture is never `j2Stopped`.
       ##
-      ## A step that has begun is finished, so a decode can end later than a deadline by the time
-      ## of one step. `stop` is not called
-      ## - until the headers are read and the packets counted, which takes longest with very many
-      ##   components and levels;
+      ## A step that has begun is finished, so a call can end later than a deadline by the time of
+      ## one step. `stop` is not called
+      ## - until the headers are read;
+      ## - while one tile is checked and its packets counted, which takes longest with very many
+      ##   components and levels. A picture of one tile brings no call before its packets are read;
       ## - while the states of the precincts of a file with several layers are made, after the
       ##   packets are counted;
       ## - while the memory for the samples is made, before the first code-block;
@@ -130,7 +133,9 @@ type
       ## 2026-12-25 with -d:release, on one desktop processor). A whole picture took up to 28
       ## units a sample at 8 bits and 52 at 16 bits. A small region or a reduced size can take
       ## hundreds or more, so do not work the limit out from the size of the output: use `stop`
-      ## to bound the time. A decode can reach the limit half way: `written` is then 0.
+      ## to bound the time. A peek takes work too: some 250 to 3000 units for each component of
+      ## each tile that the request touches. A decode can reach the limit half way: `written` is
+      ## then 0.
 
   J2kLimits* = object ## The limits of J2kOptions as they apply, from `limitsInForce`.
     maxWidth*, maxHeight*: int64 ## Points on the reference grid.

@@ -75,6 +75,9 @@ of the picture:
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
 - A file cut right behind the header of its tile gives one flat tone.
 
+The deadline holds for both calls. A peek decodes nothing, but it checks every tile that you ask for, and a
+file of 1 MB can claim 65,000 of them.
+
 The example leaves `maxWork` at its default and bounds the time with `stop`. A lower `maxWork` can refuse
 honest files, above all when you ask for a small part of a picture.
 
@@ -86,6 +89,6 @@ honest files, above all when you ask for a small part of a picture.
 - A damaged file can decode with `j2Ok` and wrong pixels: JPEG 2000 has no checksum.
 - A limit that is too low refuses honest files with `j2LimitReached`. A decode can reach `maxBytes` or
   `maxWork` after a peek said `j2Ok`.
-- A step that has begun is finished, so a decode can end later than your deadline by the time of one step.
+- A step that has begun is finished, so a call can end later than your deadline by the time of one step.
   [`J2kOptions.stop`](../api.md) names the steps.
 - A `J2kDecoder` that you keep holds memory that no limit counts.
