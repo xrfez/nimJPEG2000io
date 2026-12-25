@@ -4,6 +4,7 @@
 ## Without quant.nim the import fails. Seen to fail with each condition of `initBandQuant`, `fits`,
 ## `describes` and `restore` taken out alone, with the gain, the half unit, the sign, the zero or
 ## the limit on missing planes left out, and with one row treated as if its planes were all alike.
+## Subtracting the ends of a window before they are compared fails refused_blocks.
 
 import std/assertions
 import nimJPEG2000io/[budget, coding, grid, quant, segments, tables, types]
@@ -114,7 +115,7 @@ block missing_planes:
   for (unknown, exact, middle) in [(0, 96'i64, 96.5), (1, 97, 97.0), (5, 112, 112.0)]:
     # One row whose planes are all alike, and one where the last coefficient differs.
     for last in [10 - unknown, 10]:
-      let values = [96'i64, -96, 0, 96, -96, 0, -96, 96, 0]
+      let values = [96'i64, -96, 0, 96, -96, 0, -96, 0, 96]
       var known: array[9, int]
       for i in 0 .. 8:
         known[i] =
@@ -133,8 +134,9 @@ block missing_planes:
             1
           else:
             0
-        doAssert whole[i] == sign * exact
-        doAssert real[i] == float64(sign) * middle * 0.75
+        let allKnown = known[i] == 10
+        doAssert whole[i] == sign * (if allKnown: 96'i64 else: exact)
+        doAssert real[i] == float64(sign) * (if allKnown: 96.5 else: middle) * 0.75
         doAssert value != 0 or 1 / real[i] > 0, "A zero without a sign"
 
 block planes_differ:
@@ -170,6 +172,7 @@ block more_known_than_planes:
     let coeff = makeCoeff(2, 1, [5, -5], known)
     doAssert coeff.restored(BandQuant(reversible: true, planes: 10), int64) ==
       @[5'i64, -5]
+    doAssert coeff.restored(BandQuant(planes: 10, step: 1.0), float64) == @[5.5, -5.5]
 
 proc checkWindow[T: Sample](quant: BandQuant, half: T) =
   ## Puts a block of 5 by 4 at every place around a window of 7 by 6, larger and smaller than it.
@@ -326,3 +329,8 @@ block refused_blocks:
     doAssert refused(coeff, bounds, quant, wrong), $wrong
   doAssert restore(coeff, bounds, quant, place, plane) == j2Ok
   doAssert plane == @[0'i64, 1, 2, 0, 3, 4]
+  # A window that ends before it starts is empty, however far before: nothing is written.
+  for empty in [rect(0, 0, low(int64), 2), rect(0, 0, 2, low(int64))]:
+    let far = BandPlace(window: empty, offset: 1, stride: 3)
+    doAssert restore(coeff, rect(5, 5, 7, 7), quant, far, plane) == j2Ok
+    doAssert plane == @[0'i64, 1, 2, 0, 3, 4], $empty

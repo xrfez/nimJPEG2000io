@@ -640,7 +640,7 @@ block hugeTile:
     j2LimitReached, "byte count over int64"
 
 block overflow:
-  # LL at L and every detail at C are safe while L + 3C fits (lift53, F-5 and F-6).
+  # LL at L and every detail at C are safe while L + 3C fits (F-5 and F-6).
   const C = 1'i64 shl 60
   const L = high(int64) - 3 * C
   proc status(lowest, detail: int64, levels = 1): J2kStatus =

@@ -17,15 +17,13 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
 - `jp2.nim` finds the codestream in a bare stream or a JP2 file and records what the header boxes say.
 - `channels.nim` lists the channels: the component or palette column of each, and its colour or opacity.
-- `lift53.nim` reconstructs one line in place with the reversible 5/3 wavelet.
-- `lift97.nim` reconstructs one line in place with the irreversible 9/7 wavelet.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
 - `coding.nim` reads COD and QCD and resolves coding and quantisation for each tile-component.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
 - `segments.nim` holds what a code-block consists of: its byte spans, its codeword segments and its decoded coefficients.
 - `grid.nim` maps SIZ geometry to tiles, components, resolutions, sub-bands, synthesis windows, precincts and code-blocks.
-- `lift53.nim` undoes the reversible 5/3 wavelet in place, on one line or a step at a time on samples side by side.
-- `lift97.nim` undoes the irreversible 9/7 wavelet in place, on one line or a step at a time on samples side by side.
+- `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
+- `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
 - `order.nim` walks the packets of a tile lazily in layer, resolution, component, position order.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.

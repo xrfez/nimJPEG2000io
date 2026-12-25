@@ -1,7 +1,5 @@
-## One-dimensional irreversible 9/7 synthesis (T.800 F.3.6–F.3.8.2): of one line, or a
-## lifting step at a time on samples that lie side by side.
-
-import ./types
+## The lifting steps of the irreversible 9/7 synthesis (T.800 F.3.6–F.3.8.2), one at a time on
+## samples that lie side by side.
 
 const
   Lift97Steps* = 4 ## Lifting steps of a line. The even ones change its low coefficients.
@@ -45,52 +43,3 @@ proc halve97*[T: SomeFloat](samples: var openArray[T]) {.raises: [].} =
   ## Rebuilds samples that are each a line of their own at an odd grid position (F.3.6).
   for sample in samples.mitems:
     sample *= T(0.5)
-
-proc undoLine[T: SomeFloat](line: var openArray[T], first: int, weight: T) =
-  ## Undoes one step on every second sample from `first` of a line of two samples or more.
-  # Every index below is inside the line, so the checks can stay out of the loop.
-  {.push boundChecks: off, overflowChecks: off.}
-  let last = line.high
-  var i = first
-  if i == 0:
-    # Reflect about the first and last samples (F.3.7).
-    line[0] -= weight * (line[1] + line[1])
-    i = 2
-  while i < last:
-    line[i] -= weight * (line[i - 1] + line[i + 1])
-    i += 2
-  if i == last:
-    line[i] -= weight * (line[i - 1] + line[i - 1])
-  {.pop.}
-
-proc scaleLine[T: SomeFloat](line: var openArray[T], first: int, factor: T) =
-  {.push boundChecks: off, overflowChecks: off.}
-  var i = first
-  while i < line.len:
-    line[i] *= factor
-    i += 2
-  {.pop.}
-
-proc line97*[T: SomeFloat](
-    line: var openArray[T], origin: int64
-): J2kStatus {.raises: [].} =
-  ## Rebuilds one line in place. Even grid positions hold low coefficients.
-  ## Empty lines and even singletons pass through. Odd singletons are halved.
-  ## Returns j2Ok. The caller checks reconstructed values for finiteness before integer conversion.
-  let even = int(origin and 1)
-  if line.len > 1:
-    # F-7: Undo the low and high band scaling before undoing the lifting steps.
-    scaleLine(line, even, T(K))
-    scaleLine(line, 1 - even, T(1.0 / K))
-    for step, weight in Weights:
-      undoLine(
-        line,
-        if (step and 1) == 0:
-          even
-        else:
-          1 - even,
-        T(weight),
-      )
-  elif even == 1:
-    halve97(line)
-  j2Ok

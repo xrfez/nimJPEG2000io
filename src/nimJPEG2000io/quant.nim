@@ -151,7 +151,10 @@ proc restoreRow[K: SomeUnsignedInt, T: int64 | float64](
     halfStep: float64,
     line: var openArray[T],
 ) =
-  ## All rows have the same length, at least 1.
+  ## The four arrays have the same length, at least 1.
+  # The first loop vectorises for AVX2, the second does not. Nanoseconds a sample of a 64 by 64
+  # block, gcc 12.2, -d:danger -march=x86-64-v3: 0.57 (int64) and 0.69 (float64) where the
+  # planes are alike, 1.79 and 2.14 to 2.27 where they differ.
   let same = alike(known)
   {.push boundChecks: off, overflowChecks: off.}
   if same:
@@ -174,6 +177,9 @@ proc restore*[T: int64 | float64](
   ## Writes the samples of one block that lie in the window of its band, and no others.
   ## `bounds` is the block's rectangle in the band's coordinates, and `coeff` was decoded with
   ## `quant.planes` planes. A reversible band takes an int64 plane, any other a float64 plane.
+  ## Magnitudes must lie below 2^`quant.planes`. The block decoder has to guarantee that.
+  ## It is not checked: a larger one gives a wrong sample, which can be NaN in a float64 plane.
+  ## Charges nothing: the caller charges the block's area once, together with its decode.
   ## Returns `j2InvalidRequest` when the block or the window does not fit its arrays.
   if quant.reversible != (T is int64) or quant.planes notin 0 .. MaxPlanes or
       not bounds.describes(coeff) or not place.fits(plane.len):
@@ -182,13 +188,14 @@ proc restore*[T: int64 | float64](
     let
       window = place.window
       x0 = max(bounds.x0, window.x0)
-      columns = min(bounds.x1, window.x1) - x0
-    if columns > 0:
+      x1 = min(bounds.x1, window.x1)
+    # An empty window can end anywhere, so the difference is safe only after this check.
+    if x1 > x0:
       for y in max(bounds.y0, window.y0) ..< min(bounds.y1, window.y1):
         let
           source = int((y - bounds.y0) * coeff.width + x0 - bounds.x0)
           target = int(place.offset + (y - window.y0) * place.stride + x0 - window.x0)
-          last = int(columns) - 1
+          last = int(x1 - x0) - 1
         restoreRow(
           coeff.magnitude.toOpenArray(source, source + last),
           coeff.negative.toOpenArray(source, source + last),
