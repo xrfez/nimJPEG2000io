@@ -8,6 +8,10 @@
 ## `damagedBoxes` was seen to fail with a palette's index not held to its entries, and with a row of
 ## cdef for a channel that is not there let in.
 ## `wrongSymbols` was seen to fail with a wrong symbol that ended the tile, and with one not told.
+## Those of several tiles were seen to fail without the clearing of the output, `stopsBetweenTiles`
+## with it cleared before the first tile is decoded and with a decode that goes on after a stop,
+## `missingTiles` with a missing tile that ends the decode, and `firstFaultStays` with the last fault
+## told. `memoryLimits` was seen to fail with the planes of a tile not given back.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -32,6 +36,11 @@ const
     "pal53rgb.jp2", "pal53depths.jp2", "pal53direct.jp2", "rgb53bgr.jp2",
     "rgb53alpha.jp2",
   ] ## Channels that are not the components in their order, or hold opacity.
+  Tiles = [
+    "grey53offset.jp2", "grey97offset.jp2", "rgb53tiles.jp2", "rgb97tiles.jp2",
+    "rgb53thin.jp2",
+  ]
+    ## Several tiles, of other sizes. Not rgb53tpl, whose layers are joined as in `SixParts`.
 
 proc least(isEnough: proc(limit: int64): bool): int64 =
   ## The smallest limit that is enough.
@@ -297,6 +306,190 @@ proc stopsInThePackets() =
     doAssert decodeUntil(n) == (j2Stopped, n), "Question " & $n
     doAssert decoder.decode(small).pixels == wanted, "after a stop at " & $n
 
+proc tilesWritten(got, whole: Decoded): int =
+  ## Counts the tiles of a decode that ended early. They come in raster order and are as in the
+  ## whole picture, and those behind them are zero.
+  result = 0
+  if got.pixels.len > 0:
+    doAssert got.pixels.len == whole.pixels.len
+    let count = whole.tileCount
+    while result < count and got.ofTile(result) == whole.ofTile(result):
+      inc result
+    for tile in result ..< count:
+      doAssert got.ofTile(tile).isBlack, "tile " & $tile & " was not reached"
+    doAssert result > 0, "written without a tile"
+
+proc stopsBetweenTiles() =
+  ## `stop` says true at every question of a picture of four tiles. Nothing is touched before the
+  ## first tile is written; after it the picture is whole and new.
+  var
+    decoder: J2kDecoder
+    asked, last = 0
+  let
+    data = fixture("grey53offset.jp2")
+    whole = data.decode
+    count = whole.tileCount
+    options = J2kOptions(
+      stop: proc(): bool {.gcsafe, raises: [].} =
+        inc asked
+        result = asked == last
+    )
+
+  proc ask(at: int): Decoded =
+    ## `decode` calls twice, and either call has to end at the same question.
+    result.pixels = newSeqWith(whole.pixels.len, 0xA5'u8)
+    var second = newSeqWith(whole.pixels.len, 0x5A'u8)
+    let untouched = [result.pixels, second]
+    last = at
+    asked = 0
+    result.r = decoder.decodeJ2k(data, result.pixels, options)
+    let questions = asked
+    asked = 0
+    doAssert decodeJ2k(data, second, options) == result.r and asked == questions
+    if result.r.written == 0:
+      doAssert [result.pixels, second] == untouched
+      result.pixels = @[]
+    else:
+      doAssert result.r.written == whole.pixels.len and second == result.pixels
+
+  doAssert ask(0).pixels == whole.pixels
+  let questions = asked
+  var seen = newSeq[int](count + 1)
+  var before = 0
+  for n in 1 .. questions:
+    let got = ask(n)
+    doAssert got.r.status == j2Stopped and asked == n, "asked again after it said true"
+    let written = got.tilesWritten(whole)
+    doAssert written >= before
+    before = written
+    inc seen[written]
+    doAssert decoder.decode(data).pixels == whole.pixels, "after a stop at " & $n
+  # Each tile has at least a block, a wavelet and its pixels to ask for, and the last is written
+  # after the last question.
+  for written in 0 ..< count:
+    doAssert seen[written] >= 3, $seen
+  doAssert seen[count] == 0, $seen
+  doAssert ask(questions + 1).r.ok
+
+proc workBetweenTiles() =
+  ## The least work that writes one tile more, and one unit less, for each tile.
+  let small = mosaic([tkPlain, tkFlat, tkLossy, tkPlain, tkPlain, tkLossy], 3).toBytes
+  var decoder: J2kDecoder
+  for item in [small, fixture("grey53offset.jp2"), fixture("rgb97tiles.jp2")]:
+    let data = item # What a loop lends cannot be captured.
+    let whole = data.decode
+    let count = whole.tileCount
+    var before = 0'i64
+    for tiles in 1 .. count:
+      let enough = least(
+        proc(limit: int64): bool =
+          let got = data.decode(J2kOptions(maxWork: limit))
+          got.r.ok or got.tilesWritten(whole) >= tiles
+      )
+      doAssert enough > before
+      before = enough
+      for (work, written) in [(enough - 1, tiles - 1), (enough, tiles)]:
+        let got = decoder.decode(data, J2kOptions(maxWork: work))
+        doAssert got.tilesWritten(whole) == written, $got.r.status
+        if written < count:
+          doAssert got.r.status == j2LimitReached
+        else:
+          doAssert got.r.ok
+        doAssert decoder.decode(data).pixels == whole.pixels, "after a limit"
+
+proc missingTiles() =
+  ## Each tile in turn is not there, or its header cannot be read: it is zero, the others are as
+  ## they were, and it is told. With one tile left the picture is still written, with none not.
+  let
+    picture = tiled("rgb53tiles.jp2")
+    whole = picture.toBytes.decode
+    count = whole.tileCount
+  var decoder: J2kDecoder
+  for lost in 0 ..< count:
+    var gone, bad = picture
+    gone.parts.delete(lost)
+    bad.parts[lost].header = "\xFF\x52\x00\x03\x00" # A COD without its settings.
+    for (other, status) in [(gone, j2CutData), (bad, j2BadHeader)]:
+      let got = decoder.decode(other.toBytes)
+      doAssert got.r.status == status, $lost & ": " & got.r.describe
+      doAssert got.pixels.len == whole.pixels.len, "nothing is written without " & $lost
+      for tile in 0 ..< count:
+        if tile == lost:
+          doAssert got.ofTile(tile).isBlack, "tile " & $tile
+        else:
+          doAssert got.ofTile(tile) == whole.ofTile(tile), "tile " & $tile
+      doAssert decoder.decode(picture.toBytes).pixels == whole.pixels
+      let nothing = decoder.decode(
+        other.toBytes,
+        J2kOptions(
+          region:
+            J2kRect(x: 32 * (lost mod 2), y: 24 * (lost div 2), width: 9, height: 9)
+        ),
+      )
+      doAssert nothing.r.status == status and nothing.r.written == 0
+    var only = picture
+    only.parts = @[picture.parts[lost]]
+    let one = decoder.decode(only.toBytes)
+    doAssert one.r.status == j2CutData and one.ofTile(lost) == whole.ofTile(lost)
+    for tile in 0 ..< count:
+      doAssert tile == lost or one.ofTile(tile).isBlack
+
+proc firstFaultStays() =
+  ## A tile with a bad packet and one that is cut: the one that comes first in the picture is told,
+  ## and what ends the decode is told in place of either.
+  let picture = mosaic([tkPlain, tkPlain, tkPlain], 3)
+  var bad, cut, both, swapped = picture
+  bad.parts[1].packets = "\xFF\xFF" & bad.parts[1].packets
+  cut.parts[2].packets.setLen 5
+  both.parts[1] = bad.parts[1]
+  both.parts[2] = cut.parts[2]
+  swapped.parts[1].packets = cut.parts[2].packets
+  swapped.parts[2].packets = bad.parts[1].packets
+  doAssert bad.toBytes.decode.r.status == j2BadPacket
+  doAssert cut.toBytes.decode.r.status == j2CutData
+  doAssert both.toBytes.decode.r.status == j2BadPacket
+  doAssert swapped.toBytes.decode.r.status == j2CutData
+  let whole = both.toBytes.decode
+  let work = least(
+    proc(limit: int64): bool =
+      both.toBytes.decode(J2kOptions(maxWork: limit)).r.status == j2BadPacket
+  )
+  let short = both.toBytes.decode(J2kOptions(maxWork: work - 1))
+  doAssert short.r.status == j2LimitReached and short.tilesWritten(whole) == 2
+
+proc prefixesOfTiles() =
+  ## Every prefix of a file of six tiles: the tiles before the cut are there, that at the cut has
+  ## what its bytes gave, and the others are zero.
+  let
+    picture = mosaic([tkPlain, tkFlat, tkLossy, tkPlain, tkLossy, tkPlain], 3)
+    data = picture.toBytes
+    whole = data.decode
+  var
+    decoder: J2kDecoder
+    ends = @[picture.lead.len] # Where each tile starts, and the last one ends.
+    most = 0
+  for part in picture.parts:
+    ends.add ends[^1] + part.segment.len
+  doAssert ends[^1] == data.len - 2 and whole.r.ok
+  for length in 0 ..< data.len:
+    let
+      got = decoder.decode(data.toOpenArray(0, length - 1))
+      complete = ends.countIt(it <= length) - 1
+    if length < ends[^1]: # EOC can be missing.
+      doAssert not got.r.ok, "at " & $length
+    if complete > 0:
+      doAssert got.pixels.len == whole.pixels.len, "at " & $length
+    if got.pixels.len > 0:
+      for tile in 0 ..< whole.tileCount:
+        if tile < complete:
+          doAssert got.ofTile(tile) == whole.ofTile(tile), $tile & " at " & $length
+        elif tile > complete:
+          doAssert got.ofTile(tile).isBlack, $tile & " at " & $length
+    most = max(most, complete)
+    if length mod 16 == 0:
+      doAssert decoder.decode(data).pixels == whole.pixels, "after a cut at " & $length
+  doAssert most == whole.tileCount
+
 proc workLimits() =
   ## From the least that a peek accepts upward, one by one or in steps.
   for (name, step) in [
@@ -328,9 +521,10 @@ proc workLimits() =
 
 proc memoryLimits() =
   ## A peek counts all but the list of the blocks' spans, 24 bytes each: the first piece holds
-  ## 64 of them, and each next one is twice as large. Also with the rows of spaced channels.
+  ## 64 of them, and each next one is twice as large. Also with the rows of spaced channels. Of
+  ## several tiles the largest needs as much, and what it took is there again for the next.
   for name in @["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"] & @Later &
-      @Spaced & @Mapped:
+      @Spaced & @Mapped & @Tiles:
     let data = fixture(name)
     let peeked = least(
       proc(limit: int64): bool =
@@ -448,6 +642,11 @@ proc main*() =
   questions()
   stops()
   stopsInThePackets()
+  stopsBetweenTiles()
+  workBetweenTiles()
+  missingTiles()
+  firstFaultStays()
+  prefixesOfTiles()
   workLimits()
   memoryLimits()
   whatEndsItIsTold()

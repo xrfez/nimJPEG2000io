@@ -10,10 +10,11 @@
 ## row or column counted from the tile instead of the picture fails testTilePositions, and
 ## reading a plane at the first one's place fails testOwnPlaces. A transform written into the
 ## planes fails testRepeat, and rows kept larger than their count, or left out of it, fail
-## testDropped or testBudget. Every check in `refusal` and `emit` has a case in testRefusals,
-## testMismatches or testBudget that fails without it.
+## testDropped or testBudget. The output cleared for every tile, not at all, before the memory is
+## had or for a tile without a pixel fails testFirstTile. Every check in `refusal` and
+## `emit` has a case in testRefusals, testMismatches or testBudget that fails without it.
 
-import std/[assertions, math]
+import std/[assertions, math, sequtils]
 import nimJPEG2000io/[budget, channels, coding, grid, output, pixels, synthesis, types]
 
 const
@@ -73,6 +74,8 @@ proc emit[T](
     dst: var openArray[byte],
     feature: var J2kFeature,
 ): J2kStatus =
+  ## Writes a tile when others were written before, so that no other byte may change.
+  var emitted = true
   scratch.emit(
     planes,
     components,
@@ -84,6 +87,7 @@ proc emit[T](
     [],
     budget,
     dst,
+    emitted,
     feature,
   )
 
@@ -500,6 +504,65 @@ proc testTilePositions() =
         )
     for empty in [rect(7, 7, 7, 9), rect(7, 7, 9, 7), rect(0, 0, 0, 0)]:
       checkTile(target, empty, scratch)
+
+proc testFirstTile() =
+  ## The first tile that has pixels sets every other byte of the picture to zero, and no byte
+  ## past it. A tile that is refused or has no pixel leaves the buffer and the flag as they are.
+  let
+    output = rect(3, 5, 9, 8)
+    target = picture(output, 3)
+    size = int(target.format.totalBytes)
+    untouched = newSeqWith(size + Margin, Canary)
+  var
+    scratch: RowScratch
+    dst = untouched
+    emitted = false
+    feature = j2fUnspecified
+
+  proc write(window: Rect, value: int64, budget: var Budget): J2kStatus =
+    let samples =
+      newSeqWith(int((window.x1 - window.x0) * (window.y1 - window.y0)), value - 128)
+    result = scratch.emit(
+      samePlanes(window, samples),
+      target.components,
+      inPlace(target.components),
+      ctNone,
+      output,
+      1,
+      target.format,
+      [],
+      budget,
+      dst,
+      emitted,
+      feature,
+    )
+    doAssert scratch.release(budget) == j2Ok or result != j2Ok
+
+  func filled(tiles: openArray[(Rect, byte)]): seq[byte] =
+    result = newSeq[byte](size) & newSeqWith(Margin, Canary)
+    for (tile, value) in tiles:
+      for y in tile.y0 ..< tile.y1:
+        for x in tile.x0 ..< tile.x1:
+          let at = int((y - output.y0) * 6 + x - output.x0) * 3
+          for c in 0 .. 2:
+            result[at + c] = value
+
+  let
+    first = rect(5, 5, 7, 7)
+    second = rect(7, 7, 9, 8)
+  var short: Budget
+  doAssert initBudget(5, 1000, 0, short) == j2Ok
+    # Two of six bytes for the rows, and work.
+  doAssert write(first, 7, short) == j2LimitReached
+  doAssert dst == untouched and not emitted,
+    "cleared before the last step that can fail"
+  var budget = unlimited()
+  doAssert write(rect(3, 5, 3, 8), 7, budget) == j2Ok
+  doAssert dst == untouched and not emitted, "a tile without a pixel is none"
+  doAssert write(first, 7, budget) == j2Ok
+  doAssert emitted and dst == filled([(first, 7'u8)])
+  doAssert write(second, 9, budget) == j2Ok
+  doAssert emitted and dst == filled([(first, 7'u8), (second, 9'u8)]), "cleared twice"
 
 proc levelled[T](tc, window: Rect, levels, channel: int): WaveScratch[T] =
   ## A plane of `tc` with that many decomposition levels, the samples of `window` in place.
@@ -945,6 +1008,7 @@ proc main*() =
   testChannelCounts()
   testBesideTransform()
   testTilePositions()
+  testFirstTile()
   testOwnPlaces()
   testRefusals()
   testMismatches()

@@ -651,6 +651,7 @@ proc emitAccepted[T: Sample](
     data: openArray[byte],
     budget: var Budget,
     dst: var openArray[byte],
+    emitted: var bool,
 ): J2kStatus =
   ## The part of `emit` that follows `refusal`.
   let spaced = components.isSpaced(channels.sources, pixelSpacing)
@@ -691,6 +692,9 @@ proc emitAccepted[T: Sample](
         transform, budget,
       )
     if result == j2Ok and filled:
+      if not emitted: # There are pixels, so `dst` has a first byte.
+        zeroMem(addr dst[0], int(format.totalBytes))
+        emitted = true
       let left = (pixels.x0 - output.x0) * format.pixelStride
       let top = (pixels.y0 - output.y0) * format.rowStride
       let tile = Tile(
@@ -729,11 +733,14 @@ proc emit*[T: Sample](
     data: openArray[byte],
     budget: var Budget,
     dst: var openArray[byte],
+    emitted: var bool,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Writes the pixels of `output` that lie in a tile into `dst`, which holds the whole picture.
-  ## Bytes of other pixels are not touched. `planes` has one entry a component, after
-  ## `reconstruct`. They are not changed, so a tile can be emitted again with the same result.
+  ## `emitted` tells whether a tile of it was written before. The first one that has pixels sets
+  ## it, and all other pixels to zero; later the bytes of other pixels are not touched.
+  ## `planes` has one entry a component, after `reconstruct`. They are not changed, so a tile
+  ## can be emitted again with the same result.
   ##
   ## When each channel's component has a sample for every pixel, all planes hold one window of
   ## `output`, and that is written. When one has fewer, the tile is the whole picture: each
@@ -783,5 +790,5 @@ proc emit*[T: Sample](
   if result == j2Ok:
     result = scratch.emitAccepted(
       planes, components, channels, transform, output, pixelSpacing, format, data,
-      budget, dst,
+      budget, dst, emitted,
     )

@@ -9,8 +9,8 @@ type
     j2BadHeader ## A header field is present but not legal.
     j2BadPacket ## A packet is present, but its header or body is not legal.
     j2CutData
-      ## The file ends before bytes a length or marker requires, or a tile or one of its
-      ## tile-parts ends before its packets are complete.
+      ## The file ends before bytes a length or marker requires, a tile is missing, or a
+      ## tile or one of its tile-parts ends before its packets are complete.
     j2DamagedData
       ## Image data is long enough to read, but inconsistent, and not one bad packet: a
       ## code-block that ends its bit-planes with a check symbol has a wrong one.
@@ -25,7 +25,7 @@ type
     ## Feature named when a decoder cannot handle it.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Image and tile geometry (T.800 A.4.2 and A.5.1).
-    j2fMultipleTiles = "images with multiple tiles"
+    j2fMultipleTiles = "several tiles with components at different spacings"
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fRlcp = "RLCP packet order"
@@ -94,9 +94,10 @@ type
       ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it while the
       ## packets are read, at least once for each 2^20 units and for each 65,536 packets, and then
       ## before each code-block, before the wavelet of each component and before the pixels are
-      ## written. Once it returns true the call ends with `j2Stopped`, does no more and does not
-      ## call it again; `info` holds what the headers told. It is not called after the pixels are
-      ## written, so a whole picture is never `j2Stopped`.
+      ## written, all of that for one tile after the other. Once it returns true the call ends with
+      ## `j2Stopped`, does no more and does not call it again; `info` holds what the headers told,
+      ## and `J2kResult.written` whether a tile was written before. It is not called after the last
+      ## tile is written, so a decode that did all its work is never `j2Stopped`.
       ##
       ## A step that has begun is finished, so a call can end later than a deadline by the time of
       ## one step. `stop` is not called
@@ -125,8 +126,9 @@ type
       ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
       ## output sample today (8 without a wavelet level), and up to 28 with the smallest
       ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
+      ## Of a picture in several tiles only the samples of the largest tile count.
       ## A decode can reach the limit after a peek did not: the lists that grow with the packets
-      ## are in no header. `written` is then 0.
+      ## are in no header. `J2kResult.written` tells whether a tile was written before.
     maxWork*: int64
       ## Maximum decoding work units. Zero means DefaultMaxWork.
       ## A negative value is an invalid request. A unit takes 5 to 11 nanoseconds (measured on
@@ -134,8 +136,8 @@ type
       ## units a sample at 8 bits and 52 at 16 bits. A small region or a reduced size can take
       ## hundreds or more, so do not work the limit out from the size of the output: use `stop`
       ## to bound the time. A peek takes work too: some 250 to 13000 units for each component of
-      ## each tile that the request touches. A decode can reach the limit half way: `written` is
-      ## then 0.
+      ## each tile that the request touches. A decode can reach the limit half way:
+      ## `J2kResult.written` tells whether a tile was written before.
 
   J2kLimits* = object ## The limits of J2kOptions as they apply, from `limitsInForce`.
     maxWidth*, maxHeight*: int64 ## Points on the reference grid.
@@ -277,10 +279,17 @@ type
     written*: int
       ## Bytes of `dst` that the call set: 0, and `dst` is as it was, or the whole output
       ## (`outputSize`), and none of those bytes is older than the call. No status changes that.
-      ## A picture that is cut or damaged is written with what its bytes gave. When only the
-      ## header of its tile was there, that is one flat tone, with j2CutData.
-      ## Always 0 for a peek, for a refusal, for a stop and for a limit, and when the header of
-      ## the tile could not be read. Bytes of `dst` past the output never change.
+      ## A picture that is cut or damaged is written with what its bytes gave. A tile of which
+      ## only the header was there is one flat tone, with j2CutData.
+      ##
+      ## The tiles are written one after the other, from the top left. Once the first one is, this
+      ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
+      ## missing, whose header could not be read, or that was not reached is zero in every
+      ## channel: black in an unsigned grey or RGB picture, see-through where there is opacity,
+      ## and another colour in sYCC or signed samples.
+      ##
+      ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
+      ## or none of the tiles could be read. Bytes of `dst` past the output never change.
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.

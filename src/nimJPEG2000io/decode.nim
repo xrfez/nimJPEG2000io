@@ -1,6 +1,6 @@
-## Decodes a tile, from its packets to the caller's pixels: runs the stages one after the other
-## and says which of their failures the tile is rebuilt despite. What a tile needs and whether it
-## can be decoded at all is `checkTiles` of tile.nim.
+## Decodes the tiles of a request one after the other, from their packets to the caller's pixels:
+## runs the stages of each and says which of their failures the picture is rebuilt despite. What a
+## tile needs and whether it can be decoded at all is `checkTiles` of tile.nim.
 
 import
   ./[
@@ -47,14 +47,13 @@ proc goOn(fault: var J2kStatus, step: J2kStatus): J2kStatus =
 func findData(index: PartIndex, tile: int64, data: var PartSpans): int =
   ## Lists the packets of a tile, those of each usable tile-part in the order of the parts.
   ## Returns the number of these parts, zero when there is nothing to decode.
-  let at = index.find(uint16(tile))
+  let usable = index.usableParts(tile)
   result = 0
-  if at >= 0:
-    if not index.tiles[at].stylesLost:
-      for part in index.partsOf(uint16(tile)):
-        if result < int(index.tiles[at].usable):
-          data[result] = part.data
-          inc result
+  if usable > 0:
+    for part in index.partsOf(uint16(tile)):
+      if result < usable:
+        data[result] = part.data
+        inc result
 
 proc keepFitting[T: Sample](
     planes: var seq[WaveScratch[T]], components: openArray[TileComponent]
@@ -193,6 +192,7 @@ proc write[T: Sample](
     stop: StopAsked,
     budget: var Budget,
     dst: var openArray[byte],
+    emitted: var bool,
     fault: var J2kStatus,
     feature: var J2kFeature,
 ): J2kStatus =
@@ -212,10 +212,11 @@ proc write[T: Sample](
       data,
       budget,
       dst,
+      emitted,
       feature,
     )
 
-proc decodeTile*(
+proc decodeTile(
     work: var Workspace,
     data: openArray[byte],
     canvas: Canvas,
@@ -230,27 +231,13 @@ proc decodeTile*(
     dst: var openArray[byte],
     emitted: var bool,
     feature: var J2kFeature,
-): J2kStatus {.raises: [].} =
-  ## Decodes `tile` and writes its pixels into `dst`, which holds the whole picture, as its last
-  ## step. `checkTiles` has accepted the same arguments; `data` is what the headers were read from.
-  ##
-  ## `emitted` tells whether the pixels were written: all of the tile's, or else `dst` is as it was.
-  ## They are after `j2Ok` and after one of `TileFaults`, where the tile holds what its bytes gave:
-  ## a block that is missing has zero coefficients, and one that is damaged or whose bytes end
-  ## early has what `decodeBlock` says. The first fault is the status. The packets are those of
-  ## the usable tile-parts, `TileParts.usable` from the first one on. A tile without any returns
+): J2kStatus =
+  ## Decodes one tile as `decodeTiles` tells. Its pixels are written as the last step, `emitted`
+  ## going the way of `emit`, after `j2Ok` and after one of `TileFaults`: all of them, or else
+  ## `dst` is as it was. The first fault is the status. A tile without `usableParts` returns
   ## `j2CutData`, and nothing is written.
-  ##
-  ## `stop` is asked while the packets are read, as `readPackets` tells, before each code-block,
-  ## before the wavelet of each component and before the pixels are written, and not again after
-  ## it said true, which returns `j2Stopped`.
-  ##
-  ## Charges the memory that `checkTiles` counts and what grows with the packets, and gives all of
-  ## it back. The work stays charged. Returns `j2LimitReached` when the budget lacks either, and
-  ## `j2BufferTooSmall` for a `dst` shorter than the picture.
   var packets: PartSpans
   let parts = index.findData(tile, packets)
-  emitted = false
   if parts > 0:
     let records = recordBytes(canvas)
     result = budget.charge(costMemory, records)
@@ -276,18 +263,64 @@ proc decodeTile*(
         result =
           if work.components[0].style.coding.wavelet == wave53:
             work.write(
-              int64, data, canvas, plan, format, channels, stop, budget, dst, fault,
-              feature,
+              int64, data, canvas, plan, format, channels, stop, budget, dst, emitted,
+              fault, feature,
             )
           else:
             work.write(
-              float64, data, canvas, plan, format, channels, stop, budget, dst, fault,
-              feature,
+              float64, data, canvas, plan, format, channels, stop, budget, dst, emitted,
+              fault, feature,
             )
       if result == j2Ok:
-        emitted = true
         result = fault
       work.finish(budget)
       discard budget.releaseMemory(records) # Charged above.
   else:
     result = j2CutData
+
+proc decodeTiles*(
+    work: var Workspace,
+    data: openArray[byte],
+    canvas: Canvas,
+    styles: CodingSet,
+    index: PartIndex,
+    plan: Plan,
+    format: PixelFormat,
+    channels: Channels,
+    stop: StopAsked,
+    budget: var Budget,
+    dst: var openArray[byte],
+    emitted: var bool,
+    feature: var J2kFeature,
+): J2kStatus {.raises: [].} =
+  ## Decodes the tiles that the request touches, one after the other in raster order, and writes
+  ## the pixels of each into `dst`, which holds the whole picture. `checkTiles` has accepted the
+  ## same arguments; `data` is what the headers were read from.
+  ##
+  ## `emitted` tells whether a tile was written: then all of the picture's bytes were set, and what
+  ## no tile wrote is zero. Else `dst` is as it was. No tile is written in part.
+  ##
+  ## The status is `j2Ok`, or the first of `TileFaults` that a tile had. Such a tile holds what
+  ## its bytes gave: a block that is missing has zero coefficients, and one that is damaged or
+  ## whose bytes end early has what `decodeBlock` says. A tile without `usableParts` is passed over
+  ## and counts as `j2CutData`. Any other failure ends the decode at once and is returned in
+  ## place of a fault, `emitted` or not.
+  ##
+  ## `stop` is asked in each tile while its packets are read, as `readPackets` tells, before each
+  ## code-block, before the wavelet of each component and before the pixels are written, and not
+  ## again after it said true, which returns `j2Stopped`.
+  ##
+  ## Charges the memory that `checkTiles` counts and what grows with the packets, for one tile at
+  ## a time, and gives all of it back. The work stays charged. Returns `j2LimitReached` when the
+  ## budget lacks either, and `j2BufferTooSmall` for a `dst` shorter than the picture.
+  var fault = j2Ok
+  emitted = false
+  result = j2Ok
+  for tile in plan.touched:
+    result = fault.goOn work.decodeTile(
+      data, canvas, styles, index, plan, format, channels, tile, stop, budget, dst,
+      emitted, feature,
+    )
+    if result != j2Ok:
+      return
+  result = fault

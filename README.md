@@ -53,8 +53,8 @@ checks, which are a second net for files you do not trust.
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
-- Pictures in one tile, in any number of tile-parts, with packets in the order LRCP, as `opj_compress` writes
-  them without options. Any number of quality layers, precincts of any size.
+- Pictures in one tile or in many, in any number of tile-parts, with packets in the order LRCP, as
+  `opj_compress` writes them without options. Any number of quality layers, precincts of any size.
 - Samples of 1 to 16 bits, signed or not, also of different depths in one picture.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
@@ -71,9 +71,9 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-Several tiles; the other packet orders and changes of the order; regions of interest;
-packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL; samples of more than 16
-bits; High-throughput (Part 15); the extensions of Part 2.
+Several tiles when the components have different spacings; the other packet orders and changes of the order;
+regions of interest; packed packet headers; SOP and EPH markers; the code-block styles BYPASS and TERMALL;
+samples of more than 16 bits; High-throughput (Part 15); the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 
@@ -86,10 +86,11 @@ A refusal names the feature, from a peek already. [What to do instead](docs/limi
 | `reduce` 3 (256 x 256) | 30 ms | 20 ms | 27 ms | 18 ms | 3.7 MB |
 
 Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger` for `-d:release`, the whole pictures took
-1458 and 435 ms. A time is that of a whole program, which reads the file and writes a PPM. The memory leaves out
-the file and the caller's buffer. The 9/7 file is compressed ten to one; lossless and lightly compressed files
-cost more here than in OpenJPEG. One thread, Ryzen 9 3950X under load, 2026-12-25, Nim 2.4.4, GCC 12.2, OpenJPEG
-2.5.0. [How it is measured](tools/bench.nim).
+1458 and 435 ms. A time is that of a whole program, which reads the file and writes a PPM. The memory leaves
+out the file and the caller's buffer. A picture in tiles takes the memory of its largest tile: this one in 64
+tiles of 256 x 256 needs 3.8 MB, in about the same time. The 9/7 file is compressed ten to one; lossless and
+lightly compressed files cost more here than in OpenJPEG. One thread, Ryzen 9 3950X under load, 2026-12-25,
+Nim 2.4.4, GCC 12.2, OpenJPEG 2.5.0. [How it is measured](tools/bench.nim).
 
 ## Documentation
 

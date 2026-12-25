@@ -193,9 +193,7 @@ proc workOfManyTiles() =
     many = manyTiles(200, 20).leastWork
   doAssert many - one in 199 * 20 * 225 .. 199 * 20 * 500, $(many - one)
   manyTiles(200, 20).expect(j2LimitReached, options = J2kOptions(maxWork: many - 1))
-  manyTiles(200, 20).expect(
-    j2UnsupportedFeature, j2fMultipleTiles, options = J2kOptions(maxWork: many)
-  )
+  manyTiles(200, 20).expect(j2Ok, options = J2kOptions(maxWork: many))
   # A megabyte can claim 65,535 tiles of 16,384 components each. The default limit ends such a
   # peek after some 14 million of these components, this one after 16 thousand.
   manyTiles(3000, 200).expect(j2LimitReached, options = J2kOptions(maxWork: 5_000_000))
@@ -215,7 +213,7 @@ proc stopInAPeek() =
   # As many units for each tile as for the next.
   let perTile = manyTiles(3, 300).leastWork - manyTiles(2, 300).leastWork
   let data = manyTiles(50, 300)
-  let whole = data.expect(j2UnsupportedFeature, j2fMultipleTiles)
+  let whole = data.expect(j2Ok)
   doAssert data.peek(options) == whole
   let questions = int(49 * perTile div Step)
   doAssert questions > 3 and asked == questions, $asked & " instead of " & $questions
@@ -246,7 +244,7 @@ proc stopInAPeek() =
   last = high(int)
   let large = manyTiles(3, 4000)
   doAssert large.leastWork > 3 * Step
-  large.expect(j2UnsupportedFeature, j2fMultipleTiles, options = options)
+  large.expect(j2Ok, options = options)
   doAssert asked == 2
   asked = 0
   manyTiles(1, 4000).expect(j2Ok, options = options)

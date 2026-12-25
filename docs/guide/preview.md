@@ -46,6 +46,13 @@ neighbouring regions fit together, so take them from `info.output` and do not co
 pixels. A file with 0 levels gives its full size only. For a smaller picture of such a file, scale it
 yourself.
 
+## What it costs
+
+When the file is made of tiles, a region costs only the tiles it touches: the others are not decoded, and
+a tile that is missing elsewhere costs you no pixel, though the status is still `j2CutData`. The memory is that
+of the largest tile you touch. `info.firstTile` has the size of a tile, and `info.tilesAcross` and
+`info.tilesDown` count them.
+
 ## What can go wrong
 
 - `reduce` is above `mainLevels`, or negative: `j2InvalidRequest`.

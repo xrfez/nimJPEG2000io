@@ -73,7 +73,11 @@ of the picture:
 
 - `written` is the full size of the output. No byte of it is older than the call.
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
-- A file cut right behind the header of its tile gives one flat tone.
+- A tile cut right behind its header gives one flat tone.
+- A tile that is missing, or whose header is damaged, is 0 in every channel: black in a grey or RGB picture,
+  see-through where there is opacity, another colour in sYCC. So is every tile not reached after a stop or a
+  limit, when one was decoded before. A header that can be read and asks for what cannot be refuses the whole
+  picture.
 
 The deadline holds for both calls. A peek decodes nothing, but it checks every tile that you ask for, and a
 file of 1 MB can claim 65,000 of them.

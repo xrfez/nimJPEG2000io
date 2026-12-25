@@ -74,9 +74,139 @@ func toBytes*(data: string): seq[byte] =
 proc fixture*(name: string): seq[byte] =
   reference(name, 0).fileBytes
 
+type
+  TilePart* = object ## One tile-part of a picture taken apart.
+    tile*, number*, count*: int ## As SOT gives them (T.800 A.4.2).
+    header*: string ## What stands between SOT and SOD.
+    packets*: string
+
+  Tiled* = object
+    ## A picture as its main header and its tile-parts, in the order of the file.
+    lead*: string
+    parts*: seq[TilePart]
+
+func segment*(part: TilePart): string =
+  const Sized = 14 ## SOT and SOD.
+  "\xFF\x90\x00\x0A" & be(part.tile, 2) &
+    be(Sized + part.header.len + part.packets.len, 4) & be(part.number, 1) &
+    be(part.count, 1) & part.header & "\xFF\x93" & part.packets
+
+func toBytes*(picture: Tiled): seq[byte] =
+  var data = picture.lead
+  for part in picture.parts:
+    data.add part.segment
+  toBytes(data & Eoc)
+
+func number(data: string, at, width: int): int =
+  result = 0
+  for i in at ..< at + width:
+    result = result shl 8 or ord(data[i])
+
+proc tiled*(name: string): Tiled =
+  ## Takes the bare codestream of a reference picture apart. Its tile-parts have no headers.
+  let data = fixture(name).mapIt(char(it)).join
+  var at = data.find("\xFF\x90")
+  result = Tiled(lead: data[data.find(Lead) ..< at])
+  while data[at + 1] == '\x90':
+    let length = data.number(at + 6, 4)
+    doAssert data[at + 12 .. at + 13] == "\xFF\x93", name
+    result.parts.add TilePart(
+      tile: data.number(at + 4, 2),
+      number: data.number(at + 10, 1),
+      count: data.number(at + 11, 1),
+      packets: data[at + 14 ..< at + length],
+    )
+    at += length
+  doAssert data[at .. ^1] == Eoc, name
+
+type TileKind* = enum ## The settings that a tile of a mosaic is coded with.
+  tkPlain ## One level of the 5/3 wavelet.
+  tkFlat ## No level.
+  tkDeep ## Two levels.
+  tkLossy ## One level of the 9/7 wavelet.
+
+const
+  LowBand = "\xC0\x74\x10\x03" ## Resolution 0 of grey53size2x2.jp2.
+  HighBands = "\xC0\xF9\x00\xC0\x10\xC0\x08\x40\x04\x07\x03" ## Resolution 1.
+  Side* = 2 ## Of a tile of a mosaic, across and down.
+
+func settings(kind: TileKind): string =
+  ## COD and QCD.
+  const Lead = "\xFF\x52\x00\x0C\x00\x00\x00\x01\x00" # Up to the levels.
+  case kind
+  of tkPlain:
+    Lead & "\x01\x04\x04\x00\x01" & "\xFF\x5C\x00\x07\x40\x40\x48\x48\x50"
+  of tkFlat:
+    Lead & "\x00\x04\x04\x00\x01" & "\xFF\x5C\x00\x04\x40\x40"
+  of tkDeep:
+    Lead & "\x02\x04\x04\x00\x01" & "\xFF\x5C\x00\x0A\x40\x40\x48\x48\x50\x48\x48\x50"
+  of tkLossy:
+    Lead & "\x01\x04\x04\x00\x00" &
+      "\xFF\x5C\x00\x0B\x42\x40\x00\x48\x00\x48\x00\x50\x00"
+
+func packets(kind: TileKind): string =
+  case kind
+  of tkPlain, tkLossy:
+    LowBand & HighBands
+  of tkFlat:
+    LowBand
+  of tkDeep:
+    # Of a single sample the middle resolution has no block.
+    LowBand & "\x80" & HighBands
+
+func mosaic*(kinds: openArray[TileKind], across: int, main = tkPlain): Tiled =
+  ## A grey picture of `Side` by `Side` tiles, `across` of them in a row. One that is not coded as
+  ## the main header says has the settings in its own. A deep one is sound where both its indices
+  ## are even.
+  let
+    width = Side * across
+    height = Side * (kinds.len div across)
+  result = Tiled(
+    lead:
+      Lead & be(41, 2) & be(0, 2) & be(width, 4) & be(height, 4) & be(0, 8) & be(
+        Side, 4
+      ) & be(Side, 4) & be(0, 8) & be(1, 2) & Grey8 & main.settings
+  )
+  for i, kind in kinds:
+    result.parts.add TilePart(
+      tile: i,
+      count: 1,
+      header: if kind == main: "" else: kind.settings,
+      packets: kind.packets,
+    )
+
 type Decoded* = object
   r*: J2kResult
   pixels*: seq[byte] ## The bytes that were written.
+
+func tileCount*(got: Decoded): int =
+  int(got.r.info.tilesAcross * got.r.info.tilesDown)
+
+func ofTile*(got: Decoded, tile: int, reduce = 0): seq[byte] =
+  ## The pixels of one tile, which lie where T.800 B-3 puts it.
+  func cut(first, size, index, start, len: int64): Slice[int64] =
+    ## Positions in the output along one axis.
+    let
+      scale = 1'i64 shl reduce
+      low = (first + index * size + scale - 1) div scale
+      high = (first + (index + 1) * size + scale - 1) div scale
+    max(low, start) - start .. min(high, start + len) - start - 1
+
+  let
+    info = got.r.info
+    (first, output) = (info.firstTile, info.output)
+    columns =
+      cut(first.x, first.width, tile mod info.tilesAcross, output.x, output.width)
+    rows =
+      cut(first.y, first.height, tile div info.tilesAcross, output.y, output.height)
+  result = @[]
+  for y in rows:
+    for x in columns:
+      let at = (y * output.width + x) * info.pixelStride
+      result.add got.pixels[int(at) ..< int(at + info.pixelStride)]
+
+func isBlack*(pixels: openArray[byte]): bool =
+  pixels.allIt(it == 0)
 
 proc decodeInto(
     decoder: var J2kDecoder,
@@ -167,8 +297,9 @@ proc decode*(
     doAssert r.status in {peek.status, j2Stopped, j2LimitReached}
   if r.ok:
     doAssert peek.ok and r.written == size
-  if r.status in {j2Stopped, j2LimitReached}:
-    doAssert r.written == 0
+  if r.status in {j2Stopped, j2LimitReached} and
+      r.info.tilesAcross * r.info.tilesDown <= 1:
+    doAssert r.written == 0, "what ends a decode comes before its last tile is written"
   doAssert r.status == j2UnsupportedFeature or r.feature == j2fUnspecified
 
 proc decode*(data: openArray[byte], options = J2kOptions()): Decoded =

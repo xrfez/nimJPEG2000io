@@ -219,8 +219,9 @@ proc prepare(
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
   ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
   ## of the main header, the pixels, then what else is not built of the tiles, their memory, and
-  ## that there are several of them. Only a cut or a fault among the tile-parts waits until the end:
-  ## what stands before it can be decoded, unless one of the others is in the way.
+  ## that there are several of them where a channel has fewer samples than there are pixels. Only
+  ## a cut or a fault among the tile-parts waits until the end: what stands before it can be
+  ## decoded, unless one of the others is in the way.
   r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
@@ -276,8 +277,12 @@ proc decodeJ2k*(
   ## `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage
   ## keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred
   ## places, or the middle of the range where nothing is known.
-  ## A file cut right behind the header of its tile, with none of its data, gives one flat tone and
+  ## A tile cut right behind its header, with none of its data, gives one flat tone and
   ## `j2CutData`.
+  ##
+  ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
+  ## of the largest. Once one is written, `written` is the size of the output also after
+  ## `j2Stopped` and `j2LimitReached`, and every tile that is missing or was not reached is zero.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
   ## finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and
@@ -294,10 +299,9 @@ proc decodeJ2k*(
       var
         emitted = false
         feature = j2fUnspecified
-      # `checkTiles` refuses pictures of several tiles, so the one is all there is.
-      let status = decoder.work.decodeTile(
+      let status = decoder.work.decodeTiles(
         data, made.canvas, made.styles, made.index, made.plan, made.format,
-        made.channels, 0, options.stop, made.budget, dst, emitted, feature,
+        made.channels, options.stop, made.budget, dst, emitted, feature,
       )
       if status in TileFaults:
         # What the headers told comes first.
