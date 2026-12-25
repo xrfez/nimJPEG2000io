@@ -9,7 +9,6 @@ htmldocs/
 *.so
 *.dylib
 *.dll
-/tests/tester
 
 # Dependencies: atlas.lock pins them, `nim depsSync` checks them out
 deps/*

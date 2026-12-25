@@ -33,6 +33,7 @@ every system: what runs only on Windows is tested by CI.
     nim test                    # the test suite
     nim test tsmoke             # one test file
     nim asan                    # under AddressSanitizer (clang)
+    nim testRelease     # the suite in release and danger builds
     nim fmt                     # format every file (x86-64 only)
     nim docs                    # the HTML documentation
 

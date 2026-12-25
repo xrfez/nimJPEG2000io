@@ -2,7 +2,7 @@
 # -d:release is passed per task, never globally: a global define would make `nim test`
 # and `nim nimDebug` release builds. Never use --incremental:on (segfaults on Nim 2.4.x).
 
-import std/os
+import std/[hashes, os, strutils]
 
 switch("outdir", "bin")
 
@@ -40,18 +40,74 @@ proc namesAfter(task: string): string =
   for i in 1 .. paramCount():
     if seen:
       result.add " " & quoteShell(paramStr(i))
-    elif paramStr(i) == task:
+    elif cmpIgnoreStyle(paramStr(i), task) == 0: # as nim finds a task: `testrelease` too
       seen = true
 
-task test, "Run the test suite (tests/t*.nim, in parallel; names narrow it)":
-  selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim" &
-    namesAfter("test")
+proc builtTester(): string =
+  ## The program of tests/tester.nim, built when it is not there. Two `nim test` at once must not
+  ## replace it under each other, nor under a run that uses it, so it is never written twice: its
+  ## name holds a hash of what it is made of, and it is built in a folder of this build's own.
+  ## A changed tester gets a new name; the old programs stay in bin/ until somebody clears it.
+  var source = NimVersion & hostOS & hostCPU
+  for file in ["config.nims", "tests" / "tester.nim", "tests" / "tester.nims"]:
+    if fileExists(file):
+      source.add readFile(file)
+  result = "bin" / ("tester-task-" & toHex(hash(source))).addFileExt(ExeExt)
+  if fileExists(result):
+    return
+  mkDir "bin"
+  # `mkdir` fails for a folder that is there: the first that it makes is this build's alone.
+  const mkdir = when defined(windows): "cmd /c mkdir " else: "mkdir "
+  var own = ""
+  for i in 0 .. 999:
+    own = "bin" / ("tester-build-" & $i)
+    if gorgeEx(mkdir & quoteShell(own)).exitCode == 0:
+      break
+    own = ""
+  if own.len == 0:
+    quit "cannot make a folder bin/tester-build-<n>: clear bin/"
+  let built = own / "tester".addFileExt(ExeExt)
+  try:
+    selfExec "c --hints:off --warnings:off --nimcache:" & quoteShell(own / "cache") & " -o:" &
+      quoteShell(built) & " tests/tester.nim"
+    # `ln` fails when another build was first. Without links (Windows, some mounts) the program is
+    # moved, when no other is there.
+    let linked = not defined(windows) and
+      gorgeEx("ln " & quoteShell(built) & " " & quoteShell(result)).exitCode == 0
+    if not linked and not fileExists(result):
+      mvFile(built, result)
+  except OSError:
+    if not fileExists(result):
+      raise
+  finally:
+    rmDir own
+
+proc runTests(args: string) =
+  ## Builds and runs tests/tester.nim with `args`. Exits as the tester does: 1 when a file
+  ## failed, 2 when the arguments are wrong.
+  let exe = builtTester()
+  try:
+    exec exe & args
+  except OSError:
+    # `exec` does not tell the exit code, so the tester is asked about the arguments.
+    let badArgs = gorgeEx(exe & args & " --check-args").exitCode == 2
+    quit(if badArgs: 2 else: 1)
+
+task test, "Run the tests: every tests/t*.nim, in parallel (names narrow it)":
+  runTests namesAfter("test")
+
+task testRelease, "Run the tests in -d:release and -d:danger builds (names narrow it)":
+  # The task's own --flags come last, here and in `asan`: for the compiler a later flag wins.
+  let names = namesAfter("testRelease")
+  runTests names & " --flags:-d:release"
+  runTests names & " --flags:-d:danger"
 
 task asan, "Run the tests under AddressSanitizer (clang; names narrow it)":
-  selfExec "c -r --hints:off --warnings:off -o:tests/tester tests/tester.nim " &
-    "--flags:'--cc:clang -d:useMalloc -d:noSignalHandler --debugger:native " &
-    "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address'" &
-    namesAfter("asan")
+  runTests namesAfter("asan") & " " &
+    quoteShell(
+      "--flags:--cc:clang -d:useMalloc -d:noSignalHandler --debugger:native " &
+        "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address"
+    )
 
 task fmt, "Format every Nim file with nph (only when no one is editing them)":
   exec "nph src tests tools"
