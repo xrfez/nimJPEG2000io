@@ -1,0 +1,76 @@
+## Fuzz the main header with libFuzzer. The first bytes of the input choose the budgets for
+## memory and work, where the codestream's span starts and ends, and where a second reading of
+## the same bytes is cut.
+##
+## Build and run from the project root:
+##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
+##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
+##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fmarkers.nim
+##   bin/fmarkers -max_len=512 -max_total_time=60 <corpus folder>
+
+import ../../src/nimJPEG2000io/[budget, coding, grid, markers, types]
+
+const Prefix = 6
+
+type Outcome = object
+  status: J2kStatus
+  canvas: Canvas
+  styles: CodingSet
+  header: MainHeader
+
+proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
+
+proc initialize(
+    argc: ptr cint, argv: ptr ptr cstring
+): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
+  nimMain()
+  result = 0
+
+proc read(data: openArray[byte], span: Span): Outcome {.raises: [].} =
+  var budget: Budget
+  discard initBudget(32 * int64(data[0]), 8 * int64(data[1]), 0, budget)
+  result = Outcome()
+  result.status =
+    readMainHeader(data, span, budget, result.canvas, result.styles, result.header)
+
+proc check(data: openArray[byte], span: Span, r: Outcome) {.raises: [].} =
+  let whole = r.canvas.components.len > 0
+  doAssert not whole or validate(r.canvas) == j2Ok, "a canvas that is not valid"
+  if r.status == j2Ok:
+    doAssert whole and r.styles.main.hasCod and r.styles.main.hasQuant,
+      "records missing"
+    doAssert r.header.sot > span.offset and r.header.sot + 2 <= span.offset + span.len
+    doAssert data[int(r.header.sot)] == 0xFF and data[int(r.header.sot) + 1] == 0x90
+  elif r.status == j2UnsupportedFeature:
+    doAssert whole and r.header.feature in MarkersUnsupportedFeatures, "wrong refusal"
+    doAssert r.header.marker != 0, "a refusal without its marker"
+  else:
+    doAssert r.status in {j2CutData, j2BadHeader, j2LimitReached, j2InvalidRequest}
+
+proc exercise(data: openArray[byte]) {.raises: [].} =
+  if data.len >= Prefix:
+    let start = int64(data[2]) - 8 # Also before the data, and past its end.
+    let span = Span(offset: Prefix + start, len: int64(data.len) - int64(data[3]))
+    check(data, span, read(data, span))
+
+    let all = Span(offset: Prefix, len: data.len - Prefix)
+    let full = read(data, all)
+    check(data, all, full)
+    let cut =
+      Span(offset: Prefix, len: min(256 * int64(data[4]) + int64(data[5]), all.len))
+    let part = read(data, cut)
+    check(data, cut, part)
+    # A cut header is never called damaged, unless it is.
+    if full.status == j2Ok:
+      let past = cut.offset + cut.len >= full.header.sot + 2
+      doAssert part.status == (if past: j2Ok else: j2CutData), "wrong status when cut"
+    elif full.status == j2UnsupportedFeature:
+      doAssert part.status in {j2UnsupportedFeature, j2CutData},
+        "wrong refusal when cut"
+
+proc testOneInput(
+    data: ptr UncheckedArray[byte], len: int
+): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
+  if len > 0:
+    exercise(data.toOpenArray(0, len - 1))
+  result = 0
