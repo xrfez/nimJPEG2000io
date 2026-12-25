@@ -1,0 +1,282 @@
+## What a code-block consists of: its bytes in the file, where they are cut into codeword
+## segments, and the coefficients they decode to.
+## Unless a routine says otherwise, a call that fails leaves its arguments unchanged.
+
+import ./[budget, coding, tables, types]
+
+const
+  MaxBlockSamples* = 4096 ## The largest area of a code-block (T.800 Table A.18).
+  MaxPlanes* = 37
+    ## The most bit-planes a band has without a region of interest (T.800 E-2).
+  MaxPacketPasses* = 164
+    ## The most coding passes one packet can bring to a block (T.800 Table B.4). A whole block
+    ## of `MaxPlanes` has fewer.
+  MinCapacity = 64
+  SegmentsUnsupportedFeatures* = {j2fBypass, j2fTermAll, j2fHighThroughput, j2fRgn}
+    ## The features this module refuses. `j2fRgn` only for bands of more than `MaxPlanes`.
+
+type
+  BlockSpec* = object
+    ## One code-block. Its bytes lie in a `BlockSpans`, so a block owns no memory.
+    width*, height*: int16
+    band*: SubBand
+    planes*: int16 ## Mb: the bit-planes the band can have (T.800 E-2).
+    zeroPlanes*: int16 ## The empty ones at the top, which no pass codes (T.800 B.10.5).
+    passes*: int16 ## Coding passes so far. Zero until a packet includes the block.
+    first, last: int ## Links to its spans.
+
+  SpanLink = object
+    span: Span
+    next: int
+
+  BlockSpans* = object
+    ## The spans of all blocks in one array, in the order the packets bring them. Each block
+    ## chains its own: packets of one layer visit many blocks before the next layer comes back
+    ## to the first, so a block's spans are rarely neighbours, and a range would have to move.
+    links: seq[SpanLink]
+      # A link is an index plus one, so that a zeroed block has no spans.
+    used: int
+
+  Run* = object ## Consecutive coding passes in one codeword segment.
+    passes*: int
+    raw*: bool ## Plain bits carry the passes, not the arithmetic coder (T.800 D.6).
+    ends*: bool
+      ## The style ends the segment after these passes. If false, the block's next passes go on
+      ## in the same segment, also when a later packet brings them.
+
+  Runs* = object
+    ## The pieces of one `split`. Entries of `list` from `count` on mean nothing.
+    count*: int
+    list*: array[MaxPacketPasses, Run] ## Room for a segment a pass.
+
+  BlockBytes* = object
+    ## A block's bytes in one piece. Keep one and use it for every block.
+    copied*: bool ## `span` is in `storage`. If false, it is in the caller's data.
+    span*: Span
+    storage*: seq[byte]
+
+  Coeff* = object
+    ## The coefficients of one decoded block, row by row without gaps. The arrays hold
+    ## `MaxBlockSamples` entries, of which the first `width * height` belong to the block.
+    width*, height*: int
+    negative*: seq[bool]
+    magnitude*: seq[int64] ## Bit-plane 0 of the band is bit 0.
+    known*: seq[uint8]
+      ## Nb: how many planes from the top are decoded, the empty ones included (T.800 D.2.1).
+
+proc grow[T](storage: var seq[T], needed: int64, budget: var Budget): J2kStatus =
+  if needed <= storage.len:
+    result = j2Ok
+  else:
+    let
+      old = storage.len
+      size = max(needed, max(2 * int64(old), MinCapacity))
+    # Old and new storage are both live while the entries move.
+    result = budget.charge(costMemory, size * sizeof(T))
+    if result == j2Ok:
+      storage.setLen(int(size))
+      result = budget.releaseMemory(int64(old) * sizeof(T))
+
+func maxPasses*(planes: int): int {.raises: [].} =
+  ## The most coding passes for `planes` coded bit-planes: the first has a cleanup pass only,
+  ## each other one three passes (T.800 D.3). Without planes there are none.
+  if planes <= 0:
+    0
+  else:
+    3 * planes - 2
+
+proc initBlock*(
+    width, height: int64,
+    band: SubBand,
+    planes: int,
+    spec: var BlockSpec,
+    feature: var J2kFeature,
+): J2kStatus {.raises: [].} =
+  ## Starts a block that no packet has included yet. `planes` is Mb. A header can make it zero
+  ## or negative (T.800 E-2): then the block has no planes. More than `MaxPlanes` takes a region
+  ## of interest and returns `j2UnsupportedFeature` with its name in `feature`.
+  if width < 1 or height < 1 or width > MaxBlockSamples div height:
+    result = j2InvalidRequest
+  elif planes > MaxPlanes:
+    feature = j2fRgn
+    result = j2UnsupportedFeature
+  else:
+    spec = BlockSpec(
+      width: int16(width),
+      height: int16(height),
+      band: band,
+      planes: int16(max(planes, 0)),
+    )
+    result = j2Ok
+
+proc setZeroPlanes*(spec: var BlockSpec, count: int): J2kStatus {.raises: [].} =
+  ## Records the empty bit-planes a packet header gives when it first includes the block.
+  ## Returns `j2BadPacket` for more than the band has.
+  if count < 0:
+    result = j2InvalidRequest
+  elif count > spec.planes:
+    result = j2BadPacket
+  else:
+    spec.zeroPlanes = int16(count)
+    result = j2Ok
+
+proc add*(
+    list: var BlockSpans,
+    spec: var BlockSpec,
+    passes: int,
+    span: Span,
+    budget: var Budget,
+): J2kStatus {.raises: [].} =
+  ## Adds the next coding passes of a block, at least one, and the bytes that carry them. An
+  ## empty span adds the passes alone. Returns `j2BadPacket` for more passes than the block's
+  ## planes have. Memory is charged before the list grows. A block from before `clear` is refused.
+  if passes < 1 or span.offset < 0 or span.len < 0 or spec.last > list.used:
+    result = j2InvalidRequest
+  elif passes > maxPasses(spec.planes - spec.zeroPlanes) - spec.passes:
+    result = j2BadPacket
+  else:
+    result = j2Ok
+    if span.len > 0:
+      result = grow(list.links, int64(list.used) + 1, budget)
+      if result == j2Ok:
+        list.links[list.used] = SpanLink(span: span)
+        inc list.used
+        if spec.last == 0:
+          spec.first = list.used
+        else:
+          list.links[spec.last - 1].next = list.used
+        spec.last = list.used
+    if result == j2Ok:
+      spec.passes += int16(passes)
+
+iterator spans*(list: BlockSpans, spec: BlockSpec): Span {.raises: [].} =
+  ## Yields the block's spans in the order they were added.
+  var link = spec.first
+  # A block from before `clear` can link past the end. Links only lead forward.
+  while link > 0 and link <= list.used:
+    yield list.links[link - 1].span
+    link = list.links[link - 1].next
+
+proc clear*(list: var BlockSpans) {.raises: [].} =
+  ## Forgets all spans and keeps the storage and its charge. Start every block anew with
+  ## `initBlock` before it is used with the list again.
+  list.used = 0
+
+proc release*(list: var BlockSpans, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Drops the list and returns its charge to the budget that `add` was given.
+  result = budget.releaseMemory(int64(list.links.len) * sizeof(SpanLink))
+  if result == j2Ok:
+    list = BlockSpans()
+
+func unbuilt(coding: CodingParams, feature: var J2kFeature): bool =
+  result = true
+  if coding.blockCoder != blockMq:
+    feature = j2fHighThroughput
+  elif flagBypass in coding.blockFlags:
+    feature = j2fBypass
+  elif flagTerminateAll in coding.blockFlags:
+    feature = j2fTermAll
+  else:
+    result = false
+
+proc split*(
+    style: Style, first, count: int, runs: var Runs, feature: var J2kFeature
+): J2kStatus {.raises: [].} =
+  ## Cuts `count` coding passes, 1 to `MaxPacketPasses`, where the style ends a segment. `first`
+  ## is the number of the block's passes before them. A packet header holds one length for each
+  ## piece (T.800 B.10.7.2). For a style that is not built, returns `j2UnsupportedFeature` with
+  ## its name in `feature`.
+  if first < 0 or count < 1 or count > MaxPacketPasses:
+    result = j2InvalidRequest
+  elif unbuilt(style.coding, feature):
+    result = j2UnsupportedFeature
+  else:
+    # T.800 Table D.8: only the block's last pass ends the segment, and no packet says which
+    # pass that is.
+    runs.count = 1
+    runs.list[0] = Run(passes: count)
+    result = j2Ok
+
+proc measure(
+    list: BlockSpans, spec: BlockSpec, dataLen: int64, parts: var int, whole: var Span
+): J2kStatus =
+  ## Counts the block's spans and checks each against the data. `whole` gets the span of a
+  ## single part, or the length of all parts at offset zero.
+  var
+    count = 0
+    total = Span()
+  for span in list.spans(spec):
+    if span.len > dataLen - span.offset:
+      return j2CutData
+    if span.len > dataLen - total.len:
+      return j2InvalidRequest # Only spans that overlap hold more than the data.
+    total =
+      Span(offset: (if count == 0: span.offset else: 0), len: total.len + span.len)
+    inc count
+  parts = count
+  whole = total
+  result = j2Ok
+
+proc join*(
+    list: BlockSpans,
+    spec: BlockSpec,
+    data: openArray[byte],
+    joined: var BlockBytes,
+    budget: var Budget,
+): J2kStatus {.raises: [].} =
+  ## Gives the block's bytes in one piece for the arithmetic decoder. A block with one span or
+  ## none is not copied: `joined.span` then lies in `data`. The storage grows to the largest
+  ## block, charged before it grows. Returns `j2CutData` for a span outside `data`.
+  var
+    parts: int
+    whole: Span
+  result = measure(list, spec, data.len, parts, whole)
+  if result == j2Ok and parts > 1:
+    result = grow(joined.storage, whole.len, budget)
+    if result == j2Ok:
+      var at = 0
+      for span in list.spans(spec):
+        for i in int(span.offset) ..< int(span.offset + span.len):
+          joined.storage[at] = data[i]
+          inc at
+  if result == j2Ok:
+    joined.copied = parts > 1
+    joined.span = whole
+
+proc release*(joined: var BlockBytes, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Drops the storage and returns its charge to the budget that `join` was given.
+  result = budget.releaseMemory(joined.storage.len)
+  if result == j2Ok:
+    joined = BlockBytes()
+
+const CoeffBytes = MaxBlockSamples * (sizeof(bool) + sizeof(int64) + sizeof(uint8))
+
+proc start*(
+    coeff: var Coeff, spec: BlockSpec, budget: var Budget
+): J2kStatus {.raises: [].} =
+  ## Prepares for decoding a block from `initBlock`: every coefficient is zero, and only the
+  ## empty planes are known. The first call charges and allocates the arrays, later ones use
+  ## them again.
+  result = j2Ok
+  if coeff.magnitude.len == 0:
+    result = budget.charge(costMemory, CoeffBytes)
+    if result == j2Ok:
+      coeff.negative = newSeq[bool](MaxBlockSamples)
+      coeff.magnitude = newSeq[int64](MaxBlockSamples)
+      coeff.known = newSeq[uint8](MaxBlockSamples)
+  if result == j2Ok:
+    coeff.width = spec.width
+    coeff.height = spec.height
+    let known = uint8(spec.zeroPlanes)
+    for i in 0 ..< coeff.width * coeff.height:
+      coeff.negative[i] = false
+      coeff.magnitude[i] = 0
+      coeff.known[i] = known
+
+proc release*(coeff: var Coeff, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Drops the arrays and returns their charge to the budget that `start` was given.
+  result = j2Ok
+  if coeff.magnitude.len > 0:
+    result = budget.releaseMemory(CoeffBytes)
+    if result == j2Ok:
+      coeff = Coeff()
