@@ -99,9 +99,9 @@ proc initProgression*(
   ## and a copy is not charged. A refused start drops the table. It is freed when the
   ## progression is started again or destroyed.
   ## Charges one work unit for each entry.
-  ## Returns what `refusal` does for an order it refuses, and `j2InvalidRequest` when `levels` is not in 0..32, the table
-  ## is empty or not a whole number of rows, or a count is negative.
-  ## On failure `progression` is unchanged. A negative count is found after the work is charged.
+  ## Returns what `refusal` does for an order it refuses, and `j2InvalidRequest` when `levels` is
+  ## not in 0..32, the table is empty or not a whole number of rows, or a count is negative. On
+  ## failure `progression` is unchanged. A negative count is found after the work is charged.
   result = refusal(order, feature)
   if result == j2Ok:
     if levels notin 0 .. MaxDecompositionLevels or precincts.len == 0 or
