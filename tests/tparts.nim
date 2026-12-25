@@ -17,6 +17,8 @@
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
+## `oneOwner` was seen to fail with the charge of a tile's lists left in the tile's header too,
+## `sortedWithinWork` with the sorting of the tiles not charged.
 ## What a damaged tile-part costs is tested in tdamage.nim.
 
 import std/[assertions, bitops, sequtils, sets]
@@ -636,6 +638,36 @@ block ownSettingsInMemory:
   doAssert short.status == j2LimitReached and short.memory == 8 * Bare
   doAssert each > 0 and short.index.tiles.allIt(it.stylesLost)
 
+block oneOwner:
+  # The index alone gives back what the lists of a tile take, also after their own `release`.
+  const Others = 100_000'i64 # What the rest of a decode holds.
+  let data =
+    Lead & part(1, 0, 1, header = coc(2, 4) & qcc(1, 6)) &
+    part(0, 0, 1, header = coc(1, 3)) & Eoc
+  var budget: Budget
+  doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+  doAssert budget.charge(costMemory, Others) == j2Ok
+  var styles: CodingSet
+  var index: PartIndex
+  doAssert readParts(
+    data,
+    Span(len: data.len),
+    tiles(2, 3),
+    MainHeader(sot: Lead.len),
+    budget,
+    styles,
+    index,
+  ) == j2Ok
+  let held = Ample - budget.left(costMemory, Ample)
+  doAssert held ==
+    Others + 2 * (sizeof(Part) + sizeof(TileParts) + sizeof(TileCoding)) +
+    2 * sizeof(ComponentCoding) + sizeof(ComponentQuant)
+  for own in styles.tiles.mitems:
+    doAssert own.header.release(budget) == j2Ok and own.header.codings.len == 0
+  doAssert budget.left(costMemory, Ample) == Ample - held, "two owners"
+  doAssert release(index, styles, budget) == j2Ok
+  doAssert budget.left(costMemory, Ample) == Ample - Others, "given back twice"
+
 block secondSetting:
   # T.800 A.6.2 and A.6.5: one COC and one QCC a component. A second one is found at SOD.
   for twice in [coc(1, 4) & coc(0, 4) & coc(1, 4), qcc(1, 4) & Com & qcc(1, 5)]:
@@ -689,6 +721,24 @@ block sortedWithinMemory:
     doAssert short.index.marker == uint16(header[1]) + 0xFF00, "not the fault's marker"
     doAssert short.decodable(9).len == 0, "a tile without its own styles"
     doAssert read(faulty, 9, memory = enough).decodable(9) == toSeq(0 .. 7)
+
+block sortedWithinWork:
+  # Eight tiles take 8 * (floor(log2 8) + 1) units to sort, and none when they are in order.
+  proc eight(order: seq[int]): seq[byte] =
+    for tile in order:
+      result.add part(tile, 0, 1, header = Qcd)
+    result.add Eoc
+
+  let ascending = read(eight(toSeq(0 .. 7)), 8)
+  let backwards = eight(toSeq(countdown(7, 0)))
+  let descending = read(backwards, 8)
+  doAssert ascending.status == j2Ok and descending.status == j2Ok
+  doAssert ascending.work == 8 * (3 + 7) + 1, "work " & $ascending.work
+  doAssert descending.work == ascending.work + 8 * 4, "sorting is free"
+  doAssert read(backwards, 8, work = descending.work).styles == descending.styles
+  let short = read(backwards, 8, work = descending.work - 1)
+  doAssert short.status == j2LimitReached and short.styles.tiles.len == 0
+  doAssert short.index.tiles.allIt(it.stylesLost) and short.decodable(8).len == 0
 
 block requests:
   let data = Lead & part(0, 0, 1) & Eoc

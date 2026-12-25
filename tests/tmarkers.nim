@@ -5,6 +5,7 @@
 ## depend on Rsiz, and with a limit reached after a refusal allowed to take its place. Then with a
 ## marker of Part 2 that replaces the refusal by Rsiz only when its annex is not A, that replaces
 ## any refusal, and with every marker replacing the refusal by Rsiz.
+## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
 
@@ -186,6 +187,25 @@ block reusedRecords:
     j2CutData
   doAssert r.canvas == Canvas() and r.styles == CodingSet(), "an old picture stayed"
   doAssert r.header == MainHeader(), "an old outcome stayed"
+
+  # Lists that still hold a charge would take it with them.
+  let data = Soc & manyComponents(3) & coc(1, 3) & qcc(2, 9, 3) & Cod & Qcd & Sot
+  proc again(): J2kStatus =
+    readMainHeader(data, Span(len: data.len), budget, r.canvas, r.styles, r.header)
+
+  doAssert again() == j2Ok and r.styles.main.overrideBytes > 0
+  let before = r
+  let after = budget
+  doAssert again() == j2InvalidRequest, "read into charged styles"
+  doAssert r == before, "records changed"
+  doAssert budget == after, "budget changed"
+  doAssert release(r.styles.main, budget) == j2Ok
+  doAssert again() == j2Ok, "refused after release"
+  doAssert r == before
+  doAssert release(r.styles.main, budget) == j2Ok
+  let components = 2 * 3 * sizeof(Component)
+  doAssert budget.charge(costMemory, AmpleMemory - components) == j2Ok,
+    "settings stay charged"
 
 block delimiters:
   expect(@[0xFF'u8, 0xD8] & Siz, j2BadHeader, 0xFFD8, "a JPEG file called cut")

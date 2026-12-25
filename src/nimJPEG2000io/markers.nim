@@ -365,7 +365,8 @@ proc readMainHeader*(
 ): J2kStatus {.raises: [].} =
   ## Reads the main header of the codestream in `span` into `canvas`, `styles.main` and `header`,
   ## and gives the place of the first tile-part in `header.sot`.
-  ## All three records start empty and keep what was read when something stops the reading. The
+  ## All three records are filled anew; `release` of `styles.main` comes first when it still holds
+  ## a charge. They keep what was read when something stops the reading. The
   ## canvas is empty or valid. The memory of its components stays charged to the budget whenever
   ## the canvas is filled, on success and on failure alike. So does that of `styles.main.codings`
   ## and `styles.main.quants`, until `release` of `styles.main` returns it.
@@ -383,22 +384,28 @@ proc readMainHeader*(
   ##   the lists of both are empty. A file that uses Part 2 without announcing it in Rsiz can get
   ##   this status too: a COD, COC, QCD or QCC only Part 2 allows is called bad when it stands
   ##   before the first marker of Part 2;
-  ## - `j2InvalidRequest` for a span with a negative offset or length;
+  ## - `j2InvalidRequest` for a span with a negative offset or length, and for a `styles.main`
+  ##   that still holds the charge of a call before, which leaves the records and the budget as
+  ##   they were;
   ## - `j2LimitReached` when the budget lacks the work, or the memory for the components, for
   ##   the settings of single ones or to sort those. In the last case their lists are empty.
-  canvas = Canvas()
-  styles = CodingSet()
-  header = MainHeader()
-  var cursor: Cursor
-  result = initCursor(data, span.offset, span.len, cursor)
-  if result == j2Ok:
-    result = cursor.readStart(data, budget, canvas, header)
+  if styles.main.overrideBytes != 0:
+    # Emptied now, they could never give their charge back.
+    result = j2InvalidRequest
+  else:
+    canvas = Canvas()
+    styles = CodingSet()
+    header = MainHeader()
+    var cursor: Cursor
+    result = initCursor(data, span.offset, span.len, cursor)
     if result == j2Ok:
-      result =
-        cursor.walkSegments(data, canvas.components.len, budget, styles.main, header)
-      # Also what stopped early is left in order.
-      let finished = styles.main.finish(budget)
+      result = cursor.readStart(data, budget, canvas, header)
       if result == j2Ok:
-        result = finished
-    if header.refused:
-      result = j2UnsupportedFeature
+        result =
+          cursor.walkSegments(data, canvas.components.len, budget, styles.main, header)
+        # Also what stopped early is left in order.
+        let finished = styles.main.finish(budget)
+        if result == j2Ok:
+          result = finished
+      if header.refused:
+        result = j2UnsupportedFeature

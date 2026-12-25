@@ -160,14 +160,19 @@ func byId*[T](a, b: T): int {.raises: [].} =
   cmp(a.id, b.id)
 
 proc sortById*[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
-  ## Sorts by id. The memory is charged for as long as it takes.
-  ## Returns `j2LimitReached` when the budget lacks it, and leaves `list` as it was.
-  # `sort` merges by way of a copy of one half.
-  let copied = int64(list.len div 2) * sizeof(T)
-  result = budget.charge(costMemory, copied)
-  if result == j2Ok:
-    list.sort(byId[T])
-    result = budget.releaseMemory(copied)
+  ## Sorts by id. A list that is in order costs no work, another n log n units for n entries, and
+  ## its memory is charged for as long as it takes.
+  ## Returns `j2LimitReached` when the budget lacks either, and leaves `list` as it was.
+  result = j2Ok
+  if not list.isSorted(byId[T]):
+    result = budget.charge(costWork, int64(list.len) * (fastLog2(list.len) + 1))
+    if result == j2Ok:
+      # `sort` merges by way of a copy of one half.
+      let copied = int64(list.len div 2) * sizeof(T)
+      result = budget.charge(costMemory, copied)
+      if result == j2Ok:
+        list.sort(byId[T])
+        result = budget.releaseMemory(copied)
 
 proc openSegment(
     data: openArray[byte], span: Span, budget: var Budget, cursor: var Cursor
@@ -457,8 +462,15 @@ func hasSettings*(header: CodingHeader): bool {.raises: [].} =
   header.hasCod or header.hasQuant or header.codings.len > 0 or header.quants.len > 0
 
 func overrideBytes*(header: CodingHeader): int64 {.raises: [].} =
-  ## The memory charged for the settings of single components.
+  ## The memory that `release` gives back for the settings of single components. Zero once
+  ## `handOver` gave it to another owner.
   header.charged
+
+func handOver*(header: var CodingHeader): int64 {.raises: [].} =
+  ## Returns `overrideBytes`, which the caller has to give back to the budget from now on.
+  ## `release` of the header then only empties its lists.
+  result = header.charged
+  header.charged = 0
 
 proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
   ## Empties the lists of component settings and returns their charge to the budget they were
@@ -471,16 +483,12 @@ proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises:
 
 proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
   ## Sorts a list, and finds a component that has two entries.
-  result = j2Ok
-  if not list.isSorted(byId[T]):
-    let steps = int64(list.len) * (fastLog2(list.len) + 1)
-    result = budget.charge(costWork, steps)
-    if result == j2Ok:
-      result = list.sortById(budget)
-  if result == j2Ok:
-    for i in 1 ..< list.len:
-      if list[i - 1].id == list[i].id:
-        result = j2BadHeader
+  result = list.sortById(budget)
+  var i = 1
+  while result == j2Ok and i < list.len:
+    if list[i - 1].id == list[i].id:
+      result = j2BadHeader
+    inc i
 
 proc finish*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
   ## Puts the component settings of a header that was read to its end into the order `resolve`
@@ -500,11 +508,13 @@ proc findOverride[T](
   # Bisects by index, as a record is large. `records` is in ascending order of id.
   index = -1
   result = j2Ok
-  var first = 0
-  var past = records.len
-  while result == j2Ok and index < 0 and first < past:
-    result = budget.charge(costWork, 1)
-    if result == j2Ok:
+  if records.len > 0:
+    # The most steps it can take.
+    result = budget.charge(costWork, fastLog2(records.len) + 1)
+  if result == j2Ok:
+    var first = 0
+    var past = records.len
+    while index < 0 and first < past:
       let middle = first + (past - first) div 2
       if records[middle].id < id:
         first = middle + 1
@@ -602,6 +612,8 @@ proc resolve*(
 ): J2kStatus {.raises: [].} =
   ## Resolves coding and quantisation, each on its own, in the order tile component, tile
   ## default, main component, main default.
+  ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
+  ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than
   ## sub-bands, or when a Part 1 wavelet has a quantiser meant for the other one, and
   ## `j2LimitReached` when the budget lacks the work.
