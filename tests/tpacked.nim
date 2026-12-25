@@ -2,13 +2,16 @@
 ## segments (A.7.5): which bytes of the file each tile gets, which faults are bad and which cut,
 ## and what lists of them cost.
 ## Seen to fail without packed.nim, and with each of these alone taken out. In packed.nim: the
-## checks for a number twice, for one left out, for a segment without a byte, for a count that is
-## not all there or lies outside the data; the sorting; the dropping of a list that is not whole;
-## either way in which a series falls short, and what is left over. In parts.nim: the refusals of
-## a PPT beside a PPM and behind packets, and the two exceptions to the second; the share of an
-## unusable part taken but not kept; the spans of a part that finds no memory dropped; the tiles
-## marked whose spans are lost; each release. In coding.nim, markers.nim and layout.nim: where the
-## headers stand, the held charge, and the refusal of either place.
+## checks for a number twice, for a segment without a byte, for a count that is not all there or
+## lies outside the data; the sorting; the dropping of a list that is not whole; either way in
+## which a series falls short, and what is left over. In parts.nim: the refusals of a PPT beside
+## a PPM and behind packets, and the two exceptions to the second; the share of an unusable part
+## taken but not kept; the spans of a part that finds no memory dropped; the tiles marked whose
+## spans are lost; each release. In coding.nim, markers.nim and layout.nim: where the headers
+## stand, the held charge, and the refusal of either place.
+## Seen to fail with the check that called a gap bad in `finish`, which read as `j2BadHeader`:
+## PPM numbers 0 and 2 and 1 and 3 (`sparseNumbers`), PPT numbers 1 and 3 in one part
+## (`partNumbers`), and PPT numbers that run on over two parts of a tile (`partNumbers`).
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io/[budget, grid, layout, markers, packed, parts, types]
@@ -139,6 +142,21 @@ block numberOrder:
     for tile in 0 .. 1:
       doAssert r.refusal(tile) == j2fPpm and r.index.decodable(uint16(tile))
 
+block sparseNumbers:
+  # The numbers of PPM segments may leave some out, and start past zero. Each tile-part takes the
+  # bytes its count tells, in the order of the numbers, whichever order the file has them in.
+  let pieces = [Run[0 ..< 5], Run[5 .. ^1]]
+  for numbers in [[0, 2], [1, 3]]:
+    for order in [[0, 1], [1, 0]]:
+      let packed = order.mapIt(ppm(numbers[it], pieces[it]) & Com).concat
+      let r = open(2, packed, Turns)
+      let message = $numbers & " in the order " & $order
+      r.expect(j2Ok, j2Ok, 0xFFD9, message)
+      doAssert r.sources(2) == TurnSources, message & ": " & $r.sources(2)
+      doAssert r.styles.ppm.segments.mapIt(int(it.id)) == @numbers, message
+      for tile in 0 .. 1:
+        doAssert r.refusal(tile) == j2fPpm and r.index.decodable(uint16(tile)), message
+
 block seams:
   # One seam and two at every byte of the series: in each count, behind it, inside the bytes of
   # a part, between two parts and round a count of zero.
@@ -177,9 +195,6 @@ block badNumbers:
   for (packed, marker) in {
     ppm(0, whole) & ppm(0, @[3'u8]): 0xFF60, # Twice.
     ppm(1, whole) & ppm(0, @[3'u8]) & ppm(1, whole): 0xFF60,
-    ppm(0, whole) & ppm(2, @[3'u8]): 0xFF90, # A gap shows at the header's end.
-    ppm(1, whole): 0xFF90,
-    ppm(255, whole) & ppm(0, whole): 0xFF90,
     segment(0xFF60, @[]): 0xFF60, # No number.
     segment(0xFF60, @[0'u8]): 0xFF60, # Nothing behind it.
   }:
@@ -288,7 +303,7 @@ block bothPlaces:
     doAssert r.joined(1 - bad) == @[byte(2 - bad)] and r.joined(2) == @[3'u8]
 
 block partHeaders:
-  # The numbers start anew in each header, and count there. The parts follow in their order.
+  # The numbers order the segments of each header alone. The parts follow in their order.
   let r = open(
     3,
     @[],
@@ -308,11 +323,29 @@ block partHeaders:
   let all = open(1, @[], part(0, 0, 1, header = many) & Eoc)
   doAssert all.walk == j2Ok and all.joined(0) == toSeq(0'u8 .. 255'u8)
 
+block partNumbers:
+  # The numbers of PPT segments order those of one header. Numbers that run on over the parts of
+  # a tile are read, and so are numbers that leave some out, in one header and in both orders.
+  let runOn = open(
+    1,
+    @[],
+    part(0, 0, 2, @[1'u8], ppt(0, @[7'u8])) & part(0, 1, 2, @[2'u8], ppt(1, @[8'u8])) &
+      Eoc,
+  )
+  runOn.expect(j2Ok, j2Ok, 0xFFD9, "PPT numbers that run on")
+  doAssert runOn.joined(0) == @[7'u8, 8], $runOn.sources(1)
+  for numbers in [[1, 3], [0, 2]]:
+    for order in [[0, 1], [1, 0]]:
+      let header = order.mapIt(ppt(numbers[it], @[byte(10 + numbers[it])])).concat
+      let r = open(1, @[], part(0, 0, 1, header = header) & Eoc)
+      let message = $numbers & " in the order " & $order
+      r.expect(j2Ok, j2Ok, 0xFFD9, message)
+      doAssert r.joined(0) == @[byte(10 + numbers[0]), byte(10 + numbers[1])], message
+      doAssert r.refusal(0) == j2fPpt, message
+
 block badPartHeaders:
   for (header, marker) in {
     ppt(0, @[1'u8]) & ppt(0, @[2'u8]): 0xFF61, # Twice.
-    ppt(0, @[1'u8]) & ppt(2, @[2'u8]): 0xFF93, # A gap shows at the header's end.
-    ppt(1, @[1'u8]): 0xFF93,
     segment(0xFF61, @[]): 0xFF61,
     segment(0xFF61, @[0'u8]): 0xFF61, # T.800 Table A.39 wants a byte.
     ppm(0, @[1'u8]): 0xFF60, # Not in the header of a part.

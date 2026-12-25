@@ -650,9 +650,9 @@ proc readParts*(
   ## - `j2BadHeader` for an illegal value, a marker out of place, a header longer than its part,
   ##   bytes between two parts, a canvas without tiles, a tile the canvas does not have, and part
   ##   numbers that do not count up from zero or pass the number announced. Also for a PPT beside a
-  ##   PPM or behind data of its tile that came without one, for what `readPacked` calls bad, for a
-  ##   gap in the numbers of the PPT of one header, told as a second COC is, and for a second POC
-  ##   in one header, and for one in a later part when the tile's first has none. A second COC, QCC
+  ##   PPM or behind data of its tile that came without one, for what `readPacked` calls bad, and
+  ##   for a second POC in one header, and for one in a later part when the tile's first has none.
+  ##   A second COC, QCC
   ##   or RGN for one component shows only at the header's end: `index.marker` is then SOD;
   ## - `j2InvalidRequest` for a span with a negative offset or length, when `header.sot` is not
   ##   behind the span's first byte or is past its end, and for an `index` that still holds the

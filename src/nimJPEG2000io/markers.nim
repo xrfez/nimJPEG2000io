@@ -386,8 +386,7 @@ proc readMainHeader*(
   ##   second SIZ, COD or QCD, a second POC, and a COC, QCC or RGN for a component that is not
   ##   there or has one already. A second one of these three shows only at the header's end:
   ##   `header.marker` is then SOT, and all lists of `styles.main` are empty. Also for what
-  ##   `readPacked` calls bad in a PPM, and, told at the header's end as well, for a gap in the
-  ##   numbers of the PPM segments, whose list is then empty. A file that uses
+  ##   `readPacked` calls bad in a PPM. A file that uses
   ##   Part 2 without announcing it in Rsiz can get this status too: a COD, COC, QCD, QCC or RGN
   ##   only Part 2 allows is called bad when it stands before the first marker of Part 2;
   ## - `j2InvalidRequest` for a span with a negative offset or length, and for a `styles.main`
