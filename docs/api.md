@@ -202,20 +202,20 @@ J2kOptions = object
                    ## negative or alone zero are an invalid request. With a reduction, a region narrower or
                    ## lower than 2^reduce can hold no sample: the status is j2Ok and the output empty.
   stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback; nil asks nothing. A decode calls it on the calling thread: while the
-                                              ## packets are read, at least once for each 2^20 units of the work that `maxWork` bounds,
-                                              ## and then before each code-block, before the wavelet of each component and before the
-                                              ## pixels are written. Once it returns true the decode ends with `j2Stopped`, decodes no
-                                              ## more and does not call it again. It is not called after the pixels are written, so a
-                                              ## whole picture is never `j2Stopped`. A peek never calls it.
+                                              ## packets are read, at least once for each 2^20 units of the work that `maxWork` bounds
+                                              ## and for each 65,536 packets, and then before each code-block, before the wavelet of
+                                              ## each component and before the pixels are written. Once it returns true the decode ends
+                                              ## with `j2Stopped`, decodes no more and does not call it again. It is not called after the
+                                              ## pixels are written, so a whole picture is never `j2Stopped`. A peek never calls it.
                                               ## 
-                                              ## The longest times between two calls that were measured, in a release build:
-                                              ## - 10 ms in the packets of small files, however much they claim, and 0.12 seconds where
-                                              ##   a file of 11 MB brings six million pieces of code-blocks, whose list grows;
-                                              ## - 0.6 seconds for the headers, during which it is not called, of a file with the most
-                                              ##   components and levels there can be, and 0.2 seconds with that many components alone;
-                                              ## - 3 ms for a code-block of the largest size with 109 coding passes;
-                                              ## - 0.4 seconds for the wavelet of a picture of 56 million samples in one component, and
-                                              ##   0.2 seconds to make its planes, before the first code-block.
+                                              ## A step that has begun is finished, so a decode can end later than a deadline by the time
+                                              ## of one step. `stop` is not called
+                                              ## - until the headers are read and the packets counted, which takes longest with very many
+                                              ##   components and levels;
+                                              ## - while the memory for the samples is made, before the first code-block;
+                                              ## - during the wavelet of a component;
+                                              ## - while the pixels are written, after the last call.
+                                              ## The last three take longer the more samples are asked for, which `maxSamples` bounds.
   maxWidth*: int64 ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
                    ## A negative value is an invalid request. Judged from the headers: a picture past it is
                    ## refused before `dst` is touched.

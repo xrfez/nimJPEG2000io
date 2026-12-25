@@ -84,6 +84,6 @@ honest files, above all when you ask for a small part of a picture.
 - A damaged file can decode with `j2Ok` and wrong pixels: JPEG 2000 has no checksum.
 - A limit that is too low refuses honest files with `j2LimitReached`. A decode can reach `maxBytes` or
   `maxWork` after a peek said `j2Ok`.
-- `stop` is asked again and again, but not while the headers are read. A deadline can be passed by a few
-  tenths of a second, on a slow machine by more.
+- A step that has begun is finished, so a decode can end later than your deadline by the time of one step.
+  [`J2kOptions.stop`](../api.md) names the steps.
 - A `J2kDecoder` that you keep holds memory that no limit counts.
