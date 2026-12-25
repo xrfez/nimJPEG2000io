@@ -1,6 +1,6 @@
 ## Checks the packets of a tile: T.800 B.9, B.10 and the worked example J.10.3.
-## Without packets.nim the import fails. Each of these was taken out of packets.nim alone, and a
-## test here failed: every refusal of `checkStyle` and of a quantiser of Part 2; the checks for no
+## Without packets.nim the import fails. Each of these was taken out of packets.nim or
+## packetcounts.nim alone, and a test here failed: every refusal of `checkStyle` and of a quantiser of Part 2; the checks for no
 ## components, too few steps, too many planes and a span outside the data; the lower end of Mb,
 ## the count of a component's levels, the care for bands without blocks; the bounds on Lblock, on
 ## empty bit-planes and on passes; the comparison of shapes;
@@ -16,6 +16,9 @@
 ## With the block coder asked last, TERMALL in a high-throughput block was named j2fTermAll.
 ## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
 ## file, and with the style of the first component resolved for each in layout.nim.
+##
+## `testExponentsPastTheirBound` was seen to fail with the check for too many planes taken out of
+## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
 ## that is read today refused in checkStyle; several layers, SOP or EPH let through there; BYPASS
@@ -689,6 +692,26 @@ proc testInvalidRequests() =
   let got = beyond.read()
   doAssert got.status == j2CutData and got.past == -1, "A span past the data"
 
+proc testExponentsPastTheirBound() =
+  # `resolve` gives an exponent from -31 to 31. A style made by hand can hold any other.
+  proc read(exponent: int, guardBits = 2'u8): Outcome =
+    var stream = opened(Example)
+    stream.components[0].style.quant.guardBits = guardBits
+    stream.components[0].style.quant.steps[0].exponent = int16(exponent)
+    stream.read()
+
+  for (exponent, guardBits) in [(37, 2'u8), (high(int16).int, 2), (0, 39), (0, 255)]:
+    let got = read(exponent, guardBits)
+    doAssert got.status == j2InvalidRequest, $exponent & " and " & $guardBits
+    doAssert got.blocks.list.len == 0 and got.past == 82, "Refused before any packet"
+  # The most planes there are, and the example's block reads with them.
+  let most = read(36)
+  doAssert most.status == j2Ok and most.blocks.pieces[0].planes == 37
+  # A band without planes is let in, and the block that a packet brings of it is damage.
+  for exponent in [-1, -2, int(low(int16))]:
+    let got = read(exponent)
+    doAssert got.status == j2BadPacket and got.blocks.list.len == 0, $exponent
+
 func tilesToRead(file: string): int =
   result = 1
   for (name, tiles) in SeveralTiles:
@@ -847,6 +870,7 @@ testDamageKeepsWhatCame()
 testRefusals()
 testSeveralLengths()
 testInvalidRequests()
+testExponentsPastTheirBound()
 testPictures()
 testComponentSettings()
 testTileInTwoParts()

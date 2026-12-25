@@ -1,33 +1,26 @@
 ## Reads the packets of a tile: what their headers say of each code-block, and where the bytes
 ## of the blocks lie (T.800 B.9 and B.10).
 ## The headers of all blocks are read, because the place of the next packet follows from them.
-## Only the blocks a request needs are kept.
+## Only the blocks a request needs are kept. What is known before the first packet, and the
+## memory, is in packetcounts.nim.
 
 import std/bitops
 import
-  ./[budget, coding, grid, layout, order, packetbits, segments, source, tables, types]
+  ./[
+    budget, coding, grid, layout, order, packetbits, packetcounts, segments, source,
+    types,
+  ]
+
+export PacketsUnsupportedFeatures, TileBlock, packetMemory
 
 const
-  PacketsUnsupportedFeatures* = {
-    j2fMultipleLayers, j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll, j2fBypass,
-    j2fHighThroughput,
-  }
-    ## The features this module refuses. `j2fPart2AnnexA` for a quantiser whose bit-planes
-    ## T.800 does not give. `j2fTermAll`, `j2fBypass` and `j2fHighThroughput` because a packet
-    ## can then give a block several lengths, and only one is stored.
-
   FirstLengthBits = 3 # T.800 B.10.7.1.
   MaxLengthBits = 48
     # The largest Lblock taken, a bound of this module: T.800 sets none, but no file needs a
     # length of more bits. The lengths in one packet, at most 164 a block, each of up to 7 bits
     # more, then add up within int64.
-type
-  TileBlock* = object ## A code-block that a packet includes and the request needs.
-    spec*: BlockSpec ## Its spans are in the `spans` of the same `TileBlocks`.
-    component*: int ## Index in the tile's components.
-    resolution*: int ## Resolution level r (T.800 B.5).
-    bounds*: Rect ## In the coordinates of its band, `spec.band`.
 
+type
   TileBlocks* = object
     ## The blocks of a tile. One that is needed and not in the list has no coded coefficients:
     ## all of them are zero. Keep one owner for the budgeted storage and use it for every tile.
@@ -36,23 +29,6 @@ type
     spans*: BlockSpans ## The bytes of all blocks of `list`.
     capacity: int
       ## The entries of `list` that are charged: the blocks the request wants.
-
-  BandShape = object ## The part of a precinct that lies in one band.
-    band: SubBand
-    planes: int ## Mb (T.800 E-2).
-    nodes: int64 ## Of both tag trees.
-    blocks: CodeBlockGrid
-    wanted: Rect ## Columns and rows of the blocks to keep.
-
-  PrecinctShape = object
-    count: int
-    bands: array[3, BandShape] ## The first `count` entries, in codestream order.
-
-  BlockState = object ## What the headers of a precinct say of one block.
-    length: int64 ## Bytes in the packet at hand.
-    lengthBits: uint8 ## Lblock (T.800 B.10.7.1).
-    zeroPlanes: uint8
-    passes: uint8 ## Passes in the packet at hand, zero when it leaves the block out.
 
   BandState = object
     ## What the headers of a precinct say of the blocks in one band. There is no storage until
@@ -67,12 +43,6 @@ type
     ## Lives from the first packet of a precinct to its last (T.800 B.10.2 to B.10.7).
     bands: array[3, BandState]
 
-  PacketCounts = object
-    ## The memory of a tile's packets that its headers give, in bytes.
-    precinct: int64 ## Tag trees and block states of the largest precinct that is read.
-    list: int64 ## The list of the blocks that are wanted.
-    table: int64 ## The precinct counts that the packet order takes.
-
   PacketScratch* = object
     ## The state of the precinct at hand: tag trees and block states. Keep one owner for the
     ## budgeted storage and use it for every tile.
@@ -84,239 +54,6 @@ type
     ## a precinct is its last. Several layers take a state for each precinct of the tile.
     precinct: PrecinctState
     runs: Runs
-
-const MaxListed = high(int) div (2 * sizeof(TileBlock))
-  # A longer list cannot be allocated, and up to it the counts of a tile add up within int64.
-
-func bandsOf(r: int): set[SubBand] =
-  if r == 0:
-    {LL}
-  else:
-    {HL, LH, HH}
-
-func bandPlanes(
-    style: Style, r: int, band: SubBand, planes: var int, feature: var J2kFeature
-): J2kStatus =
-  ## Works out Mb (T.800 E-2), which is zero or less when a band can have no planes.
-  # LL first, then HL, LH and HH of each resolution (T.800 F.3.1).
-  let index =
-    if r == 0:
-      0
-    else:
-      3 * (r - 1) + ord(band)
-  if style.quant.kind == quantPart2:
-    feature = j2fPart2AnnexA
-    result = j2UnsupportedFeature
-  elif index >= style.quant.count:
-    result = j2InvalidRequest
-  else:
-    let sum = int(style.quant.guardBits) + style.quant.steps[index].exponent - 1
-    if sum > MaxPlanes:
-      result = j2InvalidRequest
-    else:
-      planes = max(sum, 0)
-      result = j2Ok
-
-func bytes(part: BandShape): int64 =
-  ## The storage of one band. No sum overflows: a precinct is at most 2^15 samples a side, so a
-  ## band of it has at most 2^30 blocks.
-  part.nodes * NodeBytes + part.blocks.size.count * sizeof(BlockState)
-
-func bytes(shape: PrecinctShape): int64 =
-  result = 0
-  for i in 0 ..< shape.count:
-    result += shape.bands[i].bytes
-
-func countNodes(part: var BandShape): J2kStatus =
-  let size = part.blocks.size
-  if size.count > 0:
-    result = treeNodes(size.columns, size.rows, part.nodes)
-    part.nodes *= 2
-  else:
-    result = j2Ok
-
-func measure(
-    tc: TileComponent,
-    r: int,
-    k: int64,
-    shape: var PrecinctShape,
-    feature: var J2kFeature,
-): J2kStatus =
-  ## Works out what precinct `k` of resolution `r` holds.
-  var precincts: PrecinctGrid
-  shape = PrecinctShape()
-  result = tc.precinctGrid(r, precincts)
-  if result == j2Ok:
-    for band in bandsOf(r):
-      var part = BandShape(band: band)
-      result = bandPlanes(tc.style, r, band, part.planes, feature)
-      if result == j2Ok:
-        result = tc.codeBlocksTouched(precincts, r, band, k, part.blocks, part.wanted)
-      if result == j2Ok:
-        result = part.countNodes
-      if result != j2Ok:
-        return
-      shape.bands[shape.count] = part
-      inc shape.count
-
-func levelsOf(components: openArray[TileComponent]): int =
-  result = 0
-  for tc in components:
-    result = max(result, int(tc.style.coding.levels))
-
-func highestWanted(components: openArray[TileComponent]): int =
-  ## The highest resolution that any component wants. In LRCP with one layer, no packet that
-  ## a request needs comes after those of this resolution.
-  result = 0
-  for tc in components:
-    result = max(result, tc.resolution)
-
-func precinctCount(tc: TileComponent, r: int, count: var int64): J2kStatus =
-  ## Gives the precincts of one resolution, zero when the component has no such resolution.
-  var precincts: PrecinctGrid
-  if r > tc.style.coding.levels:
-    count = 0
-    result = j2Ok
-  else:
-    result = tc.precinctGrid(r, precincts)
-    if result == j2Ok:
-      count = precincts.size.count
-
-func largestPrecinct(
-    tc: TileComponent, r: int, largest: var int64, feature: var J2kFeature
-): J2kStatus =
-  ## Gives the storage of the largest precinct of a resolution, zero when it has none.
-  ## The first two columns and rows are enough to look at: where there is a third, the second
-  ## lies whole within the resolution, and no other holds more blocks in any band.
-  var precincts: PrecinctGrid
-  largest = 0
-  result = tc.precinctGrid(r, precincts)
-  if result == j2Ok:
-    let size = precincts.size
-    for y in 0 ..< min(size.rows, 2):
-      for x in 0 ..< min(size.columns, 2):
-        var shape: PrecinctShape
-        result = tc.measure(r, y * size.columns + x, shape, feature)
-        if result != j2Ok:
-          return
-        largest = max(largest, shape.bytes)
-
-func cellsTouched(first, past: int64, shift: int): int64 =
-  ## Counts the cells of 2^shift that a half-open range touches.
-  if first < past:
-    ((past - 1) shr shift) - (first shr shift) + 1
-  else:
-    0
-
-func addWanted(tc: TileComponent, r: int, wanted: var int64): J2kStatus =
-  ## Adds the blocks to keep of one resolution, without a look at each precinct: the blocks of
-  ## a band lie on one lattice, which the edges of precincts do not cut (T.800 B.7).
-  let
-    coding = tc.style.coding
-    halved = int(r > 0)
-    # T.800 B-17 and B-18.
-    shiftX = min(int(coding.blockWidth), int(coding.precincts[r].x) - halved)
-    shiftY = min(int(coding.blockHeight), int(coding.precincts[r].y) - halved)
-  for band in bandsOf(r):
-    let window = tc.windowOf(r, band)
-    var blocks = 0'i64
-    result = checkedMul(
-      cellsTouched(window.x0, window.x1, shiftX),
-      cellsTouched(window.y0, window.y1, shiftY),
-      blocks,
-    )
-    if result == j2Ok:
-      result = checkedAdd(wanted, blocks, wanted)
-    if result != j2Ok:
-      return
-
-func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
-  ## Whether a packet can give a block more than one length (T.800 B.10.7.2), and the feature
-  ## that is the reason. The block coder is asked first, as segments.nim and passes.nim do, so
-  ## that a style with two such features has one name.
-  # `readLength` adds the lengths up and `keep` stores one span, so the ends of the segments
-  # would be lost and the picture wrong without an error. That `split` can cut a style is not
-  # enough to read it. A name goes from here when its lengths are read and stored one by one:
-  # `split`, then `add` for each run in order, also for a length of zero.
-  result = true
-  if coding.blockCoder != blockMq:
-    feature = j2fHighThroughput
-  elif flagBypass in coding.blockFlags:
-    feature = j2fBypass
-  elif flagTerminateAll in coding.blockFlags:
-    feature = j2fTermAll
-  else:
-    result = false
-
-func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
-  var runs: Runs
-  if severalLengths(style.coding, feature):
-    result = j2UnsupportedFeature
-  elif style.packets.layers != 1:
-    feature = j2fMultipleLayers
-    result = j2UnsupportedFeature
-  elif style.packets.sop:
-    feature = j2fSop
-    result = j2UnsupportedFeature
-  elif style.packets.eph:
-    feature = j2fEph
-    result = j2UnsupportedFeature
-  else:
-    # What `split` refuses it refuses for any block, so that no packet has to be read first.
-    result = split(style, 0, 1, runs, feature)
-
-func tableBytes(components: openArray[TileComponent]): int64 =
-  ## The table of precinct counts that the walk over the packets takes.
-  int64(levelsOf(components) + 1) * components.len * sizeof(int64)
-
-func countPackets(
-    components: openArray[TileComponent],
-    counts: var PacketCounts,
-    feature: var J2kFeature,
-): J2kStatus =
-  ## The work is the same for any number of precincts.
-  var largest, wanted = 0'i64
-  let highest = highestWanted(components)
-  result = if components.len == 0: j2InvalidRequest else: j2Ok
-  for tc in components:
-    if result == j2Ok:
-      result = checkStyle(tc.style, feature)
-    for r in 0 .. int(tc.style.coding.levels):
-      var bytes = 0'i64
-      if result == j2Ok:
-        result = tc.largestPrecinct(r, bytes, feature)
-      if result == j2Ok:
-        result = tc.addWanted(r, wanted)
-      if r <= highest:
-        largest = max(largest, bytes)
-  if result == j2Ok and wanted > MaxListed:
-    result = j2LimitReached
-  if result == j2Ok:
-    counts = PacketCounts(
-      precinct: largest, list: wanted * sizeof(TileBlock), table: tableBytes(components)
-    )
-
-func packetMemory*(
-    components: openArray[TileComponent], bytes: var int64, feature: var J2kFeature
-): J2kStatus {.raises: [].} =
-  ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
-  ## and block states of the largest precinct that is read, one of a resolution up to the
-  ## highest that a component wants; the list, `sizeof(TileBlock)` for each block that the
-  ## request wants; and the table of the packet order.
-  ## One precinct counts, not all, because only one layer is read. The state of a precinct has
-  ## to be kept from its first layer to its last, so with several layers the largest precinct
-  ## becomes the sum over the precincts of the resolutions that are read.
-  ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
-  ## the packets and are not in the count.
-  ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
-  ## `PacketsUnsupportedFeatures` and for what `split` refuses, `j2InvalidRequest` without
-  ## components or for a style that is not from `resolve`, and `j2LimitReached` for precincts
-  ## or blocks beyond what can be counted or listed. `bytes` is then unchanged.
-  ## A packet order that is not built is refused by `readPackets` alone.
-  var counts: PacketCounts
-  result = countPackets(components, counts, feature)
-  if result == j2Ok:
-    bytes = counts.precinct + counts.list + counts.table
 
 func holds(budget: Budget, bytes: int64): J2kStatus =
   ## Refuses a budget that has less than `bytes` charged, so cannot be the one they were
@@ -428,7 +165,7 @@ proc readLength(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Reads a length for each piece the style cuts the passes into (T.800 B.10.7.2). The pieces
-  ## lie one after another, so their sum is the block's part of the packet. `severalLengths`
+  ## lie one after another, so their sum is the block's part of the packet. `countPackets`
   ## refuses the styles of more than one piece.
   length = 0
   result = split(style, 0, passes, runs, feature)
@@ -451,8 +188,9 @@ proc readBlock(
     runs: var Runs,
     budget: var Budget,
     feature: var J2kFeature,
-): J2kStatus =
+): J2kStatus {.inline.} =
   ## Reads what a header says of a block that no packet before has included (T.800 B.10.8).
+  # Inline, because it is called for every block of a precinct: 2 % of the reading of small ones.
   var
     included = false
     zeroPlanes, passes = 0
