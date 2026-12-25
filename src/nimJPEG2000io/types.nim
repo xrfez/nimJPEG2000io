@@ -12,7 +12,8 @@ type
       ## The file ends before bytes a length or marker requires, or a tile ends
       ## before its packets are complete.
     j2DamagedData
-      ## Image data is long enough to read, but inconsistent, and not one bad packet.
+      ## Image data is long enough to read, but inconsistent, and not one bad packet: a
+      ## code-block that ends its bit-planes with a check symbol has a wrong one.
     j2UnsupportedFeature ## The headers name a feature this version does not decode.
     j2InvalidRequest ## The caller's options are not a request that can be attempted.
     j2LimitReached ## The image would pass a width, height, sample, byte or work limit.
@@ -120,24 +121,37 @@ type
       ## negative or alone zero are an invalid request. With a reduction, a region narrower or
       ## lower than 2^reduce can hold no sample: the status is j2Ok and the output empty.
     stop*: proc(): bool {.gcsafe, raises: [].}
-      ## Optional callback. Return true to stop. A peek never calls it.
+      ## Optional callback; nil asks nothing. A decode calls it on the calling thread, at least
+      ## before each code-block and before the pixels are written. Once it returns true the
+      ## decode ends with `j2Stopped`, decodes no more and does not call it again. It is not
+      ## called after the pixels are written, so a whole picture is never `j2Stopped`. A peek
+      ## never calls it.
+      ##
+      ## It is not called while the headers and the packets are read, before the first
+      ## code-block. That took about 10 ms for pictures of 2048 by 2048 in code-blocks of 64 by
+      ## 64. It takes about half a second for each million code-blocks, and 0.2 seconds for the
+      ## most components a file can have. `maxWork` bounds it.
     maxWidth*: int64
       ## Maximum source width on the reference grid. Zero means DefaultMaxWidth.
-      ## A negative value is an invalid request.
+      ## A negative value is an invalid request. Judged from the headers: a picture past it is
+      ## refused before `dst` is touched.
     maxHeight*: int64
       ## Maximum source height on the reference grid. Zero means DefaultMaxHeight.
-      ## A negative value is an invalid request.
+      ## A negative value is an invalid request. Judged as maxWidth is.
     maxSamples*: int64
       ## Maximum output samples across all channels. Zero means DefaultMaxSamples.
-      ## A negative value is an invalid request.
+      ## A negative value is an invalid request. Judged as maxWidth is.
     maxBytes*: int64
       ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
       ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
       ## output sample today (8 without a wavelet level), and up to 28 with the smallest
       ## code-blocks. At 19 the default ends at 28 million samples, before DefaultMaxSamples.
+      ## A decode can reach the limit after a peek did not: the lists that grow with the packets
+      ## are in no header. `written` is then 0.
     maxWork*: int64
       ## Maximum decoding work units. Zero means DefaultMaxWork.
-      ## A negative value is an invalid request.
+      ## A negative value is an invalid request. A decode can reach it half way: `written` is
+      ## then 0.
 
   J2kLimits* = object ## The limits of J2kOptions as they apply, from `limitsInForce`.
     maxWidth*, maxHeight*: int64 ## Points on the reference grid.
@@ -253,8 +267,12 @@ type
       ## j2LimitReached, j2BadPacket, j2CutData or j2DamagedData after a peek with j2Ok.
     info*: J2kInfo ## Filled as far as the headers were read, including on refusal.
     written*: int
-      ## Bytes of output produced. A cut or damaged decode keeps the pixels it produced.
-      ## Zero for a peek, a refusal, a limit, a stop, or a decode that produced no pixels.
+      ## Bytes of `dst` that the call set: 0, and `dst` is as it was, or the whole output
+      ## (`outputSize`), and none of those bytes is older than the call. No status changes that.
+      ## A picture that is cut or damaged is written with what its bytes gave. When only the
+      ## header of its tile was there, that is one flat tone, with j2CutData.
+      ## Always 0 for a peek, for a refusal, for a stop and for a limit, and when the header of
+      ## the tile could not be read. Bytes of `dst` past the output never change.
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.

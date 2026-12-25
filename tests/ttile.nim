@@ -1,5 +1,5 @@
 ## Checks what `checkTiles` of tile.nim says before a tile is decoded: the memory it counts,
-## against what the stages charge for the same tile, and what it refuses.
+## against what the stages charge for the same tile, and what it refuses. Then `decodeTile`.
 ## Without tile.nim the import fails. Seen to fail with each of these taken out of tile.nim alone:
 ## the planes of all components but the first, the flags of a block, the rows of the output, that
 ## these hold one byte a sample whatever the depth, or a row for each channel of any widths, that
@@ -13,13 +13,25 @@
 ## from the first component in place of the first channel's, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
 ## bypass or TERMALL let through by the packets.
+## `ownSettings` was seen to fail with the planes of the first component counted for each,
+## without the refusal of unlike wavelets, and without the records of the
+## planes. `tileToPixels`, which runs `decodeTile` of decode.nim, was seen to fail with each of these
+## taken out: the transform, the fault that a cut tile returns, the checks for a usable part and for
+## styles, and any one of the releases but that of the joined bytes, which one layer never needs.
+## `channelsOfTheRequest` was seen to fail with the components given to `emit` as they stand, and
+## with the first bytes of the file in place of all.
+## `wrongSymbol` was seen to fail with a wrong symbol that ended the tile, with the planes above it
+## not restored, and with the status not told.
+## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane, and
+## `onlyPlanesAreHeld` with the rows of the output kept.
 
-import std/[assertions, sets]
+import std/[assertions, importutils, math, sets]
 import
   nimJPEG2000io/[
     budget, channels, coding, grid, jp2, layout, markers, output, packets, parts,
     passes, pixels, segments, synthesis, tables, tile, types,
   ]
+import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 import refpics
 
 const Ample = 1'i64 shl 40
@@ -181,25 +193,35 @@ proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
 
 proc orderTable(picture: Picture): int64 =
   ## The bytes `packetMemory` counts for the packet order.
-  let components = picture.components
-  8 * components.len * (int64(components[0].style.coding.levels) + 1)
+  var levels = 0'i64
+  for tc in picture.components:
+    levels = max(levels, tc.style.coding.levels)
+  8 * picture.canvas.components.len * (levels + 1)
+
+func records(picture: Picture): int64 =
+  ## What is kept for each component beside its planes.
+  picture.canvas.components.len *
+    int64(sizeof(TileComponent) + sizeof(WaveScratch[int64]))
 
 proc sumIsWhatIsHeld() =
   let small = J2kOptions(reduce: 1)
   let part = J2kOptions(region: J2kRect(x: 20, y: 11, width: 9, height: 7))
   # Several columns of the reduced picture, but the one row lies between two of its rows.
   let flat = J2kOptions(reduce: 2, region: J2kRect(x: 20, y: 1, width: 30, height: 1))
-  for file in ["grey53.jp2", "rgb53.jp2", "rgb53mct.jp2", "grey53level0.jp2"]:
+  for file in [
+    "grey53.jp2", "rgb53.jp2", "rgb53mct.jp2", "grey53level0.jp2", "grey53reset.j2k",
+    "grey53causal.j2k", "grey53segsym.j2k",
+  ]:
     for options in [J2kOptions(), small, part, flat]:
       if file != "grey53level0.jp2" or options.reduce == 0:
         let picture = opened(file, options)
-        let own = picture.canvas.components.len * sizeof(TileComponent)
-        doAssert picture.counted == picture.held(int64) + own + picture.orderTable, file
+        doAssert picture.counted ==
+          picture.held(int64) + picture.records + picture.orderTable, file
   for file in ["grey97.jp2", "rgb97.jp2", "rgb97mct.jp2"]:
     for options in [J2kOptions(), small, part, flat]:
       let picture = opened(file, options)
-      let own = picture.canvas.components.len * sizeof(TileComponent)
-      doAssert picture.counted == picture.held(float64) + own + picture.orderTable, file
+      doAssert picture.counted ==
+        picture.held(float64) + picture.records + picture.orderTable, file
 
 proc withDepths(picture: Picture, depths: openArray[int64]): Picture =
   ## The same packets under a header with other depths. A negative one is a signed channel.
@@ -212,8 +234,8 @@ proc withDepths(picture: Picture, depths: openArray[int64]): Picture =
 proc sumOfOtherDepths() =
   ## The rows of the output have the bytes of their samples, and none when the widths differ.
   template expectHeld(picture: Picture, T: typedesc, name: string) =
-    let own = picture.canvas.components.len * sizeof(TileComponent)
-    doAssert picture.counted == picture.held(T) + own + picture.orderTable, name
+    doAssert picture.counted == picture.held(T) + picture.records + picture.orderTable,
+      name
 
   for depth in ["u1", "s1", "u12", "s12", "u16", "s16"]:
     for options in [J2kOptions(), J2kOptions(reduce: 1)]:
@@ -293,8 +315,7 @@ proc sumOfOtherChannels() =
         @[third, wide, narrow, first],
       ]:
         let other = picture.through(sources)
-        let own = other.canvas.components.len * sizeof(TileComponent)
-        doAssert other.counted == other.held(int64) + own + other.orderTable,
+        doAssert other.counted == other.held(int64) + other.records + other.orderTable,
           $transformed & " " & $sources
 
 proc rowsOfTheFirstChannel() =
@@ -425,10 +446,8 @@ proc sumHasTheLargestPrecinct[T: Sample](
   var largest = 0'i64
   for cut in 0 .. length:
     largest = max(largest, picture.precinctMemory(cut))
-  let
-    own = picture.canvas.components.len * sizeof(TileComponent)
-    held = picture.held(T) - picture.precinctMemory(length) + largest
-  doAssert picture.counted == held + own + picture.orderTable, name
+  let held = picture.held(T) - picture.precinctMemory(length) + largest
+  doAssert picture.counted == held + picture.records + picture.orderTable, name
 
 proc bandBits(columns, rows: int): string =
   ## The header bits of a band whose blocks are all included, each with one pass, no zero
@@ -518,7 +537,7 @@ proc tileParts() =
     picture.index.tiles[0].count = uint8(count)
     picture.index.tiles[0].announced = uint8(announced)
     doAssert picture.check == (j2UnsupportedFeature, j2fMultipleTileParts)
-  doAssert TileUnsupportedFeatures == {j2fMultipleTileParts}
+  doAssert TileUnsupportedFeatures == {j2fMultipleTileParts, j2fCoc}
   # A tile without a part is cut data, which `readParts` has told.
   picture.index = PartIndex()
   doAssert picture.check.status == j2Ok
@@ -529,6 +548,264 @@ proc badTransform() =
   doAssert picture.check.status == j2BadHeader, "one component cannot be transformed"
   picture.canvas.components = @[]
   doAssert picture.check.status == j2InvalidRequest
+
+proc withSecond(levels: int, change: proc(coding: var CodingParams)): Picture =
+  ## Two components, the second with levels and settings of its own. The first has one level and
+  ## blocks of 64 by 64.
+  result = handMade(100, 100)
+  result.canvas.components.add result.canvas.components[0]
+  var other = handMade(100, 100, levels).styles.main
+  change(other.cod.coding)
+  if other.cod.coding.wavelet == wave97:
+    other.quant.kind = quantExpounded
+  result.styles.main.codings = @[ComponentCoding(id: 1, coding: other.cod.coding)]
+  result.styles.main.quants = @[ComponentQuant(id: 1, quant: other.quant)]
+  # Every block is in its packet, or the storage of a precinct would not be built whole.
+  let codings = [result.styles.main.cod.coding, other.cod.coding]
+  for r in 0 .. max(1, levels):
+    for coding in codings:
+      if r <= int(coding.levels):
+        # Here the bands of a resolution have as many blocks as the lowest of them would.
+        let
+          scale = 1 shl (int(coding.levels) - max(r - 1, 0))
+          columns = ceilDiv(ceilDiv(100, scale), 1 shl int(coding.blockWidth))
+          rows = ceilDiv(ceilDiv(64, scale), 1 shl int(coding.blockHeight))
+        var bits = "1"
+        for _ in 1 .. (if r == 0: 1 else: 3):
+          bits.add bandBits(columns, rows)
+        result.data.add packetBytes(bits)
+  result.index.parts = @[Part(data: Span(len: result.data.len))]
+  result.planned(J2kOptions())
+
+proc ownSettings() =
+  ## A component is counted and asked by its own settings, not by those of the first.
+  let small = withSecond(
+    3,
+    proc(coding: var CodingParams) =
+      coding.blockWidth = 4
+      coding.blockHeight = 3,
+  )
+  doAssert small.check == (j2Ok, j2fUnspecified)
+  doAssert small.counted == small.held(int64) + small.records + small.orderTable
+  let bypass = withSecond(
+    1,
+    proc(coding: var CodingParams) =
+      coding.blockFlags = {flagBypass},
+  )
+  doAssert bypass.check == (j2UnsupportedFeature, j2fBypass)
+  let unlike = withSecond(
+    1,
+    proc(coding: var CodingParams) =
+      coding.wavelet = wave97,
+  )
+  doAssert unlike.check == (j2UnsupportedFeature, j2fCoc)
+
+proc decoded(
+    picture: Picture,
+    work: var Workspace,
+    budget: var Budget,
+    dst: var seq[byte],
+    emitted: var bool,
+): J2kStatus =
+  var feature: J2kFeature
+  dst = newSeq[byte](picture.format.totalBytes)
+  result = work.decodeTile(
+    picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
+    picture.format, picture.channels, 0, nil, budget, dst, emitted, feature,
+  )
+
+proc tileToPixels() =
+  ## One workspace for all, and nothing stays charged after any of them.
+  var
+    work: Workspace
+    dst: seq[byte]
+    emitted: bool
+  for file in ["rgb53mct.jp2", "rgb97mct.jp2", "grey53.jp2", "rgb97.jp2", "rgb53.jp2"]:
+    for reduction in 0 .. 1:
+      var budget = budgetOf()
+      let picture = opened(file, J2kOptions(reduce: reduction))
+      doAssert picture.decoded(work, budget, dst, emitted) == j2Ok and emitted, file
+      let verdict = sameSamples(dst, reference(file, reduction))
+      doAssert verdict.same, verdict.why
+      doAssert budget.freeMemory == Ample, "memory stays charged"
+  # Half of the packets are gone.
+  var picture = opened("rgb53.jp2")
+  picture.index.parts[0].data.len = picture.index.parts[0].data.len div 2
+  var budget = budgetOf()
+  doAssert picture.decoded(work, budget, dst, emitted) == j2CutData and emitted
+  doAssert not sameSamples(dst, reference("rgb53.jp2", 0)).same
+  # No part of the tile is there, or none that can be read.
+  picture.index.tiles[0].stylesLost = true
+  doAssert picture.decoded(work, budget, dst, emitted) == j2CutData and not emitted
+  picture.index.tiles[0].stylesLost = false
+  picture.index.tiles[0].usable = 0
+  doAssert picture.decoded(work, budget, dst, emitted) == j2CutData and not emitted
+  picture.index = PartIndex()
+  doAssert picture.decoded(work, budget, dst, emitted) == j2CutData and not emitted
+  for value in dst:
+    doAssert value == 0, "written without a tile"
+
+proc channelsOfTheRequest() =
+  ## The channels are those that are asked for, and a palette is read from the file's bytes.
+  var
+    work: Workspace
+    budget = budgetOf()
+    plain, dst: seq[byte]
+    emitted: bool
+  let colours = opened("rgb53.jp2")
+  template source(c: int): ChannelSource =
+    direct(colours.canvas.components, c)
+
+  doAssert colours.decoded(work, budget, plain, emitted) == j2Ok
+  doAssert colours.through([source(2), source(0)]).decoded(work, budget, dst, emitted) ==
+    j2Ok
+  for i in 0 ..< dst.len div 2:
+    doAssert dst[2 * i] == plain[3 * i + 2] and dst[2 * i + 1] == plain[3 * i]
+  # Behind the file, an entry for each value: that value inverted.
+  var grey = opened("grey53.jp2")
+  doAssert grey.decoded(work, budget, plain, emitted) == j2Ok
+  grey.channels.palette =
+    Palette(entries: 256, entryBytes: 1, values: Span(offset: grey.data.len, len: 256))
+  for value in countdown(255, 0):
+    grey.data.add byte(value)
+  let inverted = grey.through([column(0, 0, 8)])
+  doAssert inverted.decoded(work, budget, dst, emitted) == j2Ok
+  for i, value in dst:
+    doAssert value == 255 - plain[i]
+  doAssert budget.freeMemory == Ample, "memory stays charged"
+
+proc fromPackets(picture: Picture, passes: int): seq[byte] =
+  ## The pixels when the block at 10 in the list has only so many of its passes.
+  privateAccess(Workspace)
+  var
+    work: Workspace
+    budget = budgetOf()
+    past = 0'i64
+    fault = j2Ok
+    feature: J2kFeature
+  result = newSeq[byte](picture.format.totalBytes)
+  doAssert work.start(picture.canvas, picture.styles, picture.plan, 0, budget, feature) ==
+    j2Ok
+  doAssert readPackets(
+    picture.data,
+    picture.index.parts[0].data,
+    work.components,
+    budget,
+    work.packets,
+    work.blocks,
+    past,
+    feature,
+  ) == j2Ok
+  work.blocks.list[10].spec.passes = typeof(BlockSpec().passes)(passes)
+  doAssert work.write(
+    int64, picture.data, picture.canvas, picture.plan, picture.format, picture.channels,
+    nil, budget, result, fault, feature,
+  ) == j2Ok
+  doAssert fault == j2Ok
+
+func squaredError(a, b: openArray[byte]): int =
+  result = 0
+  for i in 0 ..< a.len:
+    result += (int(a[i]) - int(b[i])) * (int(a[i]) - int(b[i]))
+
+proc wrongSymbol() =
+  ## A block with a wrong segmentation symbol keeps the planes above it: 22 of its 34 passes,
+  ## with this byte of its bytes changed. All other blocks are as they were.
+  let sound = opened("grey53segsym.j2k")
+  var damaged = sound
+  damaged.data[868] = damaged.data[868] xor 0x55
+  var
+    work: Workspace
+    budget = budgetOf()
+    whole, dst: seq[byte]
+    emitted: bool
+  doAssert sound.decoded(work, budget, whole, emitted) == j2Ok
+  doAssert sound.fromPackets(34) == whole
+  doAssert damaged.decoded(work, budget, dst, emitted) == j2DamagedData and emitted
+  doAssert dst == sound.fromPackets(22)
+  doAssert squaredError(dst, whole) * 2 < squaredError(sound.fromPackets(0), whole)
+  doAssert budget.freeMemory == Ample, "memory stays charged"
+  # Packets that end early are told first.
+  damaged.index.parts[0].data.len -= 30
+  doAssert damaged.decoded(work, budget, dst, emitted) == j2CutData and emitted
+
+proc faultsAndEnds() =
+  ## No picture has two faults that the driver can tell apart, so the rule is asked itself.
+  var fault = j2Ok
+  doAssert fault.goOn(j2Ok) == j2Ok and fault == j2Ok
+  doAssert fault.goOn(j2BadPacket) == j2Ok and fault == j2BadPacket
+  doAssert fault.goOn(j2DamagedData) == j2Ok and fault == j2BadPacket, "the first stays"
+  for status in [j2LimitReached, j2Stopped, j2InvalidRequest]:
+    doAssert fault.goOn(status) == status and fault == j2BadPacket
+
+proc onlyWhatFitsIsKept() =
+  ## The planes of the picture before are gone before the next one charges anything.
+  privateAccess(Workspace)
+  let whole = opened("rgb53.jp2")
+  var
+    work: Workspace
+    budget = budgetOf()
+    dst: seq[byte]
+    emitted: bool
+    feature: J2kFeature
+
+  proc start(work: var Workspace, picture: Picture) =
+    doAssert work.start(
+      picture.canvas, picture.styles, picture.plan, 0, budget, feature
+    ) == j2Ok
+
+  proc samples(work: Workspace): seq[int] =
+    for plane in work.whole:
+      result.add plane.samples.len
+    for plane in work.real:
+      result.add plane.samples.len
+
+  doAssert whole.decoded(work, budget, dst, emitted) == j2Ok
+  let kept = work.samples
+  doAssert kept.len == 3 and min(kept) > 61 * 43
+  work.start(whole)
+  doAssert work.samples == kept
+  work.start(opened("rgb53.jp2", J2kOptions(reduce: 1)))
+  doAssert work.samples == @[0, 0, 0]
+  doAssert whole.decoded(work, budget, dst, emitted) == j2Ok
+  work.start(opened("grey53.jp2"))
+  doAssert work.samples == @[0], "a plane of a component that is gone"
+  doAssert whole.decoded(work, budget, dst, emitted) == j2Ok
+  work.start(opened("rgb97.jp2"))
+  doAssert work.samples == @[0, 0, 0], "planes of the other wavelet"
+  doAssert opened("rgb97.jp2").decoded(work, budget, dst, emitted) == j2Ok
+  work.start(whole)
+  doAssert work.samples == @[0, 0, 0], "planes of the other wavelet"
+
+proc onlyPlanesAreHeld() =
+  ## What a workspace holds beside its planes after a tile is no memory at all, also where the
+  ## rows of the output are as wide as the picture and the tile was cut.
+  privateAccess(Workspace)
+  let whole = opened("rgb53mct.jp2")
+  var cut = whole
+  cut.index.parts[0].data.len = cut.index.parts[0].data.len div 2
+  var
+    dst = newSeq[byte](whole.format.totalBytes)
+    emitted: bool
+    budget = budgetOf()
+    feature: J2kFeature
+
+  proc run(work: var Workspace, picture: Picture) =
+    discard work.decodeTile(
+      picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
+      picture.format, picture.channels, 0, nil, budget, dst, emitted, feature,
+    )
+    doAssert emitted
+
+  for picture in [whole, cut]:
+    let before = getOccupiedMem()
+    var work: Workspace
+    work.run(picture)
+    when not defined(useMalloc): # That counts nothing.
+      doAssert getOccupiedMem() > before + 3 * 61 * 43 * sizeof(int64)
+    work.whole = @[]
+    doAssert getOccupiedMem() == before,
+      $(getOccupiedMem() - before) & " bytes beside the planes"
 
 proc main*() =
   sumIsWhatIsHeld()
@@ -543,6 +820,13 @@ proc main*() =
   refusals()
   tileParts()
   badTransform()
+  ownSettings()
+  tileToPixels()
+  channelsOfTheRequest()
+  wrongSymbol()
+  faultsAndEnds()
+  onlyWhatFitsIsKept()
+  onlyPlanesAreHeld()
 
 when isMainModule:
   main()

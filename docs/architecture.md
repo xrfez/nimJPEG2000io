@@ -23,6 +23,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `coding.nim` holds the records of a header's settings, keeps those of single components in three lists sorted once a header, with the charge of their memory, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order. It reads no bytes and imports only `budget.nim` and `types.nim`; every module that needs a setting imports it.
 - `codingbytes.nim` reads the segments COD, COC, QCD, QCC and RGN into those records. It imports `coding.nim`, which knows nothing of it. Only the readers of headers import it: `markers.nim` and `parts.nim` for these segments, and `changes.nim` for the opening of a segment and the width of a component's number.
 - `changes.nim` reads the changes of the packet order that a POC signals, each a volume of packets with an order of its own, and tells which of them a tile follows: its own, from all its parts, or those of the main header.
+- `coding.nim` reads COD, COC, QCD, QCC and RGN, keeps the settings of single components in three lists sorted once a header, and resolves coding, quantisation and the shift of a region of interest for each tile-component.
 - `segments.nim` holds what a code-block consists of: its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
 - `pixels.nim` works out how the output's channels, pixels and rows lie in the caller's buffer.
 - `segments.nim` holds what a code-block consists of: its size and bit-planes, with those a region of interest adds, its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
@@ -45,6 +46,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `output.nim`, which checks what the looking up does not.
 - `output.nim` turns a tile's samples of 1 to 16 bits into bytes at their place in the caller's buffer: transformed, level shifted, rounded and clipped to the depth and sign of their component, then put into the channels, as they stand or through the palette.
 - `tile.nim` asks each stage of a tile for what it refuses, and adds up the memory they hold together.
+- `decode.nim` runs the stages of a tile, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
 
 ## The order of the stages
 `peekJ2k` runs these, each on the records the ones before it filled:
@@ -58,12 +60,28 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 7. `pixels.nim`: how the channels lie in the caller's buffer.
 8. `tile.nim`: what the output, the packets, their order and the coding passes refuse, and whether the memory
    a tile takes is within the limit. Each stage counts its own memory; only the sum is made here.
+   Components of different wavelets are refused here, because `output.nim` takes one sample type.
 
 A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
 the headers go. The status is the first failure, in the order of the list, with two exceptions. A channel
 that is not decoded yet is named after what the layout refuses. Cut data or a fault among the tile-parts,
 behind a sound main header, is told only when nothing else is in the way, because what stands before it can
 be decoded. Each module exports the set of the features it refuses.
+
+`decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
+cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs the tile:
+1. `packets.nim` with `order.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
+   bytes lie.
+2. `synthesis.nim`: the planes of every component, all coefficients zero.
+3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
+   `quant.nim` writes the samples to the block's place in the plane of its component.
+4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component.
+5. `output.nim` with `colour.nim`: the pixels, into the caller's buffer.
+
+Only the last step writes to that buffer, and nothing can fail after it began. So a stop or a limit leaves the
+buffer untouched. A fault in the packets ends step 1, and the others go on with the blocks that were read. A
+block with a wrong segmentation symbol keeps the bit-planes above it, and the tile goes on. The first fault is
+the status. The driver has no formula of its own: each belongs to a stage.
 
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that number of
 levels with the same `layout.nim` and `pixels.nim`, so that both calls give one size.

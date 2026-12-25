@@ -1,0 +1,352 @@
+## Checks what `decodeJ2k` leaves behind when it ends early, or with a fault: the whole output or
+## nothing, in two buffers of other contents. `decode` of decoding.nim checks that for every call.
+## Seen to fail with each of these taken out alone: that a tile with a fault is still rebuilt and
+## that the fault is told; each of the three places that ask `stop`, and that nothing goes on after
+## it; the check of the buffer before the decode; that a limit or a stop comes in place of a fault
+## and takes its marker away; and that `written` follows the pixels and not the status.
+## `wrongSymbols` was seen to fail with a wrong symbol that ended the tile, and with one not told.
+
+import std/[assertions, sequtils]
+import nimJPEG2000io
+import decoding, refpics
+
+const
+  Small = ["grey53size2x2.jp2", "grey97u2.j2k", "grey53s1.j2k"]
+  Later = [
+    "grey53prec.j2k", "grey53prectiny.j2k", "grey53reset.j2k", "grey53causal.j2k",
+    "grey53segsym.j2k",
+  ] ## Several precincts, and the styles of the blocks.
+
+proc least(isEnough: proc(limit: int64): bool): int64 =
+  ## The smallest limit that is enough.
+  var short = 0'i64
+  result = 1'i64 shl 30
+  while result - short > 1:
+    let middle = (short + result) div 2
+    if isEnough(middle):
+      result = middle
+    else:
+      short = middle
+
+proc prefixes() =
+  ## A cut picture is written once the header of its tile is there, and is whole near its end.
+  ## The larger files are cut at every 29th byte.
+  for name in @Small & @Later:
+    let
+      data = fixture(name)
+      whole = data.decode
+    var written, changes = 0
+    var before: seq[byte]
+    let step = if name in Small: 1 else: 29
+    for length in countup(data.len mod step, data.len, step):
+      let got = decode(data.toOpenArray(0, length - 1))
+      if length < data.len - 2: # EOC can be missing.
+        doAssert got.r.status == j2CutData, $got.r.status
+      if written > 0:
+        doAssert got.pixels.len > 0, name & ": nothing is left at " & $length
+      if got.pixels.len > 0:
+        inc written
+        if got.pixels != before:
+          inc changes
+        before = got.pixels
+    doAssert before == whole.pixels
+    doAssert written * step in 10 ..< data.len - 60 and changes > 1,
+      name & " " & $written
+
+proc cutJpxFiles() =
+  ## A JPX file that ends behind its codestream gives the picture as soon as a header tells its
+  ## size, with the word that it is cut unless it ends between two boxes.
+  let whole = Example.toBytes.decode.pixels
+  for data in ownHeaders(Example):
+    var full, sound = 0
+    for length in 0 .. data.len:
+      let got = data[0 ..< length].toBytes.decode
+      if got.r.status == j2UnsupportedFeature:
+        # It looks like a whole file that has no image header.
+        doAssert got.r.feature == j2fJpx and full == 0
+      else:
+        doAssert got.r.status in {j2Ok, j2CutData}, $got.r.status
+      if full > 0:
+        doAssert got.pixels == whole, "nothing is left at " & $length
+      if got.pixels == whole:
+        inc full
+        if got.r.ok:
+          inc sound
+    doAssert full > 0 and sound in 1 .. 4, $full & " " & $sound
+
+proc damagedBytes() =
+  ## Every byte with four other values. The limits keep a header that claims much from taking long.
+  let
+    data = fixture("grey97u2.j2k")
+    options = J2kOptions(maxBytes: 4 shl 20, maxSamples: 1 shl 16, maxWork: 1 shl 22)
+  var
+    decoder: J2kDecoder
+    seen, written: set[J2kStatus]
+  for i in 0 ..< data.len:
+    for flip in [0x01'u8, 0x10, 0x80, 0xFF]:
+      var bad = data
+      bad[i] = bad[i] xor flip
+      let got = decoder.decode(bad, options)
+      seen.incl got.r.status
+      if got.pixels.len > 0:
+        written.incl got.r.status
+  doAssert written == {j2Ok, j2BadHeader, j2BadPacket, j2CutData}, $written
+  doAssert {j2UnsupportedFeature, j2NotJpeg2000} <= seen, $seen
+
+proc damageStaysInItsBlock() =
+  ## A changed byte near the end lies in the last block, and the others are decoded as before.
+  let
+    r = reference("grey53blocks.jp2", 0)
+    data = r.fileBytes
+    whole = data.decode
+  var bad = data
+  bad[^12] = bad[^12] xor 0x55
+  let got = bad.decode
+  doAssert got.r.ok, "the arithmetic decoder does not notice"
+  var differing = 0
+  for i in 0 ..< whole.pixels.len:
+    if got.pixels[i] != whole.pixels[i]:
+      inc differing
+  doAssert differing in 1 .. 150, $differing
+
+proc wrongSymbols() =
+  ## A wrong segmentation symbol is told, and spoils no more of the picture than its block does.
+  ## Each changed byte lies inside one block of the highest resolution: `First` in one of the top
+  ## rows, `Last` in one of the bottom right corner. What a block keeps is checked in ttile.nim.
+  const
+    RowBytes = 2 * 31
+    First = 697
+    Last = 1950
+  let
+    data = fixture("grey53segsym.j2k")
+    whole = data.decode.pixels
+
+  proc damaged(places: openArray[int], length = data.len): Decoded =
+    var bad = data[0 ..< length]
+    for at in places:
+      bad[at] = bad[at] xor 0x55
+    bad.decode
+
+  let
+    first = damaged([First])
+    last = damaged([Last])
+    both = damaged([First, Last])
+  for got in [first, last, both]:
+    doAssert got.r.status == j2DamagedData, $got.r.status
+    doAssert got.pixels.len == whole.len and got.pixels != whole
+  for i in 0 ..< whole.len:
+    let (row, column) = (i div RowBytes, i mod RowBytes)
+    if row >= 10:
+      doAssert first.pixels[i] == whole[i], "another block changed, at " & $i
+      doAssert both.pixels[i] == last.pixels[i]
+    if row < 30 or column < RowBytes div 2:
+      doAssert last.pixels[i] == whole[i], "another block changed, at " & $i
+      doAssert both.pixels[i] == first.pixels[i]
+  # The headers tell that the file is cut, before any block is decoded.
+  let cut = damaged([First], length = data.len - 30)
+  doAssert cut.r.status == j2CutData and cut.pixels.len == whole.len
+  doAssert cut.pixels != damaged([], length = data.len - 30).pixels
+
+proc questions() =
+  ## J.10 has a block in each of two bands, one component and one tile: four questions.
+  var asked = 0
+  let options = J2kOptions(
+    stop: proc(): bool {.gcsafe, raises: [].} =
+      inc asked
+  )
+  var dst: array[9, byte]
+  doAssert decodeJ2k(Example.toBytes, dst, options).ok
+  doAssert asked == 4, $asked
+
+proc stops() =
+  ## `stop` says true the nth time, for every n. It is never asked again, nor with a pixel written.
+  for name in [
+    "grey53size2x2.jp2", "rgb97mct.jp2", "grey53blocks.jp2", "grey53prec.j2k",
+    "grey53segsym.j2k",
+  ]:
+    let
+      data = fixture(name)
+      size = outputSize(peekJ2k(data).info)
+    var decoder: J2kDecoder
+
+    proc decodeUntil(limit: int): tuple[r: J2kResult, asked: int] =
+      var asked = 0
+      var dst = newSeqWith(size, 0xA5'u8)
+      let options = J2kOptions(
+        stop: proc(): bool {.gcsafe, raises: [].} =
+          inc asked
+          for value in dst:
+            doAssert value == 0xA5, "asked after the pixels were written"
+          result = asked == limit
+      )
+      # By way of a view: the closure above has captured the buffer itself.
+      let view = cast[ptr UncheckedArray[byte]](addr dst[0])
+      result.r = decoder.decodeJ2k(data, view.toOpenArray(0, size - 1), options)
+      result.asked = asked
+      if result.r.status == j2Stopped:
+        doAssert dst == newSeqWith(size, 0xA5'u8)
+
+    let whole = decodeUntil(0)
+    doAssert whole.r.ok and whole.asked > 2
+    # One question for each component's wavelet, one before the pixels, the others for blocks.
+    if name == "grey53blocks.jp2":
+      doAssert whole.asked > 40, $whole.asked
+    for n in 1 .. whole.asked:
+      let got = decodeUntil(n)
+      doAssert got.r.status == j2Stopped and got.r.written == 0
+      doAssert got.asked == n, "asked again after it said true"
+    doAssert decodeUntil(whole.asked + 1).r.ok
+
+proc workLimits() =
+  ## From the least that a peek accepts upward, one by one or in steps.
+  for (name, step) in [
+    ("grey53size2x2.jp2", 1'i64), ("grey53s1.j2k", 41), ("rgb97mct.jp2", 1009)
+  ]:
+    let data = fixture(name)
+    let peeked = least(
+      proc(limit: int64): bool =
+        peekJ2k(data, J2kOptions(maxWork: limit)).ok
+    )
+    let whole = data.decode
+    var
+      work = peeked
+      refused = 0
+      ended = false
+    while not ended:
+      let got = data.decode(J2kOptions(maxWork: work))
+      if got.r.ok:
+        doAssert got.pixels == whole.pixels
+        ended = true
+      else:
+        doAssert got.r.status == j2LimitReached, $got.r.status
+        inc refused
+      work += step
+    doAssert refused > 10, name & " " & $refused
+
+proc memoryLimits() =
+  ## A peek counts all but the list of the blocks' spans, 24 bytes each: the first piece holds
+  ## 64 of them, and each next one is twice as large.
+  for name in @["grey53.jp2", "rgb53mct.jp2", "rgb97.jp2", "grey53size2x2.jp2"] & @Later:
+    let data = fixture(name)
+    let peeked = least(
+      proc(limit: int64): bool =
+        peekJ2k(data, J2kOptions(maxBytes: limit)).ok
+    )
+    doAssert data.decode(J2kOptions(maxBytes: peeked)).r.status == j2LimitReached, name
+    let spans = if name == "grey53prectiny.j2k": 256 else: 64
+    doAssert data.decode(J2kOptions(maxBytes: peeked + spans * 24)).r.ok, name
+
+proc whatEndsItIsTold() =
+  ## A limit, a stop or a short buffer comes in place of a fault that the peek told.
+  let
+    data = fixture("rgb53.jp2")
+    cut = data[0 ..< data.len div 2]
+  doAssert cut.decode.r.status == j2CutData
+  let always = J2kOptions(
+    stop: proc(): bool {.gcsafe, raises: [].} =
+      true
+  )
+  let stopped = cut.decode(always)
+  doAssert stopped.r.status == j2Stopped and stopped.r.marker == 0
+  let work = least(
+    proc(limit: int64): bool =
+      peekJ2k(data, J2kOptions(maxWork: limit)).ok
+  )
+  doAssert cut.decode(J2kOptions(maxWork: work)).r.status == j2LimitReached
+  # Behind the header of the tile nothing is known: the middle of the range.
+  let tone = Example.toBytes[0 ..< Example.len - 18].decode
+  doAssert tone.r.status == j2CutData and tone.pixels == newSeqWith(9, 128'u8)
+  # Bytes behind the tile-part are damage that costs no pixel.
+  var junk = Example.toBytes
+  junk[^1] = 0
+  let got = junk.decode
+  doAssert got.r.status == j2BadHeader and got.pixels == Example.toBytes.decode.pixels
+  # A header of the tile that cannot be read leaves nothing to decode.
+  var lost = Example.toBytes
+  lost[^19] = 0 # The second byte of SOD.
+  doAssert lost.decode.r.written == 0 and not lost.decode.r.ok
+
+proc shortBuffers() =
+  let data = fixture("rgb53.jp2")
+  let size = 61 * 43 * 3
+  var dst = newSeqWith(size, 0xA5'u8)
+  let untouched = dst
+  for bytes in [data, data[0 ..< data.len - 300]]:
+    for length in [0, 1, size - 1]:
+      let r = decodeJ2k(bytes, dst.toOpenArray(0, length - 1))
+      doAssert r.status == j2BufferTooSmall and r.written == 0 and r.marker == 0
+      doAssert outputSize(r.info) == size and dst == untouched
+  var asked = false
+  let options = J2kOptions(
+    stop: proc(): bool {.gcsafe, raises: [].} =
+      asked = true
+  )
+  doAssert decodeJ2k(data, dst.toOpenArray(0, size - 2), options).status ==
+    j2BufferTooSmall
+  doAssert not asked, "decoded for nothing"
+  doAssert decodeJ2k(data, dst).ok and dst != untouched
+  # A region between the points of the reduced grid has no pixels, and needs no buffer.
+  let none = J2kOptions(region: J2kRect(x: 1, y: 1, width: 1, height: 1), reduce: 2)
+  var nothing: seq[byte]
+  let r = decodeJ2k(data, nothing, none)
+  doAssert r.ok and r.written == 0
+
+proc decoderIsUsedAgain() =
+  ## Large, small and large again, of either wavelet, after each way that a decode can end.
+  let
+    large = fixture("rgb53mct.jp2")
+    small = fixture("grey53size2x2.jp2")
+    lossy = fixture("rgb97.jp2")
+    wanted = [large, small, large, lossy, large].mapIt(it.decode.pixels)
+  var asked = 0
+  let late = J2kOptions(
+    stop: proc(): bool {.gcsafe, raises: [].} =
+      inc asked
+      asked mod 8 == 0
+  )
+  let work = least(
+    proc(limit: int64): bool =
+      peekJ2k(large, J2kOptions(maxWork: limit)).ok
+  )
+
+  proc leastMemory(data: seq[byte]): int64 =
+    least(
+      proc(limit: int64): bool =
+        peekJ2k(data, J2kOptions(maxBytes: limit)).ok
+    )
+
+  let
+    memory = large.leastMemory
+    little = J2kOptions(maxBytes: small.leastMemory + 64 * 24)
+  var decoder: J2kDecoder
+  for (data, options, status) in [
+    (large, J2kOptions(), j2Ok),
+    (large, late, j2Stopped),
+    (large, J2kOptions(maxWork: work + 9000), j2LimitReached),
+    (large, J2kOptions(maxBytes: memory), j2LimitReached),
+    (large[0 ..< 900], J2kOptions(), j2CutData),
+    (fixture("rgba53.jp2"), J2kOptions(), j2UnsupportedFeature),
+    (@[1'u8, 2, 3], J2kOptions(), j2NotJpeg2000),
+  ]:
+    asked = 0
+    doAssert decoder.decode(data, options).r.status == status, $status
+    for i, next in [large, small, large, lossy, large]:
+      doAssert decoder.decode(next).pixels == wanted[i], "after " & $status
+    doAssert decoder.decode(small, little).r.ok, "charged for the larger picture"
+
+proc main*() =
+  prefixes()
+  cutJpxFiles()
+  damagedBytes()
+  damageStaysInItsBlock()
+  wrongSymbols()
+  questions()
+  stops()
+  workLimits()
+  memoryLimits()
+  whatEndsItIsTold()
+  shortBuffers()
+  decoderIsUsedAgain()
+
+when isMainModule:
+  main()

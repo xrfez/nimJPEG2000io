@@ -1,22 +1,32 @@
-## Fuzz the public calls with libFuzzer: `peekJ2k` and `outputSize`, on any bytes and any options.
-## The first bytes of the input choose every option, the rest is the file.
+## Fuzz the public calls with libFuzzer: `peekJ2k`, `outputSize` and `decodeJ2k`, on any bytes and
+## any options. The first bytes of the input choose every option, when a decode is stopped, and how
+## long the buffer is; the rest is the file. A decode goes into two buffers of other contents: it
+## writes the same whole output to both, or changes neither.
 ##
 ## Build and run from the project root:
-##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
+##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
 ##     --debugger:native --passC:-fsanitize=fuzzer,address,undefined \
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fcalls.nim
 ##   mkdir corpus
-##   for f in tests/fixtures/*.j[p2]*; do
+##   for f in tests/fixtures/*.j[p2]* tests/fuzz/seeds/fcalls/*; do
 ##     (head -c 24 /dev/zero; cat "$f") > corpus/$(basename "$f")
 ##   done
 ##   bin/fcalls -max_len=4096 -max_total_time=60 corpus
-## 24 zero bytes are the default options.
+## A release build keeps every check on, and runs many times as many inputs as a debug one.
+## 24 zero bytes are the default options, no stop, and a buffer as long as the output. The files in
+## seeds/fcalls are what none of the reference pictures is: one with a colour profile, and a JPX
+## file that is refused for a box behind its codestream, with another height in its ihdr box than
+## in SIZ.
 
 import nimJPEG2000io
 
 const
   OptionBytes = 24
   Room = 1 shl 20 ## More than any list a peek makes of an input of a few thousand bytes.
+  # What a decode may take at most here, so that no single input takes long.
+  DecodeBytes = 32'i64 shl 20
+  DecodeSamples = 1'i64 shl 20
+  DecodeWork = 1'i64 shl 24
 
 proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
 
@@ -93,6 +103,63 @@ proc check(r: J2kResult, options: J2kOptions, fileLen: int) {.raises: [].} =
     doAssert int64(size) == info.output.width * info.output.height * info.pixelStride,
       "the two calls differ"
 
+func atMost(limit, most: int64): int64 =
+  ## A limit of zero is the default one, which is larger. A negative one stays.
+  if limit == 0 or limit > most: most else: limit
+
+proc decodeInto(
+    decoder: var J2kDecoder,
+    file: openArray[byte],
+    options: J2kOptions,
+    stopAt: int,
+    dst: var seq[byte],
+): J2kResult {.raises: [].} =
+  ## Stops at question `stopAt`, or never for zero.
+  var asked = 0
+  var asking = options
+  asking.stop = proc(): bool {.gcsafe, raises: [].} =
+    inc asked
+    doAssert stopAt == 0 or asked <= stopAt, "asked again after it said true"
+    result = asked == stopAt
+  result = decoder.decodeJ2k(file, dst, asking)
+  doAssert (result.status == j2Stopped) == (stopAt > 0 and asked == stopAt)
+
+proc checkDecode(
+    file: openArray[byte], options: J2kOptions, stopAt, longer: int
+) {.raises: [].} =
+  ## With an odd `longer` the first decoder has been used before.
+  var limited = options
+  limited.maxBytes = atMost(options.maxBytes, DecodeBytes)
+  limited.maxSamples = atMost(options.maxSamples, DecodeSamples)
+  limited.maxWork = atMost(options.maxWork, DecodeWork)
+  let peek = peekJ2k(file, limited)
+  let size = outputSize(peek.info, limited)
+  var
+    used, fresh: J2kDecoder
+    a = newSeq[byte](max(size + longer, 0))
+    b = newSeq[byte](a.len)
+  if (longer and 1) == 1:
+    discard used.decodeInto(file, limited, 0, a)
+  for i in 0 ..< a.len:
+    a[i] = 0xA5
+    b[i] = 0x5A
+  let r = used.decodeInto(file, limited, stopAt, a)
+  let again = fresh.decodeInto(file, limited, stopAt, b)
+  doAssert r == again and r.info == peek.info
+  doAssert r.written == 0 or r.written == size
+  for i in 0 ..< a.len:
+    if i < r.written:
+      doAssert a[i] == b[i], "older than the call"
+    else:
+      doAssert a[i] == 0xA5 and b[i] == 0x5A, "changed though not written"
+  if peek.status notin {j2Ok, j2CutData, j2BadHeader}:
+    doAssert r == peek
+  elif a.len >= size:
+    doAssert r.status in
+      {peek.status, j2CutData, j2BadPacket, j2DamagedData, j2LimitReached, j2Stopped}
+  if r.status in {j2LimitReached, j2Stopped, j2BufferTooSmall}:
+    doAssert r.written == 0
+
 proc exercise(data: openArray[byte]) {.raises: [].} =
   if data.len >= OptionBytes:
     let options = optionsOf(data)
@@ -104,12 +171,21 @@ proc exercise(data: openArray[byte]) {.raises: [].} =
     little.maxBytes = Room
     if options.maxBytes == 0 and r.ok:
       doAssert peekJ2k(file, little).status in {j2Ok, j2LimitReached}
-    # A shorter file never tells more of the picture's own header than the whole one.
+    # A shorter file never tells more of the picture's own header than the whole one. There are
+    # components once SIZ was read. A JPX file can be refused for a box behind its codestream
+    # before that, and its half not: then the size is that of the ihdr box, which can differ.
     let halfLen = file.len div 2
     let half = peekJ2k(file.toOpenArray(0, halfLen - 1), options)
     check(half, options, halfLen)
-    if half.info.components.len > 0:
+    if half.info.components.len > 0 and r.info.components.len > 0:
       doAssert half.info.image == r.info.image
+    # From zero bytes: never stopped, and a buffer of the output's length.
+    checkDecode(
+      file,
+      options,
+      int(data[21]) + 256 * int(data[22] and 3),
+      int(cast[int8](data[23])),
+    )
 
 proc testOneInput(
     data: ptr UncheckedArray[byte], len: int
