@@ -11,6 +11,8 @@
 ## swapped or rounded down, with the region left unclipped to the tile, with several tiles
 ## let through, and with a bad spacing let through by `tileComponent`. The test of spacings across
 ## `plan` and `pixels.refusal` was seen to fail with each channel's spacing compared with channel 0.
+## The test of regions of interest was seen to fail without the refusal of a shift, without that of
+## a style of Part 2, and with a region without a shift refused.
 ## The test of a hand-built reduction was seen to fail with that check of `tileComponent` removed.
 ## `testTransformWavelets` was seen to fail with the comparison of the three components'
 ## transforms taken out of `checkComponents`, and with the fourth component compared too.
@@ -682,6 +684,50 @@ proc testTransformWavelets() =
       cocSegments(2, usual, blockSize = 5)
     doAssert planStatus(unlike) == j2Ok, "one wavelet, other settings: " & $usual
 
+proc testRegionsOfInterest() =
+  # Nothing here undoes a shift yet, so that no component with one gets a plan, whatever part of
+  # the picture is asked for.
+  let image = rect(0, 0, 16, 16)
+  let canvas = oneTile(image, components = 3)
+  func withRegion(region: Region): CodingSet =
+    result = styled(coding(1, wave53))
+    result.main.regions = @[ComponentRegion(id: 2, region: region)]
+
+  for shift in [1'u8, 37, 255]:
+    checkRefused(canvas, withRegion(Region(shift: shift)), j2fRgn)
+  let other = Region(kind: regionPart2, kindId: 1)
+  checkRefused(canvas, withRegion(other), j2fPart2AnnexL)
+  doAssert status(
+    canvas, withRegion(Region(shift: 1)), request(image, rect(3, 3, 4, 4), reduce = 1)
+  ) == j2UnsupportedFeature
+  doAssert status(canvas, withRegion(Region())) == j2Ok, "No shift, nothing to undo"
+
+  # Each tile is asked with its own settings: tile 1 takes the region away, tile 2 brings one.
+  var tiled = canvas
+  tiled.tileWidth = 4
+  var styles = withRegion(Region(shift: 9))
+  for (tile, component, shift) in [(1, 2, 0), (2, 0, 5)]:
+    let region =
+      ComponentRegion(id: uint16(component), region: Region(shift: uint8(shift)))
+    styles.tiles.add TileCoding(
+      id: uint16(tile), header: CodingHeader(regions: @[region])
+    )
+  let wanted = Plan(region: image)
+  for tile in 0 .. 3:
+    for component in 0 .. 2:
+      var budget = budgetOf(Unlimited)
+      var tc: TileComponent
+      var feature: J2kFeature
+      let got =
+        wanted.tileComponent(tiled, styles, tile, component, budget, tc, feature)
+      let shifted = (component == 2 and tile != 1) or (component == 0 and tile == 2)
+      let message = "tile " & $tile & ", component " & $component
+      if shifted:
+        doAssert got == j2UnsupportedFeature and feature == j2fRgn, message
+        doAssert tc == TileComponent(), message & ": a refused one was given"
+      else:
+        doAssert got == j2Ok, message
+
 proc testOrderOfOutcomes() =
   # Each picture has two things wrong, and the one that `plan` promises to tell first wins.
   let image = rect(0, 0, 16, 16)
@@ -779,5 +825,6 @@ testHandBuiltReduction()
 testSourceLimits()
 testBadHeaders()
 testRefusals()
+testRegionsOfInterest()
 testOrderOfOutcomes()
 testQueries()

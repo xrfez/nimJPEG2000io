@@ -1,5 +1,5 @@
-## Reads the coding and quantisation settings of COD, COC, QCD and QCC, and resolves the style of
-## one tile-component from them.
+## Reads the coding and quantisation settings of COD, COC, QCD and QCC and the regions of interest
+## of RGN, and resolves the style of one tile-component from them.
 ## Every value the standard allows is read, including ones no decoder here handles yet. A value
 ## T.800 reserves returns `j2BadHeader`, unless the file signals the extension it belongs to:
 ## then it is kept under an enum value of its own, with the number as signalled beside it.
@@ -30,6 +30,12 @@ type
     quantDerived
     quantExpounded
     quantPart2
+
+  RegionKind* = enum
+    ## The styles of a region of interest. T.800 Table A.25 gives zero to the first and reserves
+    ## all other numbers.
+    regionMaxshift
+    regionPart2
 
   ComponentTransform* = enum
     ## COD signals one of the first three, numbered in the standard's order (T.800 Table
@@ -109,6 +115,20 @@ type
     id*: uint16
     quant*: Quantisation
 
+  Region* = object
+    ## How the coefficients of a region of interest stand above the others. The zero value is
+    ## that of a component without a region.
+    kind*: RegionKind
+    kindId*: uint8 ## The signalled style number.
+    shift*: uint8
+      ## The scaling value s of T.800 H.1, in bit-planes. Zero changes nothing. Always zero for
+      ## `regionPart2`, which is a region all the same.
+    values*: Span ## The unread parameters of a `regionPart2` marker.
+
+  ComponentRegion* = object ## The region of interest of one component, from an RGN.
+    id*: uint16
+    region*: Region
+
   CodingHeader* = object ## Defaults and sparse component overrides in one header.
     hasCod*: bool
     cod*: Cod
@@ -118,7 +138,8 @@ type
       ## In the order of the file until `finish`, then in ascending order of id, one entry an id.
       ## `resolve` relies on it.
     quants*: seq[ComponentQuant] ## Ordered as `codings`.
-    charged: int64 ## Bytes charged for the two lists.
+    regions*: seq[ComponentRegion] ## Ordered as `codings`.
+    charged: int64 ## Bytes charged for the three lists.
 
   TileCoding* = object ## Overrides from the first tile-part header of the tile.
     id*: uint16
@@ -134,6 +155,8 @@ type
     coding*: CodingParams
     transform*: ComponentTransform ## Effective MCT for this component.
     quant*: Quantisation ## One step for each sub-band, derived steps written out.
+    region*: Region
+      ## The region of interest, whose shift stands on top of the bit-planes that `quant` gives.
 
 proc reserve*[T](
     list: var seq[T], budget: var Budget, charged: var int64
@@ -317,7 +340,7 @@ proc readCod*(
 proc readComponent(
     cursor: var Cursor, data: openArray[byte], components: int, id: var uint16
 ): J2kStatus {.raises: [].} =
-  # T.800 Tables A.22 and A.31.
+  # T.800 Tables A.22, A.24 and A.31.
   if components < WideComponents:
     var narrow: uint8
     result = cursor.readU8(data, narrow)
@@ -457,9 +480,58 @@ proc readQcc*(
         if result == j2Ok:
           header.quants.add fresh
 
-func hasSettings*(header: CodingHeader): bool {.raises: [].} =
-  ## Whether a COD, COC, QCD or QCC was read into the header.
+proc readRegion(
+    cursor: var Cursor,
+    data: openArray[byte],
+    extensions: set[CodingExtension],
+    region: var Region,
+): J2kStatus {.raises: [].} =
+  # T.800 Tables A.24 to A.26. A segment without the style reads as style 0 without a shift,
+  # which is refused.
+  var id: uint8
+  discard cursor.readU8(data, id)
+  region = Region(kind: RegionKind(min(id, uint8(regionPart2))), kindId: id)
+  if region.kind == regionMaxshift:
+    if cursor.remaining != 1:
+      result = j2BadHeader
+    else:
+      result = cursor.readU8(data, region.shift)
+  elif extPart2 in extensions:
+    result = cursor.take(cursor.remaining, region.values)
+  else:
+    result = j2BadHeader
+
+proc readRgn*(
+    data: openArray[byte],
+    span: Span,
+    components: int,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    header: var CodingHeader,
+): J2kStatus {.raises: [].} =
+  ## Reads Lrgn and its parameters and appends them to `header.regions`. T.800 reserves every
+  ## style but Maxshift: another is `j2BadHeader`, unless the file signals Part 2, and then kept
+  ## as `regionPart2`. All else is as in `readCoc`.
+  var cursor: Cursor
+  result = openSegment(data, span, budget, cursor)
+  if result == j2Ok:
+    var fresh: ComponentRegion
+    result = readComponent(cursor, data, components, fresh.id)
+    if result == j2Ok:
+      result = readRegion(cursor, data, extensions, fresh.region)
+      if result == j2Ok:
+        result = header.regions.reserve(budget, header.charged)
+        if result == j2Ok:
+          header.regions.add fresh
+
+func hasStyles*(header: CodingHeader): bool {.raises: [].} =
+  ## Whether a COD, COC, QCD or QCC was read into the header: those that CAP changes the reading
+  ## of.
   header.hasCod or header.hasQuant or header.codings.len > 0 or header.quants.len > 0
+
+func hasSettings*(header: CodingHeader): bool {.raises: [].} =
+  ## Whether a COD, COC, QCD, QCC or RGN was read into the header.
+  header.hasStyles or header.regions.len > 0
 
 func overrideBytes*(header: CodingHeader): int64 {.raises: [].} =
   ## The memory that `release` gives back for the settings of single components. Zero once
@@ -479,6 +551,7 @@ proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises:
   if result == j2Ok:
     header.codings = @[]
     header.quants = @[]
+    header.regions = @[]
     header.charged = 0
 
 proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
@@ -493,12 +566,14 @@ proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: []
 proc finish*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
   ## Puts the component settings of a header that was read to its end into the order `resolve`
   ## relies on. Lists that are in order cost no work, others n log n units for n entries.
-  ## Returns `j2BadHeader` for a component with two COC or two QCC (T.800 A.6.2 and A.6.5), and
-  ## `j2LimitReached` when the budget lacks the work or the memory to sort. Both lists are then
-  ## released: out of order they would be read as if some were not there.
+  ## Returns `j2BadHeader` for a component with two COC, two QCC or two RGN (T.800 A.6.2, A.6.5
+  ## and A.6.3), and `j2LimitReached` when the budget lacks the work or the memory to sort. All
+  ## lists are then released: out of order they would be read as if some were not there.
   result = header.codings.putInOrder(budget)
   if result == j2Ok:
     result = header.quants.putInOrder(budget)
+  if result == j2Ok:
+    result = header.regions.putInOrder(budget)
   if result != j2Ok:
     discard header.release(budget)
 
@@ -526,7 +601,7 @@ proc findOverride[T](
 proc apply(
     header: CodingHeader, component: uint16, budget: var Budget, style: var Style
 ): J2kStatus {.raises: [].} =
-  # T.800 A.6.1, A.6.2, A.6.4 and A.6.5: each component override beats its header's default.
+  # T.800 A.6.1 to A.6.5: each component override beats its header's default.
   if header.hasCod:
     style.packets = header.cod.packets
     style.coding = header.cod.coding
@@ -539,8 +614,12 @@ proc apply(
     if index >= 0:
       style.coding = header.codings[index].coding
     result = findOverride(header.quants, component, budget, index)
-    if result == j2Ok and index >= 0:
+  if result == j2Ok:
+    if index >= 0:
       style.quant = header.quants[index].quant
+    result = findOverride(header.regions, component, budget, index)
+  if result == j2Ok and index >= 0:
+    style.region = header.regions[index].region
 
 func componentTransform(
     style: Style, component: uint16
@@ -611,7 +690,8 @@ proc resolve*(
     styles: CodingSet, tile, component: uint16, budget: var Budget, style: var Style
 ): J2kStatus {.raises: [].} =
   ## Resolves coding and quantisation, each on its own, in the order tile component, tile
-  ## default, main component, main default.
+  ## default, main component, main default, and the region of interest in the order tile, main
+  ## header, none. A region is not refused here: whoever decodes has to look at `Style.region`.
   ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
   ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than

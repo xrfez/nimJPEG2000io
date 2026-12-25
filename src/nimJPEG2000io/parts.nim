@@ -6,8 +6,8 @@ import ./[budget, coding, grid, markers, source, types]
 
 const
   PartsUnsupportedFeatures* = {
-    j2fRgn, j2fPoc, j2fPpt, j2fPart2AnnexA, j2fPart2AnnexB, j2fPart2AnnexE,
-    j2fPart2AnnexF, j2fPart2AnnexH, j2fPart2AnnexJ, j2fPart2AnnexK,
+    j2fPoc, j2fPpt, j2fPart2AnnexA, j2fPart2AnnexB, j2fPart2AnnexE, j2fPart2AnnexF,
+    j2fPart2AnnexH, j2fPart2AnnexJ, j2fPart2AnnexK,
   }
     ## What the header of a tile-part can name and `readParts` refuses. Those of Part 2 are the
     ## ones `part2Feature` gives. More than one tile or part is not refused here.
@@ -264,7 +264,9 @@ proc collect(
         data, segment.content, picture.components, picture.extensions, budget, own
       )
     of MarkerRgn:
-      index.refuse(part, j2fRgn, segment.marker)
+      result = readRgn(
+        data, segment.content, picture.components, picture.extensions, budget, own
+      )
     of MarkerPoc:
       index.refuse(part, j2fPoc, segment.marker)
     of MarkerPpt:
@@ -447,8 +449,9 @@ proc readParts*(
 ): J2kStatus {.raises: [].} =
   ## Walks the tile-parts of the codestream in `span` and fills `index` anew; `release` comes
   ## first when it is filled already. `canvas` and `header` are those `readMainHeader` filled from
-  ## the same span, with the first SOT reached. The COD, COC, QCD and QCC of a tile go to
-  ## `styles.tiles`, which is filled anew in ascending order of tile; `styles.main` stays.
+  ## the same span, with the first SOT reached. The COD, COC, QCD, QCC and RGN of a tile go to
+  ## `styles.tiles`, which is filled anew in ascending order of tile; `styles.main` stays. A region
+  ## of interest is not refused here: `resolve` tells it, and `tileComponent` refuses it.
   ##
   ## `index.decodable` tells which tiles can be decoded, whatever the status is, and
   ## `TileParts.usable` how much of the others. A damaged part costs its tile that part and those
@@ -468,8 +471,7 @@ proc readParts*(
   ## - TNsot is zero in every part, and a part that is not the last has a Psot of zero: the parts
   ##   behind it count as its data;
   ## - TNsot is zero in every part, and the file ends exactly behind one of them;
-  ## - the last part has a Psot of zero, and its data is cut: `partCut in flags` is
-  ##   false for it.
+  ## - the last part has a Psot of zero, and its data is cut: `partCut in flags` is false for it.
   ##
   ## Returns the status of the first fault, and `index.marker` is its marker. It stays even if a
   ## later part is cut or damaged, the walk meets a limit or the styles cannot be sorted.
@@ -479,16 +481,16 @@ proc readParts*(
   ##   a tile has no part or fewer than announced, with EOC or without;
   ## - `j2BadHeader` for an illegal value, a marker out of place, a header longer than its part,
   ##   bytes between two parts, a canvas without tiles, a tile the canvas does not have, and part
-  ##   numbers that do not count up from zero or pass the number announced. A second COC or QCC
-  ##   for one component shows only at the header's end: `index.marker` is then SOD;
+  ##   numbers that do not count up from zero or pass the number announced. A second COC, QCC
+  ##   or RGN for one component shows only at the header's end: `index.marker` is then SOD;
   ## - `j2InvalidRequest` for a span with a negative offset or length, when `header.sot` is not
   ##   behind the span's first byte or is past its end, and for an `index` that still holds the
   ##   charge of a call before, which leaves `index`, `styles` and the budget as they were;
   ## - `j2LimitReached` when the budget lacks the work, one unit a marker, the bytes of COD, COC,
-  ##   QCD and QCC, what `finish` takes and n log n units for the styles of n tiles in disorder,
-  ##   or the memory for the parts found and the styles of tiles. When it lacks what sorting those
-  ##   styles takes, `styles.tiles` is empty, and the tiles they belong to have `stylesLost` set,
-  ##   also when a fault before gives the status.
+  ##   QCD, QCC and RGN, what `finish` takes and n log n units for the styles of n tiles in
+  ##   disorder, or the memory for the parts found and the styles of tiles. When it lacks what
+  ##   sorting those styles takes, `styles.tiles` is empty, and the tiles they belong to have
+  ##   `stylesLost` set, also when a fault before gives the status.
   ##
   ## The memory stays charged until `release`, on success and on failure alike.
   if index.charged != 0:

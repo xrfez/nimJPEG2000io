@@ -11,7 +11,7 @@ const
   BadCod* = @[0xFF'u8, 0x52, 0, 12, 0, 5, 0, 1, 0, 1, 4, 4, 0, 1]
     ## Has a progression that does not exist.
   Com* = @[0xFF'u8, 0x64, 0, 5, 0, 1, 0x41]
-  Rgn* = @[0xFF'u8, 0x5E, 0, 3, 0] ## A feature that is refused by name.
+  Poc* = @[0xFF'u8, 0x5F, 0, 3, 0] ## A feature that is refused by name.
   Lead* = @[0xFF'u8, 0x4F] ## Stands for the main header.
   Ample* = 100_000_000'i64 ## A limit that nothing here reaches.
 
@@ -87,6 +87,10 @@ func coc*(component, width: int): seq[byte] =
 func qcc*(component, exponent: int): seq[byte] =
   ## One reversible step, for less than 257 components.
   segment(0xFF5D, @[byte(component), 0, byte(exponent shl 3)])
+
+func rgn*(component, shift: int): seq[byte] =
+  ## A region of interest, for less than 257 components.
+  segment(0xFF5E, @[byte(component), 0, byte(shift)])
 
 func sot*(tile: int, length: int64, number, count: int): seq[byte] =
   segment(0xFF90, u16(tile) & u32(length) & @[byte(number), byte(count)])

@@ -17,17 +17,20 @@
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
+## `ownRegions` and `regionPictures` were seen to fail with RGN refused in either header, with the
+## main header's put over the tile's, with a tile that has only an RGN left without styles, and
+## with a shift that layout.nim does not refuse.
 ## `oneOwner` was seen to fail with the charge of a tile's lists left in the tile's header too,
 ## `sortedWithinWork` with the sorting of the tiles not charged.
 ## What a damaged tile-part costs is tested in tdamage.nim.
 
 import std/[assertions, bitops, sequtils, sets]
-import nimJPEG2000io/[budget, grid, jp2, markers, parts, types]
+import nimJPEG2000io/[budget, grid, jp2, layout, markers, parts, types]
 import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 104
+  PicturesRead = 108
     ## Among them are those of several layers, of SOP and EPH and of the styles of code-blocks:
     ## no marker segment here refuses these, the packets and the coding passes do.
   RefusedPictures = {
@@ -39,10 +42,6 @@ const
     "grey53pptparts.j2k": j2fPpt,
     "grey53pptsop.j2k": j2fPpt,
     "grey53ppm.j2k": j2fPpm,
-    "grey53roiwholecomponent.j2k": j2fRgn,
-    "grey53roi.j2k": j2fRgn,
-    "grey53roitile.j2k": j2fRgn,
-    "rgb53roi.j2k": j2fRgn,
   } ## The pictures that are not read yet, each with the feature that refuses it.
 
   # T.800 J.10.
@@ -57,6 +56,13 @@ const
   DataAt = SotAt + 14
   EocAt = SotAt + 30
   PsotAt = SotAt + 6
+
+let TwoTiles = segment(
+  0xFF51,
+  u16(0) & u32(2) & u32(1) & u32(0) & u32(0) & u32(1) & u32(1) & u32(0) & u32(0) & u16(
+    3
+  ) & @[7'u8, 1, 1, 7, 1, 1, 7, 1, 1],
+) ## A SIZ of two tiles of one sample, with three components.
 
 proc readWhole(data: openArray[byte], span: Span): Outcome =
   ## Reads the main header as well.
@@ -254,8 +260,8 @@ block missing:
   lacks(swallowing, 1, 1, "Psot 0 in the first of 3")
   read(Eoc, 1).expect(j2CutData, 0, 0xFFD9, "no part at all")
   # A refusal, a bad value and a limit keep their own status.
-  let refusal = part(0, 0, 2, header = Rgn)
-  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF5E, "refused and lacking")
+  let refusal = part(0, 0, 2, header = Poc)
+  read(refusal & Eoc).expect(j2UnsupportedFeature, 1, 0xFF5F, "refused and lacking")
   read(part(0, 0, 2) & part(0, 0, 2)).expect(j2BadHeader, 1, 0xFF90, "bad and lacking")
   read(part(0, 0, 2) & Eoc, work = 1).expect(j2LimitReached, 0, 0, "limit and lacking")
 
@@ -412,7 +418,6 @@ proc refused(r: Outcome, feature: J2kFeature, marker, parts: int, message: strin
 block notBuiltYet:
   var named: set[J2kFeature]
   for (code, feature) in {
-    0xFF5E: j2fRgn,
     0xFF5F: j2fPoc,
     0xFF61: j2fPpt,
     0xFF5A: j2fPart2AnnexA,
@@ -437,7 +442,7 @@ block notBuiltYet:
     refused(read(start & part(2, 0, 1)[0 .. 12]), feature, code, 2, "refusal, then cut")
     refused(read(start & part(2, 0, 1), work = 5), feature, code, 2, "then a limit")
     # The first one names the stream.
-    let more = part(2, 0, 1, header = Rgn & segment(0xFF76, @[]))
+    let more = part(2, 0, 1, header = Poc & segment(0xFF76, @[]))
     refused(read(start & more & Eoc), feature, code, 3, "two refusals")
   doAssert named == PartsUnsupportedFeatures, "a name nothing refuses"
   # What may come in a later part of a tile.
@@ -511,7 +516,7 @@ block ownStyles:
       elif code == 0xFF5D:
         qcc(0, 4)
       else:
-        segment(code, @[0'u8, 0, 0])
+        rgn(0, 7)
     read(part(0, 0, 2) & part(0, 1, 2, header = late) & Eoc).expect(
       j2BadHeader, 2, code, "in the second part"
     )
@@ -539,11 +544,6 @@ block ownSettings:
   func qcd(level: int): seq[byte] =
     segment(0xFF5C, @[0'u8, byte(level shl 3)])
 
-  let siz = segment(
-    0xFF51,
-    u16(0) & u32(2) & u32(1) & u32(0) & u32(0) & u32(1) & u32(1) & u32(0) & u32(0) &
-      u16(3) & @[7'u8, 1, 1, 7, 1, 1, 7, 1, 1],
-  )
   for present in 0 .. 63:
     func settings(first, second, level: int): seq[byte] =
       ## The COC and QCC whose bits are set, each before that of a component of a lower number.
@@ -559,7 +559,7 @@ block ownSettings:
       own = qcd(3) & own
     let main = settings(16, 32, 2) & qcd(1) & cod(1)
     let data =
-      u16(0xFF4F) & siz & main & part(1, 0, 1, header = own) & part(0, 0, 1) & Eoc
+      u16(0xFF4F) & TwoTiles & main & part(1, 0, 1, header = own) & part(0, 0, 1) & Eoc
     var budget: Budget
     doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
     var
@@ -594,18 +594,79 @@ block ownSettings:
     doAssert release(styles.main, budget) == j2Ok
     doAssert budget.left(costMemory, Ample) == Ample - 3 * sizeof(Component), message
 
+block ownRegions:
+  # T.800 A.6.3: the RGN of a tile beats the main header's for its component, also with no shift.
+  # Every mix of the two for component 1, each beside those of other components.
+  const None = -1
+  for inMain in [None, 0, 1, 37, 255]:
+    for inTile in [None, 0, 1, 14, 255]:
+      for beside in [false, true]:
+        func regions(shift, other: int): seq[byte] =
+          if beside:
+            result.add rgn(2, other)
+          if shift != None:
+            result.add rgn(1, shift)
+
+        let
+          own = regions(inTile, 99)
+          data =
+            u16(0xFF4F) & TwoTiles & regions(inMain, 88) & Qcd & Cod &
+            part(1, 0, 1, header = own) & part(0, 0, 1) & Eoc
+          span = Span(len: data.len)
+          message = "main " & $inMain & ", tile " & $inTile
+        var budget: Budget
+        doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+        var
+          canvas: Canvas
+          styles: CodingSet
+          header: MainHeader
+          index: PartIndex
+        doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok,
+          message
+        doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok,
+          message
+        doAssert styles.tiles.len == ord(own.len > 0), message & ": the tile's RGN lost"
+        for tile in [0, 1]:
+          for component in 0 .. 2:
+            let shift =
+              case component
+              of 0:
+                0
+              of 1:
+                if tile == 1 and inTile != None:
+                  inTile
+                else:
+                  max(inMain, 0)
+              else:
+                if not beside:
+                  0
+                elif tile == 1:
+                  99
+                else:
+                  88
+            var style: Style
+            doAssert resolve(styles, uint16(tile), uint16(component), budget, style) ==
+              j2Ok
+            doAssert style.region == Region(shift: uint8(shift)),
+              message & ": " & $style.region & " in component " & $component
+        doAssert release(index, styles, budget) == j2Ok
+        doAssert release(styles.main, budget) == j2Ok
+        doAssert budget.left(costMemory, Ample) == Ample - 3 * sizeof(Component)
+
 block ownSettingsInMemory:
   const Bare = int64(sizeof(Part) + sizeof(TileParts))
-  let settings = coc(2, 4) & coc(0, 5) & qcc(1, 6)
+  let settings = coc(2, 4) & coc(0, 5) & qcc(1, 6) & rgn(2, 7) & rgn(1, 0)
   let own = part(0, 0, 1, header = settings) & Eoc
   let held =
-    Bare + sizeof(TileCoding) + 2 * sizeof(ComponentCoding) + sizeof(ComponentQuant)
+    Bare + sizeof(TileCoding) + 2 * sizeof(ComponentCoding) + sizeof(ComponentQuant) +
+    2 * sizeof(ComponentRegion)
   let r = read(own, 1, components = 3)
   r.expect(j2Ok, 1, 0xFFD9, "settings alone")
   doAssert r.memory == held, "the settings take " & $r.memory
   let header = r.styles.tiles[0].header
   doAssert header.codings.mapIt(int(it.id)) == @[0, 2]
   doAssert header.quants.mapIt(int(it.id)) == @[1] and not header.hasCod
+  doAssert header.regions.mapIt((int(it.id), int(it.region.shift))) == @[(1, 0), (2, 7)]
   doAssert read(own, 1, memory = held, components = 3).status == j2Ok
   for memory in 0 ..< held:
     let short = read(own, 1, memory = memory, components = 3)
@@ -669,8 +730,12 @@ block oneOwner:
   doAssert budget.left(costMemory, Ample) == Ample - Others, "given back twice"
 
 block secondSetting:
-  # T.800 A.6.2 and A.6.5: one COC and one QCC a component. A second one is found at SOD.
-  for twice in [coc(1, 4) & coc(0, 4) & coc(1, 4), qcc(1, 4) & Com & qcc(1, 5)]:
+  # T.800 A.6.2, A.6.3 and A.6.5: one COC, RGN and QCC a component. A second one is found at SOD.
+  for twice in [
+    coc(1, 4) & coc(0, 4) & coc(1, 4),
+    qcc(1, 4) & Com & qcc(1, 5),
+    rgn(1, 4) & rgn(0, 4) & rgn(1, 0),
+  ]:
     let r = read(
       part(0, 0, 1, header = twice) & part(1, 0, 1, header = coc(1, 5)) & Eoc,
       2,
@@ -681,7 +746,7 @@ block secondSetting:
   # In two headers they are two levels, not a second one.
   let apart = part(0, 0, 1, header = coc(1, 4)) & part(1, 0, 1, header = coc(1, 4))
   read(apart & Eoc, 2, components = 2).expect(j2Ok, 2, 0xFFD9, "one in each tile")
-  for (header, marker) in {coc(1, 4): 0xFF53, qcc(1, 4): 0xFF5D}:
+  for (header, marker) in {coc(1, 4): 0xFF53, qcc(1, 4): 0xFF5D, rgn(1, 4): 0xFF5E}:
     let r = read(part(0, 0, 1, header = header) & Eoc, 1)
     r.expect(j2BadHeader, 1, marker, "a component that is not there")
 
@@ -714,7 +779,7 @@ block sortedWithinMemory:
       doAssert tile.usable == 1 and tile.stylesLost == (tile.tile != 8), "lost unsaid"
   # A fault in the last tile keeps its status, and the tiles are marked all the same.
   let rest = data[0 .. ^(part(8, 0, 1).len + 1)]
-  for (header, status) in {Rgn: j2UnsupportedFeature, BadCod: j2BadHeader}:
+  for (header, status) in {Poc: j2UnsupportedFeature, BadCod: j2BadHeader}:
     let faulty = rest & part(8, 0, 1, header = header) & Eoc
     let short = read(faulty, 9, memory = enough - 1)
     doAssert short.status == status and short.styles.tiles.len == 0
@@ -758,7 +823,7 @@ block requests:
 block reusedRecords:
   var budget: Budget
   doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
-  let data = Lead & part(0, 0, 1, header = Cod & Rgn) & Eoc
+  let data = Lead & part(0, 0, 1, header = Cod & Poc) & Eoc
   let header = MainHeader(sot: Lead.len)
   var styles: CodingSet
   var index: PartIndex
@@ -767,7 +832,7 @@ block reusedRecords:
 
   let whole = Span(len: data.len)
   doAssert walk(whole) == j2UnsupportedFeature
-  doAssert index.feature == j2fRgn and styles.tiles.len == 1
+  doAssert index.feature == j2fPoc and styles.tiles.len == 1
   styles.main.hasQuant = true
   let
     before = index
@@ -782,11 +847,52 @@ block reusedRecords:
   doAssert release(index, styles, budget) == j2Ok
   doAssert budget.left(costMemory, Ample) == Ample, "memory stays charged"
   # What an index or styles hold without a charge goes.
-  index.feature = j2fRgn
+  index.feature = j2fPoc
   styles.tiles = own.tiles
   doAssert walk(Span(len: 2)) == j2InvalidRequest
   doAssert index == PartIndex(), "an old index stayed"
   doAssert styles.tiles.len == 0 and styles.main.hasQuant
+
+block regionPictures:
+  # The shifts of the four pictures with a region of interest, by tile and component, and their
+  # refusal on the way to a decode.
+  for (name, shifts) in {
+    "grey53roi": @[@[11]],
+    "grey53roiwholecomponent": @[@[12]],
+    "grey53roitile": @[@[11], @[14], @[11], @[11]],
+    "rgb53roi": @[@[0, 11, 0]],
+  }:
+    let data = reference(name & ".j2k", 0).fileBytes
+    let span = Span(len: data.len)
+    var budget: Budget
+    doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+    var
+      canvas: Canvas
+      styles: CodingSet
+      header: MainHeader
+      index: PartIndex
+    doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok, name
+    doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok, name
+    doAssert index.tiles.len == shifts.len and canvas.components.len == shifts[0].len
+    var wanted: Plan
+    var feature: J2kFeature
+    let planned = plan(canvas, styles, J2kOptions(), budget, wanted, feature)
+    doAssert planned == j2UnsupportedFeature, name
+    doAssert feature == (if shifts.len == 1: j2fRgn else: j2fMultipleTiles), name
+    for tile, own in shifts:
+      for component, shift in own:
+        let message = name & ", tile " & $tile & ", component " & $component
+        var style: Style
+        doAssert resolve(styles, uint16(tile), uint16(component), budget, style) == j2Ok
+        doAssert int(style.region.shift) == shift, message & ": " & $style.region
+        var tc: TileComponent
+        feature = default(J2kFeature)
+        let status =
+          wanted.tileComponent(canvas, styles, tile, component, budget, tc, feature)
+        if shift == 0:
+          doAssert status == j2Ok, message
+        else:
+          doAssert status == j2UnsupportedFeature and feature == j2fRgn, message
 
 block referencePictures:
   # A picture that needs a feature not built yet is refused by the name of that feature. Its

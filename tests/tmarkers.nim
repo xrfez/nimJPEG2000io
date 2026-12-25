@@ -5,6 +5,7 @@
 ## depend on Rsiz, and with a limit reached after a refusal allowed to take its place. Then with a
 ## marker of Part 2 that replaces the refusal by Rsiz only when its annex is not A, that replaces
 ## any refusal, and with every marker replacing the refusal by Rsiz.
+## `regions` was seen to fail with RGN refused, and with a CAP behind an RGN called bad.
 ## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
@@ -96,6 +97,9 @@ func coc(component: int, components = 1, style = 0): seq[byte] =
 func qcc(component, exponent: int, components = 1): seq[byte] =
   ## One reversible step.
   segment(0xFF5D, number(component, components) & @[0'u8, byte(exponent shl 3)])
+
+func rgn(component, shift: int, components = 1, style = 0): seq[byte] =
+  segment(0xFF5E, number(component, components) & @[byte(style), byte(shift)])
 
 proc expect(data: openArray[byte], status: J2kStatus, marker: int, message: string) =
   let r = read(data)
@@ -368,7 +372,7 @@ block onlyComments:
   doAssert read(Soc & Siz, work = 42).status == j2LimitReached, "SIZ was not charged"
 
 block notBuiltYet:
-  for (code, feature) in {0xFF5E: j2fRgn, 0xFF5F: j2fPoc, 0xFF60: j2fPpm}:
+  for (code, feature) in {0xFF5F: j2fPoc, 0xFF60: j2fPpm}:
     let extra = segment(code, @[0'u8, 0, 0])
     let r = refused(Soc & Siz & extra & Cod & Qcd & Sot, feature, code, "refusal")
     # The walk goes on, so that a peek can still tell the coding styles.
@@ -376,14 +380,14 @@ block notBuiltYet:
     doAssert r.header.sot == SotAt + extra.len
     discard refused(Soc & Siz & extra, feature, code, "refusal, then cut")
     discard refused(Soc & Siz & extra & Sot, feature, code, "refusal, then no COD")
-  var long = Soc & Siz & segment(0xFF5E, @[0'u8, 0, 0])
+  var long = Soc & Siz & segment(0xFF5F, @[0'u8, 0, 0])
   for i in 1 .. 1000:
     long.add Com
   let limited = read(long, work = 60)
-  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fRgn,
+  doAssert limited.status == j2UnsupportedFeature and limited.header.feature == j2fPoc,
     "a limit took the place of a refusal: " & $limited.status
-  let first = Soc & Siz & segment(0xFF5E, @[0'u8, 0, 0]) & segment(0xFF5F, @[0'u8])
-  discard refused(first & Cod & Qcd & Sot, j2fRgn, 0xFF5E, "the first refusal counts")
+  let first = Soc & Siz & segment(0xFF5F, @[0'u8, 0, 0]) & segment(0xFF60, @[0'u8])
+  discard refused(first & Cod & Qcd & Sot, j2fPoc, 0xFF5F, "the first refusal counts")
 
 block highThroughput:
   const Part15 = 0x0002_0000'u32
@@ -442,17 +446,17 @@ block partTwo:
     0xFF78: j2fPart2AnnexJ,
     0xFF79: j2fPart2AnnexH,
   }:
-    let rgn = segment(0xFF5E, @[0'u8])
+    let poc = segment(0xFF5F, @[0'u8])
     let extra = segment(code, @[0'u8, 0])
     for value in [0, 0x8000]:
       let start = Soc & rsiz(value)
       let message = "Part 2 marker, Rsiz " & $value
       discard refused(start & Cod & extra & Qcd & Sot, feature, code, message)
-      let more = extra & segment(0xFF70, @[0'u8]) & rgn
+      let more = extra & segment(0xFF70, @[0'u8]) & poc
       discard
         refused(start & more & Cod & Qcd & Sot, feature, code, message & ", first")
     discard refused(
-      Soc & Siz & rgn & extra & Cod & Qcd & Sot, j2fRgn, 0xFF5E, "RGN before Part 2"
+      Soc & Siz & poc & extra & Cod & Qcd & Sot, j2fPoc, 0xFF5F, "POC before Part 2"
     )
     var named = j2fUnspecified
     doAssert part2Feature(uint16(code), named) and named == feature, "lookup"
@@ -526,6 +530,11 @@ block componentSettings:
     segment(0xFF5D, @[0'u8]): 0xFF5D,
     coc(1, 3) & coc(1, 3): 0xFF90,
     qcc(1, 9, 3) & Com & qcc(1, 9, 3): 0xFF90,
+    rgn(3, 5, 3): 0xFF5E,
+    rgn(0, 5, 3, style = 1): 0xFF5E, # Srgn
+    segment(0xFF5E, @[0'u8, 0]): 0xFF5E,
+    segment(0xFF5E, @[0'u8, 0, 5, 0]): 0xFF5E,
+    rgn(1, 5, 3) & rgn(0, 5, 3) & rgn(1, 0, 3): 0xFF90,
   }:
     expect(Soc & siz & bad & Cod & Qcd & Sot, j2BadHeader, marker, "accepted: " & $bad)
   # They take the place of no COD or QCD.
@@ -535,10 +544,10 @@ block componentSettings:
   expect(cut[0 ..< cut.len - 1], j2CutData, 0xFF53, "cut COC")
 
   # Behind a refusal they are read on, and a header that stops early leaves them in order.
-  let rgn = segment(0xFF5E, @[0'u8, 0, 0])
+  let poc = segment(0xFF5F, @[0'u8, 0, 0])
   for tail in [Sot, @[], @[0'u8, 0]]:
-    let r = read(Soc & siz & coc(2, 3) & rgn & coc(0, 3) & Cod & Qcd & tail)
-    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fRgn
+    let r = read(Soc & siz & coc(2, 3) & poc & coc(0, 3) & Cod & Qcd & tail)
+    doAssert r.status == j2UnsupportedFeature and r.header.feature == j2fPoc
     doAssert r.styles.main.codings.mapIt(int(it.id)) == @[0, 2]
   # What CAP and Rsiz signal changes how a COC is read.
   let ht = read(
@@ -550,6 +559,30 @@ block componentSettings:
   doAssert part2.status == j2UnsupportedFeature and part2.header.marker == 0xFF51
   doAssert part2.styles.main.codings[0].coding.wavelet == wavePart2
   expect(Soc & Siz & kernel & Cod & Qcd & Sot, j2BadHeader, 0xFF53, "Part 2 unsaid")
+
+block regions:
+  # RGN beside the others, in any order, with every width of the component's number.
+  for components in [1, 3, 256, 257, 16384]:
+    let last = components - 1
+    let head = Soc & manyComponents(components)
+    for shift in [0, 1, 37, 255]:
+      let own = rgn(last, shift, components)
+      for data in [own & Cod & Qcd, Cod & Qcd & own]:
+        let r = read(head & data & Sot, memory = Ample)
+        doAssert r.status == j2Ok and r.header.marker == 0xFF90, $r.status
+        doAssert r.styles.main.regions ==
+          @[ComponentRegion(id: uint16(last), region: Region(shift: uint8(shift)))]
+        doAssert r.styles.main.codings.len == 0 and r.styles.main.quants.len == 0
+  # What CAP signals changes nothing of an RGN, so that it may stand before it.
+  let early = Soc & Siz & rgn(0, 5) & capabilities(1, 1) & Cod & Qcd & Sot
+  doAssert read(early).status == j2Ok, "CAP after RGN"
+  # A style of Part 2 is kept under its number when Rsiz says so.
+  let other = read(Soc & rsiz(0x8000) & rgn(0, 5, style = 1) & Cod & Qcd & Sot)
+  doAssert other.status == j2UnsupportedFeature and
+    other.header.feature == j2fPart2AnnexA and other.header.marker == 0xFF51
+  doAssert other.styles.main.regions[0].region.kind == regionPart2
+  # It takes the place of no COD or QCD.
+  expect(Soc & Siz & rgn(0, 5) & Sot, j2BadHeader, 0xFF90, "RGN alone")
 
 block manySettings:
   # The number of a component takes a second byte from 257 components on.
