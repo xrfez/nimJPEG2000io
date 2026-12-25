@@ -12,6 +12,9 @@
 ## `referencePictures` was also seen to fail with readable pictures refused by hand in markers.nim
 ## or parts.nim: by a name of the set it misses the count, by another, or by none
 ## (j2fUnspecified), the name.
+## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
+## refused, with the settings of a dropped header left charged, with those of a kept one not
+## counted, and without `finish`.
 ## What a damaged tile-part costs is tested in tdamage.nim.
 
 import std/[assertions, bitops, sequtils, sets]
@@ -387,8 +390,6 @@ proc refused(r: Outcome, feature: J2kFeature, marker, parts: int, message: strin
 block notBuiltYet:
   var named: set[J2kFeature]
   for (code, feature) in {
-    0xFF53: j2fCoc,
-    0xFF5D: j2fQcc,
     0xFF5E: j2fRgn,
     0xFF5F: j2fPoc,
     0xFF61: j2fPpt,
@@ -483,6 +484,10 @@ block ownStyles:
         Cod
       elif code == 0xFF5C:
         Qcd
+      elif code == 0xFF53:
+        coc(0, 4)
+      elif code == 0xFF5D:
+        qcc(0, 4)
       else:
         segment(code, @[0'u8, 0, 0])
     read(part(0, 0, 2) & part(0, 1, 2, header = late) & Eoc).expect(
@@ -502,6 +507,131 @@ block ownStyles:
   ht[12] = 0x40
   let fast = read(part(0, 0, 1, header = ht) & Eoc, 1, extensions = {extHt})
   doAssert fast.styles.tiles[0].header.cod.coding.blockCoder == blockHt
+
+block ownSettings:
+  # The settings of component 1 of 3 on four levels, all combinations of them, in a tile that
+  # has settings of its own and in one that has none.
+  func cod(level: int): seq[byte] =
+    segment(0xFF52, @[0'u8, 0, 0, byte(level), 0, 0, byte(level), 0, 0, 1])
+
+  func qcd(level: int): seq[byte] =
+    segment(0xFF5C, @[0'u8, byte(level shl 3)])
+
+  let siz = segment(
+    0xFF51,
+    u16(0) & u32(2) & u32(1) & u32(0) & u32(0) & u32(1) & u32(1) & u32(0) & u32(0) &
+      u16(3) & @[7'u8, 1, 1, 7, 1, 1, 7, 1, 1],
+  )
+  for present in 0 .. 63:
+    func settings(first, second, level: int): seq[byte] =
+      ## The COC and QCC whose bits are set, each before that of a component of a lower number.
+      if (present and first) != 0:
+        result.add coc(2, 9) & coc(1, 2 + level)
+      if (present and second) != 0:
+        result.add qcc(1, level) & qcc(0, 9)
+
+    var own = settings(1, 2, 4)
+    if (present and 4) != 0:
+      own.add cod(3)
+    if (present and 8) != 0:
+      own = qcd(3) & own
+    let main = settings(16, 32, 2) & qcd(1) & cod(1)
+    let data =
+      u16(0xFF4F) & siz & main & part(1, 0, 1, header = own) & part(0, 0, 1) & Eoc
+    var budget: Budget
+    doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
+    var
+      canvas: Canvas
+      styles: CodingSet
+      header: MainHeader
+      index: PartIndex
+    let message = "levels " & $present
+    let span = Span(len: data.len)
+    doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok, message
+    doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok,
+      message
+    for tile in [0'u16, 1]:
+      func level(coc, cod, mainCoc: int): int =
+        ## T.800 A.6.2 and A.6.5: tile COC, tile COD, main COC, main COD.
+        if tile == 1 and (present and coc) != 0:
+          4
+        elif tile == 1 and (present and cod) != 0:
+          3
+        elif (present and mainCoc) != 0:
+          2
+        else:
+          1
+
+      var style: Style
+      doAssert resolve(styles, tile, 1, budget, style) == j2Ok, message
+      doAssert int(style.coding.blockWidth) == 2 + level(1, 4, 16), message
+      doAssert int(style.quant.steps[0].exponent) == level(2, 8, 32), message
+      doAssert int(style.packets.layers) ==
+        (if tile == 1 and (present and 4) != 0: 3 else: 1), message
+    doAssert release(index, styles, budget) == j2Ok
+    doAssert release(styles.main, budget) == j2Ok
+    doAssert budget.left(costMemory, Ample) == Ample - 3 * sizeof(Component), message
+
+block ownSettingsInMemory:
+  const Bare = int64(sizeof(Part) + sizeof(TileParts))
+  let settings = coc(2, 4) & coc(0, 5) & qcc(1, 6)
+  let own = part(0, 0, 1, header = settings) & Eoc
+  let held =
+    Bare + sizeof(TileCoding) + 2 * sizeof(ComponentCoding) + sizeof(ComponentQuant)
+  let r = read(own, 1, components = 3)
+  r.expect(j2Ok, 1, 0xFFD9, "settings alone")
+  doAssert r.memory == held, "the settings take " & $r.memory
+  let header = r.styles.tiles[0].header
+  doAssert header.codings.mapIt(int(it.id)) == @[0, 2]
+  doAssert header.quants.mapIt(int(it.id)) == @[1] and not header.hasCod
+  doAssert read(own, 1, memory = held, components = 3).status == j2Ok
+  for memory in 0 ..< held:
+    let short = read(own, 1, memory = memory, components = 3)
+    doAssert short.status == j2LimitReached, "with " & $memory & " bytes"
+    doAssert short.index.parts.len == 0 and short.styles.tiles.len == 0
+  # Of a header that is dropped, whether or not the walk goes on, nothing stays charged.
+  for (tail, parts) in {part(1, 0, 1) & Eoc: 2, @[]: 0}:
+    let bad = read(part(0, 0, 1, header = settings & BadCod) & tail, 2, components = 3)
+    bad.expect(j2BadHeader, parts, 0xFF52, "settings, then damage")
+    let expected =
+      if parts == 0:
+        0'i64
+      else:
+        2 * Bare
+    doAssert bad.styles.tiles.len == 0 and bad.memory == expected,
+      "memory " & $bad.memory
+  let cut = read(own[0 ..< 12 + settings.len], 1, components = 3)
+  doAssert cut.status == j2CutData and cut.memory == 0
+  # Nor when the tiles cannot be sorted: the settings of all go.
+  var data: seq[byte]
+  for tile in countdown(7, 0):
+    data.add part(tile, 0, 1, header = settings)
+  let all = read(data, 8, components = 3)
+  let each = held - Bare
+  doAssert all.status == j2Ok and all.memory == 8 * held, "memory " & $all.memory
+  # The last part is read with 4 records of tiles and more to spare, so that only sorting them
+  # can lack memory.
+  let short =
+    read(data, 8, memory = 8 * held + 4 * sizeof(TileCoding) - 1, components = 3)
+  doAssert short.status == j2LimitReached and short.memory == 8 * Bare
+  doAssert each > 0 and short.index.tiles.allIt(it.stylesLost)
+
+block secondSetting:
+  # T.800 A.6.2 and A.6.5: one COC and one QCC a component. A second one is found at SOD.
+  for twice in [coc(1, 4) & coc(0, 4) & coc(1, 4), qcc(1, 4) & Com & qcc(1, 5)]:
+    let r = read(
+      part(0, 0, 1, header = twice) & part(1, 0, 1, header = coc(1, 5)) & Eoc,
+      2,
+      components = 2,
+    )
+    r.expect(j2BadHeader, 2, 0xFF93, "two for one component")
+    doAssert r.decodable(2) == @[1] and r.styles.tiles.mapIt(int(it.id)) == @[1]
+  # In two headers they are two levels, not a second one.
+  let apart = part(0, 0, 1, header = coc(1, 4)) & part(1, 0, 1, header = coc(1, 4))
+  read(apart & Eoc, 2, components = 2).expect(j2Ok, 2, 0xFFD9, "one in each tile")
+  for (header, marker) in {coc(1, 4): 0xFF53, qcc(1, 4): 0xFF5D}:
+    let r = read(part(0, 0, 1, header = header) & Eoc, 1)
+    r.expect(j2BadHeader, 1, marker, "a component that is not there")
 
 block sortedWithinMemory:
   # Styles of eight tiles in descending order, which takes room for four more to sort, and a

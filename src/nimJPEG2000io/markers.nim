@@ -52,10 +52,8 @@ const
   }
 
   MarkersUnsupportedFeatures* =
-    {
-      j2fCoc, j2fQcc, j2fRgn, j2fPoc, j2fPpm, j2fHighThroughput, j2fPart2AnnexA,
-      j2fUnspecified,
-    } + Part2MarkerFeatures
+    {j2fRgn, j2fPoc, j2fPpm, j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified} +
+    Part2MarkerFeatures
     ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
     ## Part 2 as Rsiz signals it and for its quantisation markers, `j2fUnspecified` for a
     ## capability of a part unknown here. A marker of Part 2 is refused whatever Rsiz says.
@@ -70,7 +68,7 @@ type
   Segment* = object ## One marker and, if it has one, its segment.
     marker*: uint16 ## The marker's two bytes, zero when none was read.
     content*: Span
-      ## From the length field to the end of the segment, as `readCod` and `readQcd` take it.
+      ## From the length field to the end of the segment, as the readers of `coding` take it.
       ## Empty for a marker without a segment.
 
   MainHeader* = object
@@ -78,7 +76,7 @@ type
     rsiz*: uint16 ## Capabilities as SIZ signals them (T.800 Table A.10).
     pcap*: uint32
       ## The parts whose capabilities CAP signals, Part 1 in the top bit. Zero without a CAP.
-    extensions*: set[CodingExtension] ## What COD and QCD are read with.
+    extensions*: set[CodingExtension] ## What COD, COC, QCD and QCC are read with.
     sot*: int64
       ## Offset of the first SOT marker in the data, zero when it was not reached.
     marker*: uint16
@@ -260,7 +258,7 @@ proc readCap(
     data: openArray[byte], content: Span, styles: CodingHeader, header: var MainHeader
 ): J2kStatus =
   # T.800 A.5.2: CAP stands before the segments whose reading depends on it.
-  if header.pcap != 0 or styles.hasCod or styles.hasQuant:
+  if header.pcap != 0 or styles.hasSettings:
     result = j2BadHeader
   else:
     var cursor: Cursor
@@ -284,6 +282,7 @@ proc readCap(
 proc collect(
     data: openArray[byte],
     segment: Segment,
+    components: int,
     budget: var Budget,
     styles: var CodingHeader,
     header: var MainHeader,
@@ -305,9 +304,11 @@ proc collect(
   of MarkerCap:
     result = readCap(data, segment.content, styles, header)
   of MarkerCoc:
-    header.refuse(j2fCoc, segment.marker)
+    result =
+      readCoc(data, segment.content, components, header.extensions, budget, styles)
   of MarkerQcc:
-    header.refuse(j2fQcc, segment.marker)
+    result =
+      readQcc(data, segment.content, components, header.extensions, budget, styles)
   of MarkerRgn:
     header.refuse(j2fRgn, segment.marker)
   of MarkerPoc:
@@ -337,6 +338,7 @@ func checkComplete(styles: CodingHeader, header: MainHeader): J2kStatus =
 proc walkSegments(
     cursor: var Cursor,
     data: openArray[byte],
+    components: int,
     budget: var Budget,
     styles: var CodingHeader,
     header: var MainHeader,
@@ -351,7 +353,7 @@ proc walkSegments(
       header.sot = start
       result = checkComplete(styles, header)
     elif result == j2Ok:
-      result = collect(data, segment, budget, styles, header)
+      result = collect(data, segment, components, budget, styles, header)
 
 proc readMainHeader*(
     data: openArray[byte],
@@ -365,21 +367,25 @@ proc readMainHeader*(
   ## and gives the place of the first tile-part in `header.sot`.
   ## All three records start empty and keep what was read when something stops the reading. The
   ## canvas is empty or valid. The memory of its components stays charged to the budget whenever
-  ## the canvas is filled, on success and on failure alike.
+  ## the canvas is filled, on success and on failure alike. So does that of `styles.main.codings`
+  ## and `styles.main.quants`, until `release` of `styles.main` returns it.
   ## The places of CAP and PRF right after SIZ (T.800 A.5.2 and A.5.3) are not enforced, but for
-  ## CAP before COD and QCD: what CAP signals changes how those two are read, while no other
-  ## reading here depends on either place.
+  ## CAP before COD, COC, QCD and QCC: what CAP signals changes how those are read, while no
+  ## other reading here depends on either place.
   ## Returns
   ## - `j2UnsupportedFeature` for a legal header that needs a feature of
   ##   `MarkersUnsupportedFeatures`, named in `header.feature`. The canvas is filled. This status
   ##   holds even if a later segment is cut, damaged or past a limit;
   ## - `j2CutData` when the span ends before the first SOT marker, also for an empty span;
-  ## - `j2BadHeader` for an illegal value or length, a marker out of place, and a missing or
-  ##   second SIZ, COD or QCD. A file that uses Part 2 without announcing it in Rsiz can get
-  ##   this status too: a COD or QCD only Part 2 allows is called bad when it stands before the
-  ##   first marker of Part 2;
+  ## - `j2BadHeader` for an illegal value or length, a marker out of place, a missing or
+  ##   second SIZ, COD or QCD, and a COC or QCC for a component that is not there or has one
+  ##   already. A second one shows only at the header's end: `header.marker` is then SOT, and
+  ##   the lists of both are empty. A file that uses Part 2 without announcing it in Rsiz can get
+  ##   this status too: a COD, COC, QCD or QCC only Part 2 allows is called bad when it stands
+  ##   before the first marker of Part 2;
   ## - `j2InvalidRequest` for a span with a negative offset or length;
-  ## - `j2LimitReached` when the budget lacks the memory for the components or the work.
+  ## - `j2LimitReached` when the budget lacks the work, or the memory for the components, for
+  ##   the settings of single ones or to sort those. In the last case their lists are empty.
   canvas = Canvas()
   styles = CodingSet()
   header = MainHeader()
@@ -388,6 +394,11 @@ proc readMainHeader*(
   if result == j2Ok:
     result = cursor.readStart(data, budget, canvas, header)
     if result == j2Ok:
-      result = cursor.walkSegments(data, budget, styles.main, header)
+      result =
+        cursor.walkSegments(data, canvas.components.len, budget, styles.main, header)
+      # Also what stopped early is left in order.
+      let finished = styles.main.finish(budget)
+      if result == j2Ok:
+        result = finished
     if header.refused:
       result = j2UnsupportedFeature

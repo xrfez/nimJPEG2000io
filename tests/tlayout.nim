@@ -120,8 +120,7 @@ proc testNoMemoryCharged() =
 proc testFewestLevels() =
   let canvas = oneTile(rect(0, 0, 1, 9), components = 3)
   var styles = styled(coding(1, wave53))
-  styles.main.components =
-    @[ComponentCoding(id: 1, hasCoding: true, coding: coding(0, wave53))]
+  styles.main.codings = @[ComponentCoding(id: 1, coding: coding(0, wave53))]
   doAssert status(canvas, styles) == j2Ok
   doAssert status(canvas, styles, J2kOptions(reduce: 1)) == j2InvalidRequest,
     "The component with the fewest levels bounds the reduction"

@@ -21,14 +21,11 @@ type Outcome* = object ## What a walk over the tile-parts gave.
   styles*: CodingSet
   memory*, work*: int64 ## What the walk left charged.
 
-func tiles*(count: int64): Canvas =
-  ## A picture of `count` tiles in a row, each of one sample.
-  Canvas(
-    image: Rect(x1: count, y1: 1),
-    tileWidth: 1,
-    tileHeight: 1,
-    components: @[Component(dx: 1, dy: 1, precision: 8)],
-  )
+func tiles*(count: int64, components = 1): Canvas =
+  ## A picture of `count` tiles in a row, each of one sample a component.
+  result = Canvas(image: Rect(x1: count, y1: 1), tileWidth: 1, tileHeight: 1)
+  for i in 1 .. components:
+    result.components.add Component(dx: 1, dy: 1, precision: 8)
 
 proc left*(budget: Budget, kind: Cost, limit: int64): int64 =
   ## The most that can still be charged.
@@ -67,11 +64,12 @@ proc read*(
     extensions: set[CodingExtension] = {},
     memory: int64 = Ample,
     work: int64 = Ample,
+    components = 1,
 ): Outcome =
   ## Reads parts made by hand behind two bytes of main header.
   let data = Lead & parts
   let header = MainHeader(sot: Lead.len, extensions: extensions)
-  read(data, Span(len: data.len), tiles(tileCount), header, memory, work)
+  read(data, Span(len: data.len), tiles(tileCount, components), header, memory, work)
 
 func u16*(value: int): seq[byte] =
   @[byte(value shr 8), byte(value and 255)]
@@ -81,6 +79,14 @@ func u32*(value: int64): seq[byte] =
 
 func segment*(code: int, body: seq[byte]): seq[byte] =
   u16(code) & u16(body.len + 2) & body
+
+func coc*(component, width: int): seq[byte] =
+  ## No levels, the 5/3 wavelet and blocks 2 ^ `width` wide, for less than 257 components.
+  segment(0xFF53, @[byte(component), 0, 0, byte(width - 2), 0, 0, 1])
+
+func qcc*(component, exponent: int): seq[byte] =
+  ## One reversible step, for less than 257 components.
+  segment(0xFF5D, @[byte(component), 0, byte(exponent shl 3)])
 
 func sot*(tile: int, length: int64, number, count: int): seq[byte] =
   segment(0xFF90, u16(tile) & u32(length) & @[byte(number), byte(count)])

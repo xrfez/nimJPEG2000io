@@ -1,17 +1,20 @@
-## Reads coding and quantisation defaults and resolves the style of one tile-component.
+## Reads the coding and quantisation settings of COD, COC, QCD and QCC, and resolves the style of
+## one tile-component from them.
 ## Every value the standard allows is read, including ones no decoder here handles yet. A value
 ## T.800 reserves returns `j2BadHeader`, unless the file signals the extension it belongs to:
 ## then it is kept under an enum value of its own, with the number as signalled beside it.
 
+import std/[algorithm, bitops]
 import ./[budget, source, types]
 
 const
   MaxLevels = 32
   MaxSteps = 1 + 3 * MaxLevels
+  WideComponents = 257 # From here on a component's number takes two bytes.
 
 type
   CodingExtension* = enum
-    ## Extensions the file signals in SIZ and CAP, which precede COD and QCD.
+    ## Extensions the file signals in SIZ and CAP, which precede the segments read here.
     extPart2 ## T.801, by the top bit of Rsiz.
     extHt ## High-throughput blocks (T.814), by CAP.
 
@@ -98,12 +101,12 @@ type
     steps*: array[MaxSteps, Step]
     values*: Span ## The unread step bytes of a `quantPart2` marker.
 
-  ComponentCoding* = object
-    ## COC and QCC overrides for one component, independently present.
+  ComponentCoding* = object ## The coding parameters of one component, from a COC.
     id*: uint16
-    hasCoding*: bool
     coding*: CodingParams
-    hasQuant*: bool
+
+  ComponentQuant* = object ## The quantisation of one component, from a QCC.
+    id*: uint16
     quant*: Quantisation
 
   CodingHeader* = object ## Defaults and sparse component overrides in one header.
@@ -111,8 +114,11 @@ type
     cod*: Cod
     hasQuant*: bool
     quant*: Quantisation
-    components*: seq[ComponentCoding]
-      ## In ascending order of id, one entry an id. `resolve` relies on it.
+    codings*: seq[ComponentCoding]
+      ## In the order of the file until `finish`, then in ascending order of id, one entry an id.
+      ## `resolve` relies on it.
+    quants*: seq[ComponentQuant] ## Ordered as `codings`.
+    charged: int64 ## Bytes charged for the two lists.
 
   TileCoding* = object ## Overrides from the first tile-part header of the tile.
     id*: uint16
@@ -128,6 +134,40 @@ type
     coding*: CodingParams
     transform*: ComponentTransform ## Effective MCT for this component.
     quant*: Quantisation ## One step for each sub-band, derived steps written out.
+
+proc reserve*[T](
+    list: var seq[T], budget: var Budget, charged: var int64
+): J2kStatus {.raises: [].} =
+  ## Makes room for one more entry, doubling the room when it is used up, and adds what `list`
+  ## then holds more than before to `charged`.
+  ## Returns `j2LimitReached` when the budget lacks the memory, and leaves `list` as it was.
+  result = j2Ok
+  if list.len == list.capacity:
+    let held = int64(list.len) * sizeof(T)
+    let room = max(1, 2 * list.len)
+    # Old and new storage are both live while the entries move.
+    result = budget.charge(costMemory, int64(room) * sizeof(T))
+    if result == j2Ok:
+      var larger = newSeqOfCap[T](room)
+      for entry in list.mitems:
+        larger.add move(entry)
+      list = move(larger)
+      charged += int64(room) * sizeof(T) - held
+      result = budget.releaseMemory(held)
+
+func byId*[T](a, b: T): int {.raises: [].} =
+  ## The order `resolve` relies on.
+  cmp(a.id, b.id)
+
+proc sortById*[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
+  ## Sorts by id. The memory is charged for as long as it takes.
+  ## Returns `j2LimitReached` when the budget lacks it, and leaves `list` as it was.
+  # `sort` merges by way of a copy of one half.
+  let copied = int64(list.len div 2) * sizeof(T)
+  result = budget.charge(costMemory, copied)
+  if result == j2Ok:
+    list.sort(byId[T])
+    result = budget.releaseMemory(copied)
 
 proc openSegment(
     data: openArray[byte], span: Span, budget: var Budget, cursor: var Cursor
@@ -269,6 +309,58 @@ proc readCod*(
           header.cod = cod
           header.hasCod = true
 
+proc readComponent(
+    cursor: var Cursor, data: openArray[byte], components: int, id: var uint16
+): J2kStatus {.raises: [].} =
+  # T.800 Tables A.22 and A.31.
+  if components < WideComponents:
+    var narrow: uint8
+    result = cursor.readU8(data, narrow)
+    id = narrow
+  else:
+    result = cursor.readU16(data, id)
+  # The segment has the length it says, so that a number cut short is a wrong length.
+  if result != j2Ok or int(id) >= components:
+    result = j2BadHeader
+
+proc readCoc*(
+    data: openArray[byte],
+    span: Span,
+    components: int,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    header: var CodingHeader,
+): J2kStatus {.raises: [].} =
+  ## Reads Lcoc and its parameters and appends them to `header.codings`, which `finish` puts in
+  ## order. `span` starts after the marker code and ends with the segment, `components` is the
+  ## number of components in SIZ.
+  ## Returns `j2CutData` when `span` or Lcoc passes the end of the bytes given,
+  ## `j2LimitReached` when the budget lacks the work or the memory for one more entry, and
+  ## `j2BadHeader` for an illegal value or length and a component that is not there.
+  ## A failed read leaves the header unchanged. The caller tracks marker placement, and `finish`
+  ## tells a second COC for one component.
+  var cursor: Cursor
+  result = openSegment(data, span, budget, cursor)
+  if result == j2Ok:
+    var fresh: ComponentCoding
+    result = readComponent(cursor, data, components, fresh.id)
+    if result == j2Ok:
+      # Scoc and the fixed part of SPcoc. The reads up to the precincts rely on it.
+      if cursor.remaining < 6:
+        result = j2BadHeader
+      else:
+        var flags: uint8
+        discard cursor.readU8(data, flags)
+        # T.800 Table A.23 reserves every other value, unlike Table A.13.
+        if flags > 1:
+          result = j2BadHeader
+        else:
+          result = readCoding(cursor, data, flags == 1, extensions, fresh.coding)
+          if result == j2Ok:
+            result = header.codings.reserve(budget, header.charged)
+            if result == j2Ok:
+              header.codings.add fresh
+
 proc readSteps(
     cursor: var Cursor, data: openArray[byte], quant: var Quantisation
 ): J2kStatus {.raises: [].} =
@@ -295,6 +387,27 @@ proc readSteps(
         quant.steps[i] = Step(exponent: int16(word shr 11), mantissa: word and 2047)
     result = j2Ok
 
+proc readQuant(
+    cursor: var Cursor,
+    data: openArray[byte],
+    extensions: set[CodingExtension],
+    quant: var Quantisation,
+): J2kStatus {.raises: [].} =
+  # T.800 Table A.28. A segment without the style reads as style 0 without steps, which is
+  # refused.
+  var flags: uint8
+  discard cursor.readU8(data, flags)
+  let id = flags and 31
+  quant = Quantisation(
+    kind: Quantiser(min(id, uint8(quantPart2))), kindId: id, guardBits: flags shr 5
+  )
+  if quant.kind != quantPart2:
+    result = readSteps(cursor, data, quant)
+  elif extPart2 in extensions:
+    result = cursor.take(cursor.remaining, quant.values)
+  else:
+    result = j2BadHeader
+
 proc readQcd*(
     data: openArray[byte],
     span: Span,
@@ -311,22 +424,75 @@ proc readQcd*(
   var cursor: Cursor
   result = openSegment(data, span, budget, cursor)
   if result == j2Ok:
-    # T.800 Table A.28. A segment without Sqcd reads as style 0 without steps, which is refused.
-    var flags: uint8
-    discard cursor.readU8(data, flags)
-    let id = flags and 31
-    var quant = Quantisation(
-      kind: Quantiser(min(id, uint8(quantPart2))), kindId: id, guardBits: flags shr 5
-    )
-    if quant.kind != quantPart2:
-      result = readSteps(cursor, data, quant)
-    elif extPart2 in extensions:
-      result = cursor.take(cursor.remaining, quant.values)
-    else:
-      result = j2BadHeader
+    var quant: Quantisation
+    result = readQuant(cursor, data, extensions, quant)
     if result == j2Ok:
       header.quant = quant
       header.hasQuant = true
+
+proc readQcc*(
+    data: openArray[byte],
+    span: Span,
+    components: int,
+    extensions: set[CodingExtension],
+    budget: var Budget,
+    header: var CodingHeader,
+): J2kStatus {.raises: [].} =
+  ## Reads Lqcc and its parameters and appends them to `header.quants`. All else is as in
+  ## `readCoc`.
+  var cursor: Cursor
+  result = openSegment(data, span, budget, cursor)
+  if result == j2Ok:
+    var fresh: ComponentQuant
+    result = readComponent(cursor, data, components, fresh.id)
+    if result == j2Ok:
+      result = readQuant(cursor, data, extensions, fresh.quant)
+      if result == j2Ok:
+        result = header.quants.reserve(budget, header.charged)
+        if result == j2Ok:
+          header.quants.add fresh
+
+func hasSettings*(header: CodingHeader): bool {.raises: [].} =
+  ## Whether a COD, COC, QCD or QCC was read into the header.
+  header.hasCod or header.hasQuant or header.codings.len > 0 or header.quants.len > 0
+
+func overrideBytes*(header: CodingHeader): int64 {.raises: [].} =
+  ## The memory charged for the settings of single components.
+  header.charged
+
+proc release*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Empties the lists of component settings and returns their charge to the budget they were
+  ## read with. COD and QCD stay.
+  result = budget.releaseMemory(header.charged)
+  if result == j2Ok:
+    header.codings = @[]
+    header.quants = @[]
+    header.charged = 0
+
+proc putInOrder[T](list: var seq[T], budget: var Budget): J2kStatus {.raises: [].} =
+  ## Sorts a list, and finds a component that has two entries.
+  result = j2Ok
+  if not list.isSorted(byId[T]):
+    let steps = int64(list.len) * (fastLog2(list.len) + 1)
+    result = budget.charge(costWork, steps)
+    if result == j2Ok:
+      result = list.sortById(budget)
+  if result == j2Ok:
+    for i in 1 ..< list.len:
+      if list[i - 1].id == list[i].id:
+        result = j2BadHeader
+
+proc finish*(header: var CodingHeader, budget: var Budget): J2kStatus {.raises: [].} =
+  ## Puts the component settings of a header that was read to its end into the order `resolve`
+  ## relies on. Lists that are in order cost no work, others n log n units for n entries.
+  ## Returns `j2BadHeader` for a component with two COC or two QCC (T.800 A.6.2 and A.6.5), and
+  ## `j2LimitReached` when the budget lacks the work or the memory to sort. Both lists are then
+  ## released: out of order they would be read as if some were not there.
+  result = header.codings.putInOrder(budget)
+  if result == j2Ok:
+    result = header.quants.putInOrder(budget)
+  if result != j2Ok:
+    discard header.release(budget)
 
 proc findOverride[T](
     records: openArray[T], id: uint16, budget: var Budget, index: var int
@@ -358,14 +524,13 @@ proc apply(
     style.quant = header.quant
 
   var index: int
-  result = findOverride(header.components, component, budget, index)
+  result = findOverride(header.codings, component, budget, index)
   if result == j2Ok:
     if index >= 0:
-      let override = header.components[index]
-      if override.hasCoding:
-        style.coding = override.coding
-      if override.hasQuant:
-        style.quant = override.quant
+      style.coding = header.codings[index].coding
+    result = findOverride(header.quants, component, budget, index)
+    if result == j2Ok and index >= 0:
+      style.quant = header.quants[index].quant
 
 func componentTransform(
     style: Style, component: uint16
