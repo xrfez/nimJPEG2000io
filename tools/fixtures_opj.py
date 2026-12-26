@@ -649,7 +649,8 @@ def write_manifest(out, lines):
             others = [l for l in f.read().splitlines() if not l.startswith("#") and l.split()[0] not in ours]
     head = [
         "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
-        "# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:",
+        "# (tools/fixtures_opj.py, the lines with a channel field, and the reduced RLCP JP2 samples).",
+        "# The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
         "# levels left out, exact or lossy, for some a channel field: the channels, separated",
         "# by ':', and for some of those the place x,y of the picture on the reference grid, at",

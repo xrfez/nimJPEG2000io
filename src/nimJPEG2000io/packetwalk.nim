@@ -7,7 +7,7 @@ type Walk* = object ## The packets to read, in order.
   order: Progression
   last: PacketBounds
     ## LRCP alone splits off the last layer, which ends at the highest wanted row.
-  inLast: bool
+  hasLast: bool
   starts*: seq[int64]
     ## With several layers, for each resolution and component the place of its first precinct
     ## in the states, laid out as the table of the packet order. Else empty.
@@ -52,31 +52,24 @@ proc startWalk*(
       resolutions: Extent(past: highestWanted(components) + 1),
       components: all,
     )
-    walk.inLast = before == 0
+    walk.hasLast = before > 0
     walk.order.startWithin(
-      if walk.inLast:
-        walk.last
-      else:
+      if walk.hasLast:
         PacketBounds(
           layers: Extent(past: before),
           resolutions: Extent(past: levels + 1),
           components: all,
         )
+      else:
+        walk.last
     )
 
 proc next*(
-    walk: var Walk,
-    budget: var Budget,
-    key: var PacketKey,
-    done: var bool,
-    rlcp: static bool,
+    walk: var Walk, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Gives the next packet in the order selected for this tile.
-  when rlcp:
-    result = walk.order.nextRlcp(budget, key, done)
-  else:
-    result = walk.order.nextLrcp(budget, key, done)
-    if result == j2Ok and done and not walk.inLast:
-      walk.inLast = true
-      walk.order.startWithin(walk.last)
-      result = walk.order.nextLrcp(budget, key, done)
+  result = walk.order.next(budget, key, done)
+  if result == j2Ok and done and walk.hasLast:
+    walk.hasLast = false
+    walk.order.startWithin(walk.last)
+    result = walk.order.next(budget, key, done)

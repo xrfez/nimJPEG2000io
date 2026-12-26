@@ -13,6 +13,7 @@
 ## when a table has it.
 ## With RLCP refused, four fewer pictures were read to the end of their tiles. Selecting
 ## the LRCP loop for an RLCP tile made rgb53rlcp.jp2 end with j2BadPacket.
+## Reversing order dispatch made rgb53layers.jp2 stop before the end of tile 0.
 
 import std/assertions
 import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, types]

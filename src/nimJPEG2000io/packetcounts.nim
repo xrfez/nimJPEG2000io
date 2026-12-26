@@ -63,8 +63,9 @@ type
   PacketCounts* = object
     ## The memory of a tile's packets that its headers give, in bytes, but for `precincts`.
     states*: int64
-      ## Tag trees and block states: of the largest precinct with one layer, with several of all
-      ## precincts, and a `PrecinctState` for each.
+      ## Tag trees and block states of the largest visited precinct with one layer. With
+      ## several layers, those of all visited precincts and a `PrecinctState` for each.
+      ## In RLCP the walk ends after all layers of the highest wanted resolution.
     precincts*: int64
       ## The precincts that have a state side by side. Zero with one layer: one state is used
       ## for all.

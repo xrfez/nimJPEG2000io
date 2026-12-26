@@ -501,7 +501,6 @@ proc walkPackets(
     blocks: var TileBlocks,
     past: var PacketPlace,
     feature: var J2kFeature,
-    rlcp: static bool,
 ): J2kStatus =
   ## Reads one packet after the other. A question that is due, by work or by the packets read,
   ## is asked between two of them.
@@ -514,7 +513,7 @@ proc walkPackets(
     packets = 0'i64
   result = startWalk(components, budget, walk, feature)
   while result == j2Ok and not done:
-    result = walk.next(budget, key, done, rlcp)
+    result = walk.next(budget, key, done)
     if result == j2Ok and not done:
       if place.offset == limit:
         spans.moveOn(place, limit)
@@ -701,13 +700,7 @@ proc readPackets*(
   if result == j2Ok:
     result = budget.charge(costMemory, counts.table)
     if result == j2Ok:
-      if components[0].style.packets.progression == progRlcp:
-        result = walkPackets(
-          data, spans, components, budget, scratch, blocks, past, feature, true
-        )
-      else:
-        result = walkPackets(
-          data, spans, components, budget, scratch, blocks, past, feature, false
-        )
+      result =
+        walkPackets(data, spans, components, budget, scratch, blocks, past, feature)
       discard budget.releaseMemory(counts.table) # Charged just above.
   scratch.hand.questions = Questions() # The callback is not kept beyond the call.

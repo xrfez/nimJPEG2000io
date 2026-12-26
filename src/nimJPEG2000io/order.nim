@@ -1,7 +1,8 @@
-## Walks the packets of a tile in the order they are coded in (T.800 B.12), one at a time.
+## Walks the packets of a tile in LRCP or RLCP order (T.800 B.12.1.1 and B.12.1.2).
 ## The caller says what there is to walk with a table of precinct counts, which the walk takes.
-## It has a row for each resolution from 0 to the tile's largest level count, and in each row
-## an entry for each component: `precincts[resolution * components + component]`.
+## It has one row per resolution through the tile's largest level count in LRCP, or through
+## the highest wanted resolution in RLCP. Each row has one entry per component, indexed by
+## `resolution * components + component`.
 ## An entry is zero where a component has no such resolution or the resolution is empty.
 
 import ./[budget, coding, grid, types]
@@ -154,7 +155,7 @@ func moveTo(progression: var Progression, entry: int64) =
         bounds.layers.past
   progression.at = at
 
-proc nextLrcp*(
+proc nextLrcp(
     progression: var Progression, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Advances an LRCP walk, with the results and charges of `next`.
@@ -193,7 +194,7 @@ func moveWithinRow(progression: var Progression, component: int64) =
       progression.at.layer = bounds.layers.first
       progression.populated = false
 
-proc nextRlcp*(
+proc nextRlcp(
     progression: var Progression, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Advances an RLCP walk, with the results and charges of `next`.
