@@ -77,7 +77,8 @@ proc planned*(
   if status == j2UnsupportedFeature:
     doAssert feature in LayoutUnsupportedFeatures, name & ": " & $feature
     refused.incl feature
-    result = @[]
+    # Assigning `@[]` here leaks the existing sequence under ASan with Nim 2.4.4.
+    result.setLen(0)
   else:
     doAssert status == j2Ok, name & ": " & $status
 
