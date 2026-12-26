@@ -1,5 +1,6 @@
-## Guard test: every Nim file is formatted as `nim fmt` leaves it (nph). As a test it only checks:
-## fix a failure with `nim fmt`, which is this program with `--write`.
+## Guard test: config.nims and every Nim file of `folders` are formatted as `nim fmt` leaves them
+## (nph). As a test it only checks: fix a failure with `nim fmt`, which is this program with
+## `--write`. The nimble file is left out: atlas.lock holds a copy of it.
 ##
 ## nph 0.7 cannot read syntax new in Nim 2.4, and skips a file whose result it cannot read back:
 ## name such a file in `unreadable`. (Its own `exclude` settings do nothing in 0.7.0.)
@@ -12,7 +13,9 @@ const
     ## Files nph cannot format, from the project's folder with `/`, and beside each why.
 
 proc nimFiles(root: string): seq[string] =
-  ## Every Nim file of the project's folders but the `unreadable` ones.
+  ## config.nims and every Nim file of `folders`, but the `unreadable` ones.
+  if "config.nims" notin unreadable:
+    result.add "config.nims"
   for folder in folders:
     for path in walkDirRec(root / folder, relative = true):
       let file = folder & "/" & path.replace('\\', '/')
