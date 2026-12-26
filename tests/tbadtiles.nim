@@ -16,6 +16,8 @@ const
   ShortQuant = "\xFF\x5C\x00\x04\x40\x40" ## One step, where one level needs four.
   BrokenQuant = "\xFF\x5C\x00\x02" ## A segment too short for any QCD.
   Canary = 0xA5'u8
+  CprlOrder = '\x04'
+    ## The order byte of COD for CPRL (T.800 Table A.16), an order that is refused.
 
 func withHeader(picture: Tiled, tile: int, header: string): Tiled =
   result = picture
@@ -95,12 +97,12 @@ proc competingStatuses() =
   let picture = mosaic([tkPlain, tkPlain, tkPlain], 3)
   var decoder: J2kDecoder
   let sound = decoder.decode(picture.toBytes)
-  var rlcp = Coding
-  rlcp[5] = '\x01'
+  var cprl = Coding
+  cprl[5] = CprlOrder
   for (bad, other) in [(0, 1), (1, 0)]:
     let damaged = picture.withHeader(bad, ShortQuant)
-    damaged.withHeader(other, rlcp).toBytes.refused(
-      j2UnsupportedFeature, feature = j2fRlcp
+    damaged.withHeader(other, cprl).toBytes.refused(
+      j2UnsupportedFeature, feature = j2fCprl
     )
     var flat = Coding
     flat[9] = '\x00'
@@ -266,12 +268,12 @@ type
 proc request(picture: Tiled, options: J2kOptions): Request =
   ## A tile is touched when a feature that is refused in it refuses the request.
   let at = picture.lead.find("\xFF\x52")
-  var rlcp = picture.lead[at ..< at + Coding.len]
-  rlcp[5] = '\x01'
+  var cprl = picture.lead[at ..< at + Coding.len]
+  cprl[5] = CprlOrder
   result = Request(options: options, sound: picture.toBytes.decode(options))
   doAssert result.sound.r.ok
   for tile in 0 .. picture.parts.high:
-    let peek = peekJ2k(picture.withHeader(tile, rlcp).toBytes, options)
+    let peek = peekJ2k(picture.withHeader(tile, cprl).toBytes, options)
     result.touched.add peek.status == j2UnsupportedFeature
 
 proc inStates(picture: Tiled, states: openArray[TileState]): Tiled =
