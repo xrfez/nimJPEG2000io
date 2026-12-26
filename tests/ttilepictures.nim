@@ -248,7 +248,7 @@ proc onlyPlanesAreHeld() =
     doAssert getOccupiedMem() == before,
       $(getOccupiedMem() - before) & " bytes beside the planes"
 
-proc main*() =
+proc main() =
   tileToPixels()
   channelsOfTheRequest()
   wrongSymbol()

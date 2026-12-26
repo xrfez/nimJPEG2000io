@@ -2,7 +2,7 @@
 ##
 ## Seen failing with each of these broken in refpics.nim: the KeyError of the lookup removed,
 ## 16-bit samples read with their bytes swapped, signed samples of 8 or of 16 bits read as
-## unsigned, subsampled channels read as interleaved, and the manifest's last field ignored.
+## unsigned, subsampled channels read as interleaved, and the manifest's channel layout ignored.
 ## Seen failing with another file in the place of one with tile-parts, precincts, changes of
 ## order or mixed depths, also one that differs in the order of its packets or in its components
 ## alone, and with another sign in the manifest for a channel of mixed53.j2k. So too with another

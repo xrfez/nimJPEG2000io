@@ -10,7 +10,7 @@ from nimJPEG2000io/parts {.all.} import addTile
 import refpics
 from packetstreams import limitsOf
 
-const Ample* = 1'i64 shl 40
+const Ample* = 1'i64 shl 40 ## A limit that the pictures here do not reach.
 
 type Picture* = object ## A file read as far as its tile-parts, and a request planned.
   data*: seq[byte]
@@ -22,10 +22,11 @@ type Picture* = object ## A file read as far as its tile-parts, and a request pl
   format*: PixelFormat
 
 proc budgetOf*(memory = Ample, work = Ample): Budget =
+  ## A new budget, with nothing charged and at most `Ample` output samples.
   doAssert initBudget(memory, work, Ample, result) == j2Ok
 
 proc freeMemory*(budget: Budget): int64 =
-  ## The largest charge the budget still takes.
+  ## The most memory that `budget` still takes, found on copies: `budget` is not charged.
   for shift in countdown(40, 0):
     var probe = budget
     if probe.charge(costMemory, result + (1'i64 shl shift)) == j2Ok:
@@ -48,6 +49,7 @@ proc layOutChannels(picture: var Picture) =
   ) == j2Ok
 
 proc planned*(picture: var Picture, options: J2kOptions) =
+  ## Plans `options` anew: each component is a channel again, whatever `through` had set.
   doAssert plan(picture.canvas, options, limitsOf(options), picture.plan) == j2Ok
   picture.channels = Channels()
   for c in 0 ..< picture.canvas.components.len:
@@ -55,6 +57,8 @@ proc planned*(picture: var Picture, options: J2kOptions) =
   picture.layOutChannels
 
 proc opened*(file: string, options = J2kOptions()): Picture =
+  ## Opens the reference picture `file` and plans `options`.
+  ## Fails by assertion on a file whose headers are refused.
   var
     budget = budgetOf()
     wrapper: Wrapper
@@ -73,6 +77,8 @@ proc opened*(file: string, options = J2kOptions()): Picture =
 proc check*(
     picture: Picture, budget: var Budget, standing = j2Ok
 ): tuple[status: J2kStatus, feature: J2kFeature] =
+  ## What `checkTiles` says; `standing` is the fault found before it. Charges `budget` with
+  ## the work, and gives the memory back.
   var badTiles: set[uint16]
   result.status = checkTiles(
     picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
@@ -80,10 +86,12 @@ proc check*(
   )
 
 proc check*(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
+  ## The same, against a new budget of `Ample`.
   var budget = budgetOf()
   picture.check(budget)
 
 func isAccepted*(got: tuple[status: J2kStatus, feature: J2kFeature]): bool =
+  ## Whether the status is `j2Ok`; the feature is not looked at.
   got.status == j2Ok
 
 proc counted*(picture: Picture): int64 =
@@ -102,6 +110,7 @@ proc counted*(picture: Picture): int64 =
     doAssert budget.freeMemory == middle, "memory stays charged"
 
 proc components*(picture: Picture, tile = 0'i64): seq[TileComponent] =
+  ## What the plan needs of each component of `tile`, all charged to one new budget.
   var
     budget = budgetOf()
     feature: J2kFeature
@@ -138,10 +147,11 @@ proc handMade*(width: int64, tileWidth: int64, levels = 1): Picture =
   result.planned(J2kOptions())
 
 proc through*(picture: Picture, sources: openArray[ChannelSource]): Picture =
-  ## The same picture with other channels.
+  ## A copy with `sources` as its channels and the format laid out for them.
   result = picture
   result.channels.sources = @sources
   result.layOutChannels
 
 func column*(component: int, offset, depth: int64): ChannelSource =
+  ## A channel that looks `component` up in the palette, `offset` bytes into an entry.
   ChannelSource(component: component, column: int(offset), offset: offset, depth: depth)

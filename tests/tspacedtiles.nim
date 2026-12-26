@@ -1,5 +1,6 @@
-## Checks the rows of tiles of such pictures: tiles in any order against one tile, the bytes
-## that a tile leaves alone, and what it is charged.
+## Checks the rows of tiles of pictures with components that have fewer samples than there are
+## pixels: tiles in any order against one tile, the bytes that a tile leaves alone, and what it
+## is charged.
 ##
 ## Seen to fail with each of these taken out alone. In spacedoutput.nim: that channels are packed
 ## only when all cover the same pixels (testTiles), and not when none covers any
@@ -214,7 +215,7 @@ proc testTileWithoutPixels() =
   for value in dst:
     doAssert value == Canary
 
-proc main*() =
+proc main() =
   testTiles()
   testTileCharges()
   testTilesWithoutSamples()

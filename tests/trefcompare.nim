@@ -3,7 +3,7 @@
 ## Seen failing with each of these removed or broken in refpics.nim: the length check, the exact
 ## rule, the lossy limit on the largest difference, the one on the mean squared error, and 16-bit
 ## samples read with their bytes swapped; signed samples of 8 and of 16 bits read as unsigned;
-## subsampled channels read as interleaved; the manifest's last field ignored; the lossy limits
+## subsampled channels read as interleaved; the manifest's channel layout ignored; the lossy limits
 ## scaled by the depth; each of the four lossy limits one step wider or narrower; the deep limits
 ## used from 14 or from 16 bits up, and those of the first channel for all; `>=` for `>` where the
 ## channel with the largest difference is chosen.

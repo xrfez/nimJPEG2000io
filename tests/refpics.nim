@@ -70,7 +70,7 @@ type
     why*: string ## the picture and what differs; empty when `same`
 
 proc channel(text: string): ChannelInfo =
-  ## One channel of the manifest's last field, as `s12@2x1`.
+  ## One channel of the manifest's channel layout, as `s12@2x1`.
   let
     parts = text[1 .. ^1].split('@')
     spacing = parts[1].split('x')

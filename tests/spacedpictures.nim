@@ -7,12 +7,12 @@ import
 import nimJPEG2000io/output {.all.} # `emitAccepted`
 
 const
-  Canary* = 0xA5'u8
+  Canary* = 0xA5'u8 ## What a buffer holds where nothing should be written.
   Margin = 67
   Lookups = 5 ## Entries of the palette in `paletted`.
 
 type
-  Picture* = object
+  Picture* = object ## Without a file; made by `picture` or `paletted`.
     whole*: Rect ## All pixels, on the output grid.
     spacing*: int64 ## Of the pixels, on the reference grid.
     components*: seq[Component]
@@ -24,12 +24,15 @@ type
     samples*, window*: Rect
 
 func rect*(x0, y0, x1, y1: int64): Rect =
+  ## The points from `(x0, y0)` to before `(x1, y1)`.
   Rect(x0: x0, y0: y0, x1: x1, y1: y1)
 
 func component*(dx, dy: int64, depth = 8'i64, signed = false): Component =
+  ## A component with a sample every `dx` by `dy` points of the reference grid.
   Component(dx: dx, dy: dy, precision: depth, signed: signed)
 
 func direct*(components: openArray[Component], c: int): ChannelSource =
+  ## Component `c` as it stands.
   ChannelSource(
     component: c,
     column: NoColumn,
@@ -48,6 +51,8 @@ func picture*(
     result.channels.sources.add direct(components, c)
 
 proc unlimited*(): Budget =
+  ## A new budget without limits. A scratch gives its charge back only to the budget it
+  ## charged, so keep this one as long as the scratch holds a charge.
   doAssert initBudget(high(int64), high(int64), high(int64), result) == j2Ok
 
 func samplesAlong*(k, start, stop: int64): tuple[first, past: int64] =
@@ -67,6 +72,8 @@ func plainSample*(pixel, k, first, past: int64): int64 =
       result = sample
 
 func shown*(picture: Picture, c: int, output: Rect): Shown =
+  ## The samples of component `c`, and the window of them that `output` shows, which is empty
+  ## for an empty output or a component without samples.
   let
     (kx, ky) = (
       picture.components[c].dx div picture.spacing,
@@ -94,6 +101,7 @@ func sampleAt(T: typedesc, x, y: int64, c: int, component: Component): T =
 
 proc planeOf*[T](shown: Shown, c: int, component: Component): WaveScratch[T] =
   ## What `reconstruct` leaves. Its rows stand at another offset for each count of levels.
+  ## Its memory is charged to a budget of its own, which is dropped: do not release it.
   var budget = unlimited()
   let levels = c mod 3
   let bounds =
@@ -113,6 +121,7 @@ proc planeOf*[T](shown: Shown, c: int, component: Component): WaveScratch[T] =
       result.samples[int(place.offset + at)] = sampleAt(T, x, y, c, component)
 
 proc planesOf*[T](picture: Picture, output: Rect): seq[WaveScratch[T]] =
+  ## `planeOf` for each component, in order.
   result = @[]
   for c, component in picture.components:
     result.add planeOf[T](picture.shown(c, output), c, component)
@@ -183,6 +192,7 @@ proc plainBytes*[T](picture: Picture, output: Rect, sample: typedesc[T]): seq[by
           result.add byte((value shr 8) and 0xFF)
 
 proc formatOf*(picture: Picture, output: Rect): PixelFormat =
+  ## The layout of the pixels of `output`, one channel for each source.
   var budget = unlimited()
   doAssert pixelFormat(
     output, picture.components, picture.channels.sources, picture.spacing, budget,
@@ -198,6 +208,8 @@ proc run*[T](
     dst: var openArray[byte],
     written: var bool,
 ): J2kStatus =
+  ## Releases `scratch`, then writes one tile with `emitAccepted`, which leaves it charged to
+  ## `budget`. A scratch that holds a charge needs the budget of the run before.
   doAssert scratch.release(budget) == j2Ok
   scratch.emitAccepted(
     planes,
@@ -222,14 +234,15 @@ proc run*[T](
     budget: var Budget,
     dst: var openArray[byte],
 ): J2kStatus =
-  ## The first tile.
+  ## The same, for a caller that does not ask whether the tile wrote.
   var written = false
   scratch.run(picture, planes, output, budget, dst, written)
 
 proc emitted*[T](
     picture: Picture, output: Rect, scratch: var RowScratch, sample: typedesc[T]
 ): seq[byte] =
-  ## The output, written between canaries.
+  ## The output, written between canaries. `scratch` must come without a charge and is
+  ## returned without one.
   let size = int(picture.formatOf(output).totalBytes)
   var buffer = newSeq[byte](size + 2 * Margin)
   for item in buffer.mitems:
