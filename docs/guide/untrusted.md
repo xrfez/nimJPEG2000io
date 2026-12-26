@@ -75,8 +75,8 @@ of the picture:
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
 - A tile cut right behind its header gives one flat tone.
 - A missing tile or one with invalid coding settings gives zero wherever its samples would appear, when
-  another tile was written. The same holds for tiles left after a stop or a limit. Zero gives black in a grey
-  or RGB picture, transparency in an opacity channel, and a colour in sYCC.
+  another tile was written. The same holds for tiles left after a stop or a limit. Zero gives black in an
+  unsigned grey or RGB picture, transparency in an opacity channel, and a colour in sYCC.
 - Invalid tile settings give `j2BadHeader`. If every requested tile has invalid settings, `written` is 0
   and the buffer keeps its previous contents. An unsupported feature refuses the whole picture and is
   named in `feature`.

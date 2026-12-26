@@ -13,7 +13,7 @@ import nimJPEG2000io
 let data = readFile("photo.jp2")
 let peek = peekJ2k(data.toOpenArrayByte(0, data.high)) # the headers only
 
-# The preview: the smallest size that is at least 16 pixels wide. The library gives each size.
+# Keep palette pictures at full size. Otherwise reduce while the next width is at least 16.
 var reduce = 0
 while peek.info.paletteEntries == 0 and reduce < int(peek.info.mainLevels) and
     peekJ2k(data.toOpenArrayByte(0, data.high),
@@ -50,9 +50,11 @@ yourself.
 
 ## What it costs
 
-Decoding a region needs the tiles it touches and the tiles whose samples it shows. With spaced channels,
-a pixel beside a tile edge can show a sample from the neighbouring tile. A missing tile gives zero wherever
-its samples would appear, with status `j2CutData`. Memory is sized for the largest tile needed by the region.
+Decoding a region reads only the tiles it touches or whose samples it shows. With spaced channels, a pixel
+beside a tile edge can show a sample from the neighbouring tile. A missing tile outside those needed by
+the region leaves its pixels intact and still gives `j2CutData`. If a tile needed by the region is missing,
+its samples appear as zero once another tile is written. If none can be read, `written` is 0.
+Memory is sized for the largest usable tile needed by the region.
 `info.firstTile` has the size of a tile, and `info.tilesAcross` and `info.tilesDown` count them.
 
 ## What can go wrong
