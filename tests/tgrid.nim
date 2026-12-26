@@ -37,6 +37,12 @@ func canvas(image: Rect, tileX, tileY, tileWidth, tileHeight: int64): Canvas =
     components: @[component(1, 1)],
   )
 
+func tileComponentRect(c: Canvas, tile, component: int64, bounds: var Rect): J2kStatus =
+  var tileBounds: Rect
+  result = tileRect(c, tile, tileBounds)
+  if result == j2Ok:
+    result = sampleRect(c, component, tileBounds, bounds)
+
 block standardExample:
   var c = canvas(rect(152, 234, 1432, 954), 0, 0, 396, 297)
   c.components.add component(2, 2)
