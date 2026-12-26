@@ -430,6 +430,7 @@ block regions_of_interest:
           @[@[byte(component), 0, byte(own)]]
         else:
           @[]
+      doAssert p.header.bodies(Rgn) == expected, name
 
 block manifest_and_folder_name_the_same_files:
   var named = ["manifest.txt"].toHashSet
