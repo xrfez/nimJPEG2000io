@@ -40,10 +40,13 @@ type
       ## The smallest rectangle of tiles that holds the points of the region and the samples that
       ## its pixels show. A pixel can show one that stands in another tile than its own.
 
+  TileComponentSampling = object
+    tileX, tileY, dx, dy: int64
+
   TileComponent* = object ## What a request needs of one tile-component.
     style*: Style ## The resolved coding and quantisation of the tile-component.
     bounds*: Rect ## The whole tile-component, in its samples.
-    sampling*: TileComponentSampling ## Clipped tile origin and component sample spacing.
+    sampling: TileComponentSampling ## Clipped tile origin and component sample spacing.
     resolution*: int ## The highest resolution to decode.
     window*: Rect
       ## The samples of that resolution that the pixels of `Plan.output` show, in its coordinates,
@@ -75,6 +78,21 @@ func precinctGrid*(
   if result == j2Ok:
     let size = coding.precincts[r]
     result = precinctGrid(bounds, r, int(size.x), int(size.y), precincts)
+
+func precinctPositions*(
+    tc: TileComponent, r: int, positions: var PrecinctPositions
+): J2kStatus {.raises: [].} =
+  ## Places the precincts of any resolution of a tile-component from `tileComponent`
+  ## on the reference grid. An empty resolution gives a zero record. A resolution that
+  ## does not exist returns `j2InvalidRequest`, and a count beyond int64 returns
+  ## `j2LimitReached`. On failure `positions` is unchanged.
+  var grid: PrecinctGrid
+  result = tc.precinctGrid(r, grid)
+  if result == j2Ok:
+    let shift = int(tc.style.coding.levels) - r
+    let s = tc.sampling
+    positions =
+      grid.referencePositions(s.tileX, s.tileY, s.dx shl shift, s.dy shl shift)
 
 func precinctsTouched*(
     tc: TileComponent, precincts: PrecinctGrid, r: int, band: SubBand, indices: var Rect
@@ -192,8 +210,7 @@ proc tileComponent*(
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Works out what the plan needs of one tile-component. `canvas` is the one the plan was
-  ## made from, and `styles` are those of its tiles. Records the clipped reference-grid start
-  ## and sample spacing in `tc.sampling`.
+  ## made from, and `styles` are those of its tiles.
   ##
   ## Charges 200 units of work to `budget` before the style is resolved, then what `resolve` takes
   ## and 25 for each wavelet level: a file can have very many tiles and components of a few bytes.
