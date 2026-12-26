@@ -104,7 +104,8 @@ proc seededTargets(work: string): seq[Target] =
 
 proc runSeeds(target: ptr Target) =
   ## Runs the driver on the seeds, killed when it takes over SeedSeconds, then keeps what it
-  ## printed and what it left in its progress file.
+  ## printed and what it left in its progress file. The output is read after the end: a target that
+  ## prints more than a pipe holds (64 kB on Linux, 4 kB on Windows) counts as over the time.
   let
     exe = target.folder / target.name.addFileExt(ExeExt)
     args = @[$target.zeros, target.folder / ProgressName] & target.seeds
@@ -149,7 +150,7 @@ proc run(target: ptr Target) {.thread.} =
   GC_fullCollect()
 
 proc runEvery(targets: var seq[Target], jobs: int) =
-  ## `jobs` at a time: a thread waits for its process, so no pipe fills up unread.
+  ## `jobs` at a time, each in a thread that waits for its processes.
   var threads = newSeq[Thread[ptr Target]](jobs)
   for first in countup(0, targets.high, jobs):
     let past = min(first + jobs, targets.len)
