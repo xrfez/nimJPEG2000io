@@ -21,8 +21,9 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 ## Words of the file
 
 - **Tile**: a rectangle of the picture coded on its own, with its own data. Any number is read. A
-  tile that is missing from the file is 0 in every channel, which is black in a grey or RGB picture. A channel
-  at half size is 0 wherever it shows a sample of that tile, which can be one pixel past its edge.
+  tile that is missing from the file is 0 in every channel. Zero is black in an unsigned grey or RGB picture
+  and the middle of the sample range in a signed one. A channel at half size is 0 wherever it shows a sample
+  of that tile, which can be one pixel past its edge.
 - **Tile-part**: a piece of a tile's data with a header of its own. A tile can be split into up to 255, for
   example one for each quality layer. Any number is read.
 - **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
@@ -142,19 +143,15 @@ for channel in info.channels:
 
 **A reduced size of a picture with a palette.** Its colours can be wrong. The file stores numbers of palette
 entries, and the smaller sizes in it hold averages of those numbers, made by the program that wrote the file.
-The average of entries 2 and 8 is entry 5, which can be any colour. Ask for full size, and scale the colours
-down yourself.
+The average of entries 2 and 8 is entry 5, which can be any colour. When `info.paletteEntries` is above 0,
+decode at full size and scale the colours down yourself.
 
 ```nim fragment
-# wrong
-let options = J2kOptions(reduce: 2)
-
-# right
-let options = J2kOptions()
+let peek = peekJ2k(bytes)
+let options = J2kOptions(reduce: (if peek.info.paletteEntries > 0: 0 else: 2))
+var pixels = newSeq[byte](outputSize(peek.info, options))
+let picture = decodeJ2k(bytes, pixels, options)
 ```
-
-`info` does not say whether a picture has a palette. If you cannot rule it out, ask for full size whenever the
-colours have to be right.
 
 **Measuring or shipping a debug build.** Plain `nim c` makes one, and it takes about seven times as long. Build
 with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other flags.

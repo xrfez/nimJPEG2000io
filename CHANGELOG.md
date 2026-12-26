@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `peekJ2k` and `decodeJ2k` report the number of palette entries used by the output channels in `info.paletteEntries`.
 - Pictures with a palette, with components mapped to channels, with colours in another order than R, G, B and
   with opacity decode. The channels come out in the file's order, nothing is moved, multiplied or divided, and
   `info.channels` tells [which channel is which](docs/guide/decode.md#which-channel-is-which). A program that

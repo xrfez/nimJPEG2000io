@@ -156,6 +156,10 @@ proc tellChannels(
   ## Lists the channels. Their charge goes over to `info` with them.
   result = readChannels(data, made.wrapper, made.canvas, made.budget, made.channels)
   info.channels = move(made.channels.definitions)
+  for source in made.channels.sources:
+    if source.column != NoColumn:
+      info.paletteEntries = made.channels.palette.entries
+      break
 
 proc layOutPixels(
     made: var Prepared, info: var J2kInfo, feature: var J2kFeature

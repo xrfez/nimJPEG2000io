@@ -29,8 +29,7 @@ type
       ## The region in output pixels: each bound divided by `pixelSpacing` of the canvas and by
       ## 2^reduce, rounded up. Empty when the region lies between two pixels. In a component
       ## spaced wider than the pixels several of them show one sample: `sampling.sampleOf` tells
-      ## which, and `TileComponent.window` holds them all. `pixels.refusal` refuses to write such
-      ## a picture.
+      ## which, and `TileComponent.window` holds them all.
     image*: Rect
       ## The whole picture in output pixels, of which `output` is a part. What lies before the
       ## first sample of a component depends on it.
