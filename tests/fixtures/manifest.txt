@@ -2,9 +2,11 @@
 # (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:
 # file, samples, width, height, channels, bits stored a sample (8 or 16), resolution
 # levels left out, exact or lossy, for some a channel field: the channels, separated
-# by ':', and for some of those a field of meanings, one a channel.
+# by ':', and for some of those the place x,y of the picture on the reference grid, at
+# this reduction, or a field of meanings, one a channel.
 # A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing
-# dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every
+# dx x dy: it has a sample on every multiple of these from x,y on, or from 0,0 on without a
+# place: ceil((x + width) / dx) - ceil(x / dx) in a row. Without the channel field every
 # channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are
 # little-endian. Samples are interleaved rows; when a channel is not spaced 1x1, the
 # channels follow one another instead, each in its own rows.
@@ -125,6 +127,24 @@ rgb97sub2x2.j2k rgb97sub2x2.r2.raw 8 6 3 8 2 lossy u8@1x1:u8@2x2:u8@2x2
 rgb97sub2x2even.j2k rgb97sub2x2even.r0.raw 32 24 3 8 0 lossy u8@1x1:u8@2x2:u8@2x2
 rgb97sub2x2even.j2k rgb97sub2x2even.r1.raw 16 12 3 8 1 lossy u8@1x1:u8@2x2:u8@2x2
 rgb97sub2x2even.j2k rgb97sub2x2even.r2.raw 8 6 3 8 2 lossy u8@1x1:u8@2x2:u8@2x2
+rgb53sub2x2tiles.j2k rgb53sub2x2tiles.r0.raw 41 31 3 8 0 exact u8@1x1:u8@2x2:u8@2x2 5,3
+rgb53sub2x2tiles.j2k rgb53sub2x2tiles.r1.raw 20 15 3 8 1 exact u8@1x1:u8@2x2:u8@2x2 3,2
+rgb53sub2x2tiles.j2k rgb53sub2x2tiles.r2.raw 10 8 3 8 2 exact u8@1x1:u8@2x2:u8@2x2 2,1
+rgb53sub2x1tiles.j2k rgb53sub2x1tiles.r0.raw 41 31 3 8 0 exact u8@1x1:u8@2x1:u8@2x1 5,3
+rgb53sub2x1tiles.j2k rgb53sub2x1tiles.r1.raw 20 15 3 8 1 exact u8@1x1:u8@2x1:u8@2x1 3,2
+rgb53sub2x1tiles.j2k rgb53sub2x1tiles.r2.raw 10 8 3 8 2 exact u8@1x1:u8@2x1:u8@2x1 2,1
+rgb53all2x2tiles.j2k rgb53all2x2tiles.r0.raw 41 31 3 8 0 exact u8@2x2:u8@2x2:u8@2x2 5,3
+rgb53all2x2tiles.j2k rgb53all2x2tiles.r1.raw 20 15 3 8 1 exact u8@2x2:u8@2x2:u8@2x2 3,2
+rgb53all2x2tiles.j2k rgb53all2x2tiles.r2.raw 10 8 3 8 2 exact u8@2x2:u8@2x2:u8@2x2 2,1
+rgb97sub2x2tiles.j2k rgb97sub2x2tiles.r0.raw 41 31 3 8 0 lossy u8@1x1:u8@2x2:u8@2x2 5,3
+rgb97sub2x2tiles.j2k rgb97sub2x2tiles.r1.raw 20 15 3 8 1 lossy u8@1x1:u8@2x2:u8@2x2 3,2
+rgb97sub2x2tiles.j2k rgb97sub2x2tiles.r2.raw 10 8 3 8 2 lossy u8@1x1:u8@2x2:u8@2x2 2,1
+rgb97sub2x1tiles.j2k rgb97sub2x1tiles.r0.raw 41 31 3 8 0 lossy u8@1x1:u8@2x1:u8@2x1 5,3
+rgb97sub2x1tiles.j2k rgb97sub2x1tiles.r1.raw 20 15 3 8 1 lossy u8@1x1:u8@2x1:u8@2x1 3,2
+rgb97sub2x1tiles.j2k rgb97sub2x1tiles.r2.raw 10 8 3 8 2 lossy u8@1x1:u8@2x1:u8@2x1 2,1
+rgb97all2x2tiles.j2k rgb97all2x2tiles.r0.raw 41 31 3 8 0 lossy u8@2x2:u8@2x2:u8@2x2 5,3
+rgb97all2x2tiles.j2k rgb97all2x2tiles.r1.raw 20 15 3 8 1 lossy u8@2x2:u8@2x2:u8@2x2 3,2
+rgb97all2x2tiles.j2k rgb97all2x2tiles.r2.raw 10 8 3 8 2 lossy u8@2x2:u8@2x2:u8@2x2 2,1
 mixed53.j2k mixed53.r0.raw 31 22 3 16 0 exact u8@1x1:s12@1x1:u5@1x1
 mixed53sub.j2k mixed53sub.r0.raw 31 22 3 16 0 exact u8@1x1:s12@2x1:u5@2x2
 mixed53sub.j2k mixed53sub.r1.raw 16 11 3 16 1 exact u8@1x1:s12@2x1:u5@2x2

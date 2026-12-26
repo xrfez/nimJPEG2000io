@@ -13,7 +13,7 @@
 ## `pixelSpacing` not filled, with `outputSize` planning on the reference grid, and with the
 ## plan's output left there.
 
-import std/[assertions, sequtils, strutils, tables]
+import std/[assertions, math, sequtils, strutils, tables]
 import nimJPEG2000io
 import decoding except file, stream
 import peeking, refpics
@@ -191,9 +191,9 @@ proc referencePictures() =
       doAssert peek.status == j2UnsupportedFeature, r.file & ": " & peek.describe
       unseen.del name
     # The manifest gives the size on the reference grid.
-    let spacing = if name == "rgb53all2x2": 2 else: 1
-    let width = (r.width + spacing - 1) div spacing
-    let height = (r.height + spacing - 1) div spacing
+    let spacing = if "all2x2" in name: 2 else: 1
+    let width = ceilDiv(r.x + r.width, spacing) - ceilDiv(r.x, spacing)
+    let height = ceilDiv(r.y + r.height, spacing) - ceilDiv(r.y, spacing)
     doAssert info.pixelSpacing == spacing, r.file
     doAssert info.output.width == width and info.output.height == height, r.file
     if r.reduction == 0:

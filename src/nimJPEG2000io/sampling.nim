@@ -1,6 +1,8 @@
 ## Tells which samples of a component the output pixels show. A component spaced wider than the
 ## pixels has fewer samples than there are pixels, so each is repeated over its spacing.
 ##
+## `footprint` tells the other way round which pixels show the samples of a tile.
+##
 ## `widenRow` repeats the stored values of such a row along it.
 ##
 ## Positions are absolute: pixel 0 and sample 0 both stand on the origin of the grid, wherever the
@@ -39,34 +41,59 @@ func samplesOf*(
   let y = shown(pixels.y0, pixels.y1, yRepeat, samples.y0, samples.y1)
   Rect(x0: x.first, y0: y.first, x1: x.past, y1: y.past)
 
-func isShown(pixel, pastPixel, repeats, first, past: int64): bool =
-  ## Tells whether some picture has the samples `first ..< past` for these pixels, which are at
-  ## least one and not negative, along one axis.
-  let before = pixel div repeats
-  # The first pixel can lie before the first sample of the picture, which is then the next one.
-  let begins = first == before or (first == before + 1 and pixel mod repeats != 0)
-  begins and past == max((pastPixel - 1) div repeats, first) + 1
+func samplesOn(pixel, pastPixel, repeats: int64): tuple[first, past: int64] =
+  ## The samples that stand on the pixels `pixel ..< pastPixel`, along one axis.
+  func roundUp(at: int64): int64 =
+    at div repeats + ord(at mod repeats != 0)
 
-func hasSample(pixel, pastPixel, repeats: int64): bool =
-  ## Tells whether a sample stands on one of these pixels, along one axis.
-  pixel mod repeats == 0 or (pastPixel - 1) div repeats > pixel div repeats
+  (roundUp(pixel), roundUp(pastPixel))
 
-func isShown*(samples, pixels: Rect, xRepeat, yRepeat: int64): bool {.raises: [].} =
-  ## Tells whether `samples` can be what `samplesOf` gives for `pixels`, whichever samples the
-  ## component has in the picture. Without samples that takes pixels on which none stands.
-  ## The repeats are at least 1, and the bounds of `pixels` are ordered and not negative.
-  let none = samples.x0 >= samples.x1 or samples.y0 >= samples.y1
-  if pixels.x0 == pixels.x1 or pixels.y0 == pixels.y1:
-    result = none
-  elif none:
-    result = not (
-      hasSample(pixels.x0, pixels.x1, xRepeat) and
-      hasSample(pixels.y0, pixels.y1, yRepeat)
-    )
+func samplesOn*(pixels: Rect, xRepeat, yRepeat: int64): Rect {.raises: [].} =
+  ## Returns the samples that stand on `pixels`. On the pixels of the whole picture these are all
+  ## that the component has. The repeats are at least 1, and the bounds of `pixels` are ordered and
+  ## not negative.
+  let x = samplesOn(pixels.x0, pixels.x1, xRepeat)
+  let y = samplesOn(pixels.y0, pixels.y1, yRepeat)
+  Rect(x0: x.first, y0: y.first, x1: x.past, y1: y.past)
+
+func footprint(
+    sample, pastSample, firstOfAll, pixel, pastPixel, repeats: int64
+): tuple[first, past: int64] =
+  ## The pixels among `pixel ..< pastPixel` that show the samples `sample ..< pastSample`, along
+  ## one axis.
+  func start(sample: int64): int64 =
+    ## The pixel that the sample stands on, at most `pastPixel`: so no product overflows.
+    if sample > pastPixel div repeats:
+      pastPixel
+    else:
+      sample * repeats
+
+  let past = start(pastSample)
+  let first =
+    if sample <= firstOfAll:
+      pixel # Nothing stands before it that the pixels there could show.
+    else:
+      max(start(sample), pixel)
+  result = (min(first, past), past)
+
+func footprint*(
+    samples, all, pixels: Rect, xRepeat, yRepeat: int64
+): Rect {.raises: [].} =
+  ## Returns those of `pixels` that show one of `samples`, which are a part of `all` that the
+  ## component has in the picture: the reverse of `samplesOf`. When the samples are parted into
+  ## rectangles, as by tiles, their footprints part the pixels: each lies in exactly one.
+  ##
+  ## Sample n covers the pixels from n * repeats up to where the next one stands. The first of the
+  ## picture also covers those before it.
+  ##
+  ## `Rect()` when there is no sample. The repeats are at least 1, and all bounds are ordered and
+  ## not negative.
+  if samples.x0 >= samples.x1 or samples.y0 >= samples.y1:
+    result = Rect()
   else:
-    result =
-      isShown(pixels.x0, pixels.x1, xRepeat, samples.x0, samples.x1) and
-      isShown(pixels.y0, pixels.y1, yRepeat, samples.y0, samples.y1)
+    let x = footprint(samples.x0, samples.x1, all.x0, pixels.x0, pixels.x1, xRepeat)
+    let y = footprint(samples.y0, samples.y1, all.y0, pixels.y0, pixels.y1, yRepeat)
+    result = Rect(x0: x.first, y0: y.first, x1: x.past, y1: y.past)
 
 proc repeatEach(
     Stored: typedesc,
@@ -92,8 +119,8 @@ proc widenRow*(
   ## Fills `pixels`, the row from `pixel` on, from `samples`, the row from sample `first` on: each
   ## gets the value of its `sampleOf`. The values take as many bytes as `Stored`.
   ##
-  ## Checks nothing itself. There is at least one pixel, and `isShown` has accepted the samples
-  ## for the pixels.
+  ## Checks nothing itself. There is at least one pixel, and the samples are those that `samplesOf`
+  ## gives for the pixels.
   const size = sizeof(Stored)
   let
     width = pixels.len div size

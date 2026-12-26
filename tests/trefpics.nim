@@ -408,6 +408,12 @@ block codestream_headers_say_what_the_manifest_says:
       if r.reduction == 0:
         doAssert siz.number(2, 4) - siz.number(10, 4) == r.width, r.file
         doAssert siz.number(6, 4) - siz.number(14, 4) == r.height, r.file
+        if (r.x, r.y) != (0, 0):
+          doAssert (siz.number(10, 4), siz.number(14, 4)) == (r.x, r.y), r.file
+        else:
+          # Without a place the number of samples has to be that of a picture at 0.
+          doAssert r.layout.allIt(it.dx == 1 and it.dy == 1) or
+            siz.number(10, 4) + siz.number(14, 4) == 0, r.file
       doAssert siz.number(34, 2) == r.channels, r.file
       doAssert siz.len == 36 + 3 * r.channels, r.file
       for c, channel in r.layout:
@@ -415,6 +421,33 @@ block codestream_headers_say_what_the_manifest_says:
         doAssert (siz[at] and 0x7F).int + 1 == channel.depth, r.file
         doAssert (siz[at] >= 0x80) == channel.signed, r.file
         doAssert (siz[at + 1].int, siz[at + 2].int) == (channel.dx, channel.dy), r.file
+
+block tiles_of_spaced_channels:
+  # Nine tiles of 17 by 13 from 2, 1 on. Their seams lie at 19 and 36, and at 14 and 27, so between
+  # two samples at a spacing of 2, or on one.
+  for wavelet in ["53", "97"]:
+    for (kind, spacings) in {
+      "sub2x2": [(1, 1), (2, 2), (2, 2)],
+      "sub2x1": [(1, 1), (2, 1), (2, 1)],
+      "all2x2": [(2, 2), (2, 2), (2, 2)],
+    }:
+      let name = "rgb" & wavelet & kind & "tiles.j2k"
+      for (reduction, x, y, width, height) in [
+        (0, 5, 3, 41, 31), (1, 3, 2, 20, 15), (2, 2, 1, 10, 8)
+      ]:
+        let r = reference(name, reduction)
+        doAssert (r.x, r.y, r.width, r.height) == (x, y, width, height), name
+        doAssert r.layout.mapIt((it.dx, it.dy)) == @spacings, name
+        doAssert r.kind == (if wavelet == "53": kExact else: kLossy), name
+      let
+        r = reference(name, 0)
+        header = r.mainHeader
+        siz = header.bodies(Siz)[0]
+      doAssert (siz.number(18, 4), siz.number(22, 4)) == (17, 13), name
+      doAssert (siz.number(26, 4), siz.number(30, 4)) == (2, 1), name
+      # T.800 Table A.20: 1 is the 5/3 wavelet, 0 the 9/7.
+      doAssert header.bodies(Cod)[0][9].int == ord(wavelet == "53"), name
+      doAssert r.tileParts.mapIt(it.tile) == toSeq(0 .. 8), name
 
 block mixed_depths_and_signs:
   for (name, spacings) in [

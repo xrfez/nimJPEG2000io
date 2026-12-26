@@ -24,8 +24,7 @@ type
   J2kFeature* = enum
     ## Feature named when a decoder cannot handle it.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
-    # Image and tile geometry (T.800 A.4.2 and A.5.1).
-    j2fMultipleTiles = "several tiles with components at different spacings"
+    # Image geometry (T.800 A.5.1).
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fRlcp = "RLCP packet order"
@@ -286,7 +285,9 @@ type
       ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
       ## missing, whose header could not be read, or that was not reached is zero in every
       ## channel: black in an unsigned grey or RGB picture, see-through where there is opacity,
-      ## and another colour in sYCC or signed samples.
+      ## and another colour in sYCC or signed samples. A channel that repeats its samples is zero
+      ## in all pixels that show a sample of that tile, up to `xRepeat` - 1 columns and
+      ## `yRepeat` - 1 rows past the seam.
       ##
       ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
       ## or none of the tiles could be read. Bytes of `dst` past the output never change.

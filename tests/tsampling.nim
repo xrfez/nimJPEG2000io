@@ -6,13 +6,14 @@
 ## ends one early or late, no test for an empty rectangle of pixels or for a component without
 ## samples, an empty window put at zero or outside the samples, and the repeats of the two axes
 ## swapped.
-## `isShown` is held to the windows of all small pictures, and `widenRow` to `sampleOf`, pixel by
-## pixel. testShown was seen to fail without the test of the first sample, without that of the last,
-## without either half of the one for no samples, and without that for no pixels. testWiden was seen
+## `footprint` is held to the same rule over random grids of tiles, and `widenRow` to `sampleOf`,
+## pixel by pixel. testFootprints was seen to fail with the pixels before the picture's first
+## sample left out, and with a footprint not cut to the output on either side; testFootprintEnds
+## without the test for no samples and without the bound that keeps a product small. testWiden was seen
 ## to fail with the first sample repeated as often as the others, and without the pixels that the
 ## end cuts from the last one.
 
-import std/assertions
+import std/[assertions, random, sequtils]
 import nimJPEG2000io/[grid, sampling]
 
 const
@@ -128,48 +129,90 @@ proc testLargest() =
     doAssert samplesOf(rect(high(int64), 0, high(int64), 1), repeats, repeats, all).area ==
       0
 
-proc testShown() =
-  ## A window is accepted when a picture around the pixels has it, and else refused.
-  for repeats in [1'i64, 2, 3, 4]:
-    for pixel in 0'i64 .. 9:
-      for pastPixel in pixel .. pixel + 6:
-        var given: seq[(int64, int64)] = @[]
-        var canBeNone = pixel == pastPixel
-        for start in 0'i64 .. pixel:
-          for stop in max(pastPixel, start + 1) .. pastPixel + repeats:
-            let samples = rect(
-              (start + repeats - 1) div repeats, 0, (stop + repeats - 1) div repeats, 20
-            )
-            let window = samplesOf(rect(pixel, 7, pastPixel, 9), repeats, 1, samples)
-            if window.area > 0:
-              given.add (window.x0, window.x1)
-            else:
-              canBeNone = true
-        for first in 0'i64 .. 12:
-          for past in first .. 14:
-            let expected =
-              if first == past:
-                canBeNone
-              else:
-                (first, past) in given
-            let message =
-              "Samples " & $first & " ..< " & $past & " for pixels " & $pixel & " ..< " &
-              $pastPixel & ", " & $repeats & " to a sample"
-            doAssert isShown(
-              rect(first, 7, past, 9), rect(pixel, 7, pastPixel, 9), repeats, 1
-            ) == expected, message
-            doAssert isShown(
-              rect(7, first, 9, past), rect(7, pixel, 9, pastPixel), 1, repeats
-            ) == expected, message & ", down"
-  # No sample along one axis is none at all, though the pixels meet one along the other.
-  doAssert isShown(Rect(), rect(4, 4, 6, 6), 9, 2)
-  doAssert isShown(Rect(), rect(4, 4, 6, 6), 2, 9)
-  doAssert not isShown(Rect(), rect(4, 4, 6, 6), 2, 2)
+func alongX(first, past: int64): Rect =
+  rect(first, 0, past, 1)
+
+func alongY(first, past: int64): Rect =
+  rect(0, first, 1, past)
+
+proc testFootprints() =
+  ## Tiles that part the picture part its samples too. Each pixel of any part of the picture lies in
+  ## the footprint of one tile, that whose samples have the one it shows, and in no other. The
+  ## tiles can be narrower than the spacing, and begin and end between two samples.
+  var
+    rng = initRand(7)
+    without, narrow, before = 0
+  for _ in 1 .. 4000:
+    let
+      # As at a reduced size: all bounds rounded up to every 2^reduce-th point.
+      scale = 1'i64 shl rng.rand(0 .. 3)
+      repeats = rng.sample([1'i64, 2, 3, 4, 7, 255])
+      size = rng.sample([1'i64, 2, 3, 5, 8, 13, 40, 300])
+      image = rng.rand(0'i64 .. 600'i64)
+      past = image + 1 + rng.rand(0'i64 .. 90'i64)
+    func reduced(point: int64): int64 =
+      (point + scale - 1) div scale
+
+    let
+      start = reduced(image)
+      stop = reduced(past)
+      all = samplesOn(alongX(start, stop), repeats, 1)
+    doAssert samplesOn(alongY(start, stop), 1, repeats) == alongY(all.x0, all.x1)
+    for sample in all.x0 - 2 .. all.x1 + 2:
+      doAssert (sample * repeats in start ..< stop) == (sample in all.x0 ..< all.x1)
+    if start < stop and all.x0 < all.x1:
+      let first = rng.rand(start .. stop - 1)
+      let output = alongX(first, rng.rand(first + 1 .. stop))
+      var seen = newSeq[int](int(output.x1 - output.x0))
+      var seam = image - rng.rand(0'i64 .. min(image, size - 1))
+      while seam < past:
+        let
+          low = clamp(reduced(seam), start, stop)
+          high = clamp(reduced(seam + size), start, stop)
+          samples = samplesOn(alongX(low, high), repeats, 1)
+          own = footprint(samples, all, output, repeats, 1)
+          down = footprint(
+            alongY(samples.x0, samples.x1),
+            alongY(all.x0, all.x1),
+            alongY(output.x0, output.x1),
+            1,
+            repeats,
+          )
+        doAssert down.area == own.area
+        if own.area == 0:
+          inc without
+        else:
+          doAssert down == alongY(own.x0, own.x1)
+          for pixel in own.x0 ..< own.x1:
+            doAssert worded(pixel, repeats, all.x0, all.x1) in samples.x0 ..< samples.x1,
+              "Pixel " & $pixel & " of " & $output & ", samples " & $samples & " of " &
+                $all & ", " & $repeats & " to a sample"
+            inc seen[int(pixel - output.x0)]
+        narrow += ord(size < repeats)
+        seam += size
+      doAssert seen.allIt(it == 1), $seen & ": " & $output & ", " & $repeats
+      before += ord(output.x0 < all.x0 * repeats)
+  doAssert without > 100 and narrow > 100 and before > 100, $(without, narrow, before)
+
+proc testFootprintEnds() =
+  # Pixels 3 to 11 of a picture that begins at 3: sample 2 stands on 4, sample 5 on 10.
+  let
+    all = alongX(2, 6)
+    pixels = alongX(3, 12)
+  doAssert footprint(alongX(2, 4), all, pixels, 2, 1) == alongX(3, 8), "the first"
+  doAssert footprint(alongX(4, 6), all, pixels, 2, 1) == alongX(8, 12), "the last"
+  doAssert footprint(alongX(2, 4), all, alongX(9, 12), 2, 1).area == 0
+  doAssert footprint(alongX(4, 6), all, alongX(3, 8), 2, 1).area == 0
+  # Without a sample along one axis there is none.
+  for none in [Rect(), rect(2, 0, 2, 9), rect(2, 3, 6, 3)]:
+    doAssert footprint(none, all, pixels, 2, 1) == Rect()
   # Nothing overflows at the end of the numbers.
   const last = high(int64)
-  doAssert not isShown(rect(0, 0, 1, 1), rect(last - 1, 0, last, 1), 255, 1)
-  let far = samplesOf(rect(last - 9, 0, last, 1), 255, 1, rect(0, 0, last, 1))
-  doAssert isShown(far, rect(last - 9, 0, last, 1), 255, 1)
+  let far = samplesOn(alongX(last - 200, last), 255, 1)
+  doAssert far.area == 1
+  doAssert footprint(far, far, alongX(last - 200, last), 255, 1) ==
+    alongX(last - 200, last)
+  doAssert footprint(alongX(last - 1, last), far, alongX(5, 9), 255, 1).area == 0
 
 proc checkWiden(Stored: typedesc, start, stop, repeats, first, past: int64) =
   ## One row of a picture, from a pixel to another, between canaries.
@@ -212,7 +255,8 @@ proc main*() =
   testWindows()
   testNothing()
   testLargest()
-  testShown()
+  testFootprints()
+  testFootprintEnds()
   testWiden()
 
 when isMainModule:

@@ -20,6 +20,8 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
 - Of a raw file with subsampled components opj_compress reads width * height / (dx * dy)
   samples, rounded down, for each, although the component holds more. The samples it does not
   read are 0 in the picture.
+- Of a raw file for a picture that does not begin at 0, opj_compress takes rows as long as those of
+  one that does. A component with a sample less in a row then lacks the last one of each.
 - opj_decompress turns components spaced like YCbCr into RGB, so those pictures are decoded
   one component at a time (-c).
 - opj_decompress writes a signed sample to a raw file without its sign bits above the depth;
@@ -61,7 +63,7 @@ sys.dont_write_bytecode = True  # no __pycache__ beside the tools
 
 import fixtures_jp2  # noqa: E402
 from opj_programs import (RESOLUTIONS, check_header, compress, decode, pgx,  # noqa: E402
-                          picture, reduced, run, save, stored, take, values)
+                          picture, reduced, run, samples_between, save, stored, take, values)
 from packet_headers import (band_grids, layers_of_blocks, new_bands, read_header,  # noqa: E402
                             write_header)
 
@@ -153,25 +155,30 @@ def one_component(out, folder, depth, signed, wavelet):
     return take(out, folder, name, decoded, width, height, layout, kind)
 
 
-def subsampled(out, folder, name, spacings, wavelet="53", size=(WIDTH, HEIGHT)):
-    """Three 8-bit components, at least one of them smaller than the picture."""
+def subsampled(out, folder, name, spacings, wavelet="53", size=(WIDTH, HEIGHT), *options,
+               origin=(0, 0)):
+    """Three 8-bit components, at least one of them smaller than the picture. `origin` is where
+    the options put the picture on the reference grid."""
     width, height = size
     source, raw = [], b""
     for channel, (dx, dy) in enumerate(spacings):
+        # as many as a picture at 0 has, which is what opj_compress takes from the file
         across, down = -(-width // dx), -(-height // dy)
         read = width * height // (dx * dy)
         samples = picture(across, down, 8, False, channel)
         samples[read:] = [0] * (across * down - read)
         # the largest value was in the last sample, which may be one that is not read
         samples[1] = 255
-        source.append(samples)
+        # elsewhere it can have a column and a row less (T.800 B-12), which are the last ones
+        columns, rows = samples_between(origin[0], width, dx), samples_between(origin[1], height, dy)
+        source.append([samples[y * across + x] for y in range(rows) for x in range(columns)])
         raw += bytes(samples[:read])
     save(folder, "source.rawl", raw)
     layout = ":".join(f"{dx}x{dy}" for dx, dy in spacings)
     irreversible = ["-I"] if wavelet == "97" else []
     run(folder, "opj_compress", "-i", "source.rawl", "-o", name + ".j2k", "-n", RESOLUTIONS,
-        "-F", f"{width},{height},3,8,u@{layout}", "-mct", "0", *irreversible)
-    return finish_subsampled(out, folder, name, spacings, source, size)
+        "-F", f"{width},{height},3,8,u@{layout}", "-mct", "0", *irreversible, *options)
+    return finish_subsampled(out, folder, name, spacings, source, size, origin)
 
 
 def all_spaced(out, folder, name):
@@ -185,7 +192,7 @@ def all_spaced(out, folder, name):
     return finish_subsampled(out, folder, name, [(2, 2)] * 3, source)
 
 
-def finish_subsampled(out, folder, name, spacings, source, size=(WIDTH, HEIGHT)):
+def finish_subsampled(out, folder, name, spacings, source, size=(WIDTH, HEIGHT), origin=(0, 0)):
     """The lines of the whole picture and of it reduced. Only the 9/7 wavelet may lose samples."""
     layout = [(8, False, dx, dy) for dx, dy in spacings]
     check_header(folder, name + ".j2k", layout)
@@ -193,8 +200,23 @@ def finish_subsampled(out, folder, name, spacings, source, size=(WIDTH, HEIGHT))
     assert planes == source or "97" in name, name
     kind = "exact" if planes == source else "lossy"
     samples = [value for plane in planes for value in plane]
-    return [take(out, folder, name, samples, *size, layout, kind),
-            *reduced(out, folder, name, *size, layout, kind)]
+    return [take(out, folder, name, samples, *size, layout, kind, origin),
+            *reduced(out, folder, name, *size, layout, kind, origin)]
+
+
+def subsampled_tiles(out, folder):
+    """Nine tiles whose seams lie between the samples of the wider components, in a picture that
+    begins before the first of these."""
+    origin = (5, 3)
+    tiles = ["-d", "5,3", "-T", "2,1", "-t", "17,13"]
+    lines = []
+    for wavelet in ("53", "97"):
+        for kind, spacings in (("sub2x2", [(1, 1), (2, 2), (2, 2)]),
+                               ("sub2x1", [(1, 1), (2, 1), (2, 1)]),
+                               ("all2x2", [(2, 2)] * 3)):
+            lines += subsampled(out, folder, f"rgb{wavelet}{kind}tiles", spacings, wavelet,
+                                (41, 31), *tiles, origin=origin)
+    return lines
 
 
 def splice(folder, name, files, spacings):
@@ -626,9 +648,11 @@ def write_manifest(out, lines):
         "# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
         "# levels left out, exact or lossy, for some a channel field: the channels, separated",
-        "# by ':', and for some of those a field of meanings, one a channel.",
+        "# by ':', and for some of those the place x,y of the picture on the reference grid, at",
+        "# this reduction, or a field of meanings, one a channel.",
         "# A channel is u (unsigned) or s (signed, two's complement), its depth, '@', its spacing",
-        "# dx x dy: it has ceil(width / dx) by ceil(height / dy) samples. Without this field every",
+        "# dx x dy: it has a sample on every multiple of these from x,y on, or from 0,0 on without a",
+        "# place: ceil((x + width) / dx) - ceil(x / dx) in a row. Without the channel field every",
         "# channel is unsigned, of the stored depth and spaced 1x1. 16-bit samples are",
         "# little-endian. Samples are interleaved rows; when a channel is not spaced 1x1, the",
         "# channels follow one another instead, each in its own rows.",
@@ -666,6 +690,7 @@ def main(out):
         lines += subsampled(out, folder, "rgb97sub2x2", [(1, 1), (2, 2), (2, 2)], "97")
         lines += subsampled(out, folder, "rgb97sub2x2even", [(1, 1), (2, 2), (2, 2)], "97",
                             (WIDTH + 1, HEIGHT + 1))
+        lines += subsampled_tiles(out, folder)
         lines += mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)])
         lines += mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)])
         lines += arrangements(out, folder)

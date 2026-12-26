@@ -23,9 +23,9 @@
   zero in every channel, with the status `j2CutData`.
 - `written` can be the size of the output after `j2Stopped` and `j2LimitReached` too: when at least one of
   several tiles was written before. The tiles that were not reached are zero.
-- `j2fMultipleTiles` is left for several tiles with components at different spacings, such as 4:2:0. It is told
-  last: a peek first names what else is in the way in any tile that the request touches, such as the packet
-  order.
+- Several tiles decode with components at different spacings too, such as 4:2:0. A sample beside the seam of
+  two tiles covers pixels behind it, so the zeros of a missing tile can end at another pixel in each channel.
+- `j2fMultipleTiles` is gone from `J2kFeature`: no picture is refused for its tiles any more.
 - `peekJ2k` asks `stop` too, between two tiles, and can end with `j2Stopped`. `info` then holds what the headers
   told.
 - `maxWork` counts more for each component of each tile, so that many tiny tiles cannot keep a peek busy for

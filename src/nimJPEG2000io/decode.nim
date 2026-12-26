@@ -206,6 +206,7 @@ proc write[T: Sample](
       canvas.components,
       channels,
       work.components[0].style.transform,
+      plan.image,
       plan.output,
       plan.pixelSpacing,
       format,

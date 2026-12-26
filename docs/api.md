@@ -101,7 +101,6 @@ Outcome of a JPEG 2000 operation.
 ```nim fragment
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
-  j2fMultipleTiles = "several tiles with components at different spacings",
   j2fSampleDepth = "sample depths of more than 16 bits",
   j2fRlcp = "RLCP packet order", j2fRpcl = "RPCL packet order",
   j2fPcrl = "PCRL packet order", j2fCprl = "CPRL packet order",
@@ -411,7 +410,9 @@ J2kResult = object
                 ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
                 ## missing, whose header could not be read, or that was not reached is zero in every
                 ## channel: black in an unsigned grey or RGB picture, see-through where there is opacity,
-                ## and another colour in sYCC or signed samples.
+                ## and another colour in sYCC or signed samples. A channel that repeats its samples is zero
+                ## in all pixels that show a sample of that tile, up to `xRepeat` - 1 columns and
+                ## `yRepeat` - 1 rows past the seam.
                 ## 
                 ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
                 ## or none of the tiles could be read. Bytes of `dst` past the output never change.

@@ -314,11 +314,9 @@ proc orderOfFaults() =
   let junk = (Example[0 .. ^3] & "junk").expect(j2BadHeader)
   doAssert outputSize(junk.info) == 9
   (deep[0 .. ^3] & "junk").expect(j2UnsupportedFeature, j2fSampleDepth)
-  # The second tile is not there. That comes last too, behind a spaced channel over the tiles.
+  # The second tile is not there. That comes last too, also beside a spaced channel.
   tiled.stream.expect(j2CutData)
-  siz(2, 9, @[Grey8, "\x07\x02\x01"], tileWidth = 1).stream.expect(
-    j2UnsupportedFeature, j2fMultipleTiles
-  )
+  siz(2, 9, @[Grey8, "\x07\x02\x01"], tileWidth = 1).stream.expect(j2CutData)
   # The codestream is whole, but its box claims more than the file holds.
   let whole = file()
   let at = whole.rfind("jp2c") - 4
