@@ -22,6 +22,8 @@
 ## and on the count of passes that still have a number.
 ## `more_passes_than_a_packet_can_bring` ends in a RangeDefect without the bound on the passes of
 ## one call, and in an overflow without the bound on their sum or with planes counted in int16.
+## `block_bounds` fails without the maximum side. `invalid_coefficient_sizes` fails without
+## either dimension check, the area check, or the length check for the coefficient arrays.
 
 import std/[assertions, importutils, sequtils]
 import nimJPEG2000io/[budget, coding, segments, tables, types]
@@ -286,9 +288,12 @@ block block_bounds:
     (-4'i64, -4'i64),
     (64'i64, 65'i64),
     (4097'i64, 1'i64),
+    (1025'i64, 1'i64),
+    (1'i64, 1025'i64),
     (high(int64), high(int64)),
   ]:
-    doAssert initBlock(width, height, HH, 5, spec, feature) == j2InvalidRequest
+    doAssert initBlock(width, height, HH, 5, spec, feature) == j2InvalidRequest,
+      $width & "x" & $height
   doAssert initBlock(4, 4, HH, 38, spec, feature) == j2InvalidRequest
   for shift in [low(int), -1, 256, high(int)]:
     doAssert initBlock(4, 4, HH, 5, spec, feature, shift) == j2InvalidRequest, $shift
@@ -298,6 +303,7 @@ block block_bounds:
   doAssert spec.setZeroPlanes(-1) == j2InvalidRequest
   doAssert spec == before
   doAssert makeBlock(1024, 4, 37).width == 1024
+  doAssert makeBlock(4, 1024, 37).height == 1024
   # G = 0 with a zero or negative exponent: the band has no planes (T.800 E-2).
   doAssert makeBlock(4, 4, -1).planes == 0
 
@@ -435,6 +441,34 @@ block coefficients_charge:
   doAssert coeff == Coeff()
   doAssert coeff.start(spec, exact) == j2Ok
   doAssert exact.charge(costMemory, 1) == j2LimitReached
+
+block invalid_coefficient_sizes:
+  var budget = makeBudget(CoeffBytes)
+  var coeff: Coeff
+  for (width, height) in [(-1'i16, 4'i16), (4'i16, -1'i16), (65'i16, 64'i16)]:
+    let spec = BlockSpec(width: width, height: height)
+    doAssert coeff.start(spec, budget) == j2InvalidRequest, $width & "x" & $height
+    doAssert coeff == Coeff()
+  let spec = makeBlock(4, 4, 5)
+  doAssert coeff.start(spec, budget) == j2Ok, "a refusal leaves the allocation budget"
+  for length in [MaxBlockSamples - 1, 0]:
+    for arrayIndex in 0 .. 2:
+      var short = coeff
+      case arrayIndex
+      of 0:
+        short.magnitude.setLen(length)
+      of 1:
+        short.negative.setLen(length)
+      else:
+        short.known.setLen(length)
+      let before = short
+      doAssert short.start(spec, budget) == j2InvalidRequest,
+        "array " & $arrayIndex & " has length " & $length
+      doAssert short == before
+  for partial in [Coeff(negative: @[false]), Coeff(known: @[0'u16])]:
+    var short = partial
+    doAssert short.start(spec, budget) == j2InvalidRequest, "partly allocated arrays"
+    doAssert short == partial
 
 block coefficients_start_clean:
   var

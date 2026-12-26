@@ -35,7 +35,8 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   RPCL needs 88 bytes of position tables and heap per component and visited resolution slot,
   plus 8 bytes per slot for the precinct state offsets when there are several layers. Setup
   and advancing the heap count toward `maxWork`.
-- **Code-block**: a small square of one band of the picture, coded on its own.
+- **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
+  1,024 samples per side and 4,096 samples in all.
 
 ## Statuses
 

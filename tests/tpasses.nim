@@ -23,6 +23,7 @@
 ## after the first planes or at the end, or settled twice, with later bits added to a settled one,
 ## with a plane between the two windows kept, and with any step of `realign` or its sign taken
 ## out. `specs_that_are_no_blocks` fails with any condition of `isBlock` taken out alone.
+## `oversized_block_sides` fails without the maximum side in `isBlock`.
 ## `pictures_through_the_packets` fails as `pictures_of_each_style` does, and when `readPackets`
 ## leaves a byte out of a block.
 
@@ -167,6 +168,14 @@ proc check(
     doAssert bench.coeff.magnitude[i] == magnitude, where
     doAssert bench.coeff.negative[i] == (value < 0 and magnitude != 0), where
 
+block oversized_block_sides:
+  # A hand-built BlockSpec can bypass initBlock.
+  var bench = initBench()
+  for (width, height) in [(1025'i16, 1'i16), (1'i16, 1025'i16)]:
+    let spec = BlockSpec(width: width, height: height, planes: 1, passes: 1)
+    doAssert bench.decode(spec, []) == j2InvalidRequest, $width & "x" & $height
+    doAssert bench.coeff == Coeff()
+
 block worked_example:
   # T.800 J.10.4, Tables J.22 and J.23.
   var bench = initBench()
@@ -214,12 +223,12 @@ block small_blocks_come_back:
         bench.roundTrip(rng, width, height, planes, band)
 
 block large_blocks_come_back:
-  # 4096 columns of one row need the most flags.
+  # The widest, tallest and largest blocks, including a partial stripe.
   var
     rng = initRand(4)
     bench = initBench()
   for (width, height, planes) in [
-    (64, 64, 9), (1024, 4, 7), (64, 64, 37), (1024, 4, 37), (4, 1024, 8), (4096, 1, 6)
+    (64, 64, 9), (1024, 4, 7), (64, 64, 37), (1024, 4, 37), (4, 1024, 8), (819, 5, 6)
   ]:
     if planes == 37:
       bench.roundTrip(rng, width, height, planes, HH)
@@ -484,7 +493,7 @@ block raw_passes_come_back:
         for (percent, even) in [(50, true), (3, true), (100, false), (0, true)]:
           let source = rng.makeSource(width, height, planes, band, percent, even)
           bench.styleRoundTrip(source, planes, RawStyles)
-  for (width, height, planes) in [(64, 64, 7), (4096, 1, 7), (64, 64, 37)]:
+  for (width, height, planes) in [(64, 64, 7), (1024, 4, 7), (64, 64, 37)]:
     let source = rng.makeSource(width, height, planes, HL, 50, true)
     bench.styleRoundTrip(source, planes, [Bypass, BypassEach])
 
@@ -900,7 +909,7 @@ block regions_in_larger_blocks:
     rng = initRand(19)
     bench = initBench()
   for (width, height, planes, shift) in [
-    (17, 9, 11, 11), (5, 11, 11, 4), (64, 64, 9, 10), (4096, 1, 8, 12), (9, 13, 37, 255)
+    (17, 9, 11, 11), (5, 11, 11, 4), (64, 64, 9, 10), (819, 5, 8, 12), (9, 13, 37, 255)
   ]:
     for style in [Style(), EachPass, Bypass]:
       let

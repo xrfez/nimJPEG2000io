@@ -6,6 +6,7 @@ import ./[budget, coding, tables, types]
 
 const
   MaxBlockSamples* = 4096 ## The largest area of a code-block (T.800 Table A.18).
+  MaxBlockSide* = 1024 ## The largest width or height of a code-block (T.800 Table A.18).
   MaxPlanes* = 37
     ## The most bit-planes a band has without a region of interest (T.800 E-2).
   MaxShift* = 255
@@ -129,9 +130,11 @@ proc initBlock*(
   ## Starts a block that no packet has included yet. `planes` is Mb. A header can make it zero
   ## or negative (T.800 E-2): then the band has no planes. `shift` is the scaling value s of the
   ## component's region of interest (`Region.shift`), whose planes are not counted in `planes`.
-  ## Returns `j2InvalidRequest` for a size no block has, more than `MaxPlanes` planes, or a shift
-  ## outside 0 to `MaxShift`. Refuses nothing by name, so `feature` stays as it is.
-  if width < 1 or height < 1 or width > MaxBlockSamples div height:
+  ## Returns `j2InvalidRequest` for a side outside 1 to `MaxBlockSide`, an area over
+  ## `MaxBlockSamples`, more than `MaxPlanes` planes, or a shift outside 0 to `MaxShift`.
+  ## Refuses nothing by name, so `feature` stays as it is.
+  if width notin 1'i64 .. MaxBlockSide or height notin 1'i64 .. MaxBlockSide or
+      width * height > MaxBlockSamples:
     result = j2InvalidRequest
   elif planes > MaxPlanes or shift < 0 or shift > MaxShift:
     result = j2InvalidRequest
@@ -400,17 +403,29 @@ proc start*(
   ## empty planes are known, those of a region of interest among them. The first call charges
   ## and allocates the arrays, later ones use them again without a charge, whatever budget they
   ## are given: `release` `coeff` before you use another budget.
-  result = j2Ok
-  if coeff.magnitude.len == 0:
+  ##
+  ## Returns `j2InvalidRequest`, and leaves `coeff` as it is, for a side below 0, an area over
+  ## `MaxBlockSamples`, and arrays of which some but not all are there or one is shorter than
+  ## `MaxBlockSamples`.
+  let
+    area = int(spec.width) * int(spec.height)
+    lengths = [coeff.magnitude.len, coeff.negative.len, coeff.known.len]
+  if spec.width < 0 or spec.height < 0 or area > MaxBlockSamples:
+    result = j2InvalidRequest
+  elif max(lengths) == 0:
     result = budget.charge(costMemory, CoeffBytes)
     if result == j2Ok:
       coeff.negative = newSeq[bool](MaxBlockSamples)
       coeff.magnitude = newSeq[int64](MaxBlockSamples)
       coeff.known = newSeq[uint16](MaxBlockSamples)
+  elif min(lengths) < MaxBlockSamples:
+    result = j2InvalidRequest
+  else:
+    result = j2Ok
   if result == j2Ok:
     coeff.width = spec.width
     coeff.height = spec.height
-    let last = int(coeff.width) * int(coeff.height) - 1
+    let last = area - 1
     coeff.negative.toOpenArray(0, last).setAll(false)
     coeff.magnitude.toOpenArray(0, last).setAll(0)
     coeff.known.toOpenArray(0, last).setAll(uint16(spec.zeroPlanes))

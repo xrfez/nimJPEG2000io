@@ -567,7 +567,7 @@ proc decodeCoefficients(
 func isBlock(spec: BlockSpec): bool =
   ## Whether `initBlock` and `setZeroPlanes` can have made it. Of its passes nothing is said:
   ## those beyond the planes are ignored, and the budget refuses a count below zero.
-  spec.width > 0 and spec.height > 0 and
+  spec.width in 1 .. MaxBlockSide and spec.height in 1 .. MaxBlockSide and
     int(spec.width) * int(spec.height) <= MaxBlockSamples and
     spec.planes in 0 .. MaxPlanes and spec.zeroPlanes >= 0 and spec.codedPlanes >= 0
 
@@ -606,8 +606,8 @@ proc decodeBlock*(
   ##
   ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
   ## for a span that does not lie in its bytes. Returns `j2InvalidRequest` for a `spec` that no
-  ## `initBlock` and `setZeroPlanes` make. Returns `j2InvalidRequest` when the segment of a
-  ## pass to decode does not lie inside `joined.span`, and when `joined` was made for another
+  ## `initBlock` and `setZeroPlanes` make, and for a `coeff` whose arrays are too short for
+  ## `Coeff.start`. Returns `j2InvalidRequest` when the segment of a pass to decode does not lie inside `joined.span`, and when `joined` was made for another
   ## style: it lacks a segment for a pass that needs one, or has segments though the style ends
   ## none before the block's last pass.
   ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.
