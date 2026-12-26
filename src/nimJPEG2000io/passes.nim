@@ -229,23 +229,26 @@ proc cleanUp(
   ## Decodes the coefficients the other two passes left, and ends the plane (T.800 D.3.4).
   var mq = coder
   for column in area.columns:
-    var row = 0
-    if column.rows == RowsPerStripe and (flags[column.word] and AnySignificant) == 0:
-      # All four have context 0, and so none was visited: one decision can settle them.
-      row = RowsPerStripe
-      if mq.decision(RunLengthContext):
-        let high = int(mq.decision(UniformContext))
-        row = 2 * high + int(mq.decision(UniformContext))
-        mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-        inc row
-    while row < column.rows:
-      let
-        word = flags[column.word]
-        window = word.window(row)
-      if (window and Self) == 0 and (word and visited(row)) == 0:
-        if mq.decision(int(WindowContexts[band][int(window)])):
+    let initial = flags[column.word]
+    # A fully significant column saves four row tests. It can still have visited bits to clear.
+    if (initial and AllRowsSignificant) != AllRowsSignificant:
+      var row = 0
+      if column.rows == RowsPerStripe and (initial and AnySignificant) == 0:
+        # All four have context 0, and so none was visited: one decision can settle them.
+        row = RowsPerStripe
+        if mq.decision(RunLengthContext):
+          let high = int(mq.decision(UniformContext))
+          row = 2 * high + int(mq.decision(UniformContext))
           mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-      inc row
+          inc row
+      while row < column.rows:
+        let
+          word = flags[column.word]
+          window = word.window(row)
+        if (window and Self) == 0 and (word and visited(row)) == 0:
+          if mq.decision(int(WindowContexts[band][int(window)])):
+            mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
+        inc row
     flags[column.word] = flags[column.word] and not AnyVisited
   coder = mq
 
