@@ -14,7 +14,7 @@ import std/[assertions, importutils, math]
 import nimJPEG2000io/[budget, channels, packets, parts, segments, types]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 import refpics
-import tileplans
+import plannedtiles
 
 proc decoded(
     picture: Picture,

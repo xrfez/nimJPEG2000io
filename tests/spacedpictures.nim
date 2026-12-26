@@ -141,7 +141,7 @@ func transformed[T](picture: Picture, x, y: int64): array[3, T] =
     undoRct(coded[0], coded[1], coded[2], plain[0], plain[1], plain[2])
   [plain[0][0], plain[1][0], plain[2][0]]
 
-func column*(picture: Picture, source: ChannelSource, index: int64): int64 =
+func column(picture: Picture, source: ChannelSource, index: int64): int64 =
   ## The value in the palette, extended by its sign, in the bytes a channel has.
   let entry = clamp(index, 0, Lookups - 1) * picture.channels.palette.entryBytes
   let at = int(picture.channels.palette.values.offset + entry + source.offset)

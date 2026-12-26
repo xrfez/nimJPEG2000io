@@ -38,7 +38,7 @@ import
 from nimJPEG2000io/output {.all.} import emitAccepted
 from nimJPEG2000io/parts {.all.} import addTile
 from nimJPEG2000io/tile {.all.} import addRows, checkStyle
-import tileplans
+import plannedtiles
 
 proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
   ## What the stages have charged when the pixels of the picture's one tile are written, with

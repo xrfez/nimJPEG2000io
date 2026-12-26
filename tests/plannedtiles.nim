@@ -1,5 +1,6 @@
 ## The pictures that the tests of a tile work on, opened from a reference file or made by hand,
-## with a request planned, and what `checkTiles` of tile.nim says of one.
+## with a request planned, and what `checkTiles` of tile.nim says of one. `check`, `isAccepted`,
+## `counted` and `handMade` serve ttile.nim alone, and stand here because that file is full.
 
 import std/[assertions, math]
 import
