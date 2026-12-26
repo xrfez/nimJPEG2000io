@@ -180,7 +180,7 @@ proc damageStaysInItsBlock() =
 proc wrongSymbols() =
   ## A wrong segmentation symbol is told, and spoils no more of the picture than its block does.
   ## Each changed byte lies inside one block of the highest resolution: `First` in one of the top
-  ## rows, `Last` in one of the bottom right corner. What a block keeps is checked in ttile.nim.
+  ## rows, `Last` in one of the bottom right corner. What a block keeps is checked in ttilepictures.nim.
   const
     RowBytes = 2 * 31
     First = 697
