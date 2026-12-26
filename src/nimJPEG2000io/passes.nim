@@ -24,11 +24,13 @@ const
   RefinedBits = 28
   AnySignificant = (1'u32 shl SignBits) - 1
   AnyVisited = 0xF'u32 shl VisitedBits
+  AnyRefined = 0xF'u32 shl RefinedBits
   LeftOfLine = 0b001'u32
   OwnInLine = 0b010'u32
   RightOfLine = 0b100'u32
   WindowMask = 0x1FF'u32
   Self = OwnInLine shl LineBits ## The coefficient itself in its window.
+  AllRowsSignificant = 0b010_010_010_010'u32 shl LineBits
   Around = WindowMask and not Self ## Its eight neighbours.
   MaxFlagWords = (MaxBlockSamples + 2) * 3
     ## A border of one word on every side saves each neighbour an edge check. It costs most for
@@ -174,7 +176,11 @@ proc propagateSignificance[C: Coder](
   ## Decodes the insignificant coefficients that have a significant neighbour (T.800 D.3.1).
   var bits = coder # A copy of its own costs a pass fewer loads and stores.
   for column in area.columns:
-    if (flags[column.word] and AnySignificant) != 0:
+    let word = flags[column.word]
+    # A fully significant column saves four row tests. Missing rows in the last stripe
+    # have no own significance bits, so a partial column keeps the normal scan.
+    if (word and AnySignificant) != 0 and
+        (word and AllRowsSignificant) != AllRowsSignificant:
       for row in 0 ..< column.rows:
         # Read again for each row: the one above may just have become significant.
         let window = flags[column.word].window(row)
@@ -194,10 +200,22 @@ proc refineMagnitude[C: Coder](
 ) =
   ## Decodes one more bit of each coefficient that was significant before this plane
   ## (T.800 D.3.3). With a `region` it leaves out those that `settle` marked.
+  const
+    RefinedColumn = AllRowsSignificant or AnyRefined
+    LaterContext = refinementContext(false, false)
   var bits = coder
   for column in area.columns:
     var word = flags[column.word]
-    if (word and AnySignificant) != 0:
+    if (word and (RefinedColumn or AnyVisited)) == RefinedColumn:
+      # All four rows are significant, were refined before, and were untouched by propagation.
+      # They share one context, saving four context selections and row flag updates.
+      for row in 0 ..< RowsPerStripe:
+        let
+          bit = bits.decision(LaterContext)
+          i = column.first + row * area.width
+        if not region or magnitude[i] >= 0:
+          magnitude[i] = magnitude[i] or (int64(bit) shl plane)
+    elif (word and AnySignificant) != 0:
       for row in 0 ..< column.rows:
         let window = word.window(row)
         if (window and Self) != 0 and (word and visited(row)) == 0:
@@ -224,23 +242,26 @@ proc cleanUp(
   ## Decodes the coefficients the other two passes left, and ends the plane (T.800 D.3.4).
   var mq = coder
   for column in area.columns:
-    var row = 0
-    if column.rows == RowsPerStripe and (flags[column.word] and AnySignificant) == 0:
-      # All four have context 0, and so none was visited: one decision can settle them.
-      row = RowsPerStripe
-      if mq.decision(RunLengthContext):
-        let high = int(mq.decision(UniformContext))
-        row = 2 * high + int(mq.decision(UniformContext))
-        mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-        inc row
-    while row < column.rows:
-      let
-        word = flags[column.word]
-        window = word.window(row)
-      if (window and Self) == 0 and (word and visited(row)) == 0:
-        if mq.decision(int(WindowContexts[band][int(window)])):
+    let initial = flags[column.word]
+    # A fully significant column saves four row tests. It can still have visited bits to clear.
+    if (initial and AllRowsSignificant) != AllRowsSignificant:
+      var row = 0
+      if column.rows == RowsPerStripe and (initial and AnySignificant) == 0:
+        # All four have context 0, and so none was visited: one decision can settle them.
+        row = RowsPerStripe
+        if mq.decision(RunLengthContext):
+          let high = int(mq.decision(UniformContext))
+          row = 2 * high + int(mq.decision(UniformContext))
           mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-      inc row
+          inc row
+      while row < column.rows:
+        let
+          word = flags[column.word]
+          window = word.window(row)
+        if (window and Self) == 0 and (word and visited(row)) == 0:
+          if mq.decision(int(WindowContexts[band][int(window)])):
+            mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
+        inc row
     flags[column.word] = flags[column.word] and not AnyVisited
   coder = mq
 

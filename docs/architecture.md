@@ -6,7 +6,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `src/nimJPEG2000io.nim`: the entry module: the public calls, and the one routine that runs the stages below in order.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
-- `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C).
+- `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C). It restores the interval with a counted shift and refills the code register at byte boundaries.
 - `rawbits.nim` reads the stuffed bits of one bounded raw segment, which bypasses the arithmetic coder (T.800 D.6).
 - `types.nim` defines the public options, image information, outcomes, and
   messages, plus byte spans.
@@ -38,7 +38,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
   precincts and blocks it needs. It refuses a tile whose packet headers stand apart from its packets or whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
-- `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told.
+- `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told. Fully significant stripe columns skip the propagation and cleanup scans. A column of previously refined samples shares one refinement context when propagation visited none of its rows.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `channelrows.nim`, and `output.nim` checks for both writers what the looking up does not.
 - `channelrows.nim` makes one row of one channel out of a tile's planes: transformed, level shifted, rounded and clipped to the depth and sign of its component, then as it stands or through the palette.
