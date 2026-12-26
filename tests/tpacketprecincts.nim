@@ -11,6 +11,7 @@
 ## or counted as a tree.
 ## The pictures: each of these was done by hand and failed with the name of the file: a second
 ## precinct refused; another packet order let through; and a picture left out of either table.
+## Assigning `@[]` to the refused component list in `firstTile` leaked 5,640 bytes under ASan.
 
 import std/[assertions, sequtils, strutils]
 import
@@ -40,7 +41,7 @@ const
     ## PPx and PPy, the lowest resolution first.
   LayeredPictures = ["rgb53lrcp.jp2", "rgb97lrcp.jp2"]
     ## Those that have several layers too. tpacketpictures.nim reads each to the end of its
-    ## tiles, and tpacketlayers.nim compares their samples.
+    ## tiles, and tpacketlayerpictures.nim compares their samples.
   RefusedPictures = {
     j2fRlcp: @["rgb53rlcp.jp2", "rgb97rlcp.jp2"],
     j2fRpcl: @["rgb53rpcl.jp2", "rgb97rpcl.jp2"],
@@ -366,7 +367,7 @@ proc firstTile(r: Reference): seq[TileComponent] =
         result.add tc
   if status != j2Ok:
     doAssert status == j2UnsupportedFeature, r.file & ": " & $status
-    result = @[]
+    result.setLen(0)
 
 proc testPictures() =
   # Every picture of several precincts is in one of the tables: those of the first are read by
