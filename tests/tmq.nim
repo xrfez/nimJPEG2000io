@@ -3,6 +3,7 @@
 ## breaks these checks. With the refill loop disabled, the J.22 example fails at decision 14.
 ## The state sweep fails with a changed packed Qe, a missing MPS switch on an LPS,
 ## the lower interval skipped, or the upper interval renormalized on every decision.
+## `newDecoderIsReady` fails when the contexts of `Mq()` start in state 0.
 
 import std/[assertions, random]
 import ./mqencoder
@@ -126,6 +127,12 @@ block workedExample:
   for i, pair in WorkedDecisions:
     let (context, bit) = pair
     doAssert ord(mq.decision(MqContext(context))) == bit, "J.22 decision " & $(i + 1)
+
+block newDecoderIsReady:
+  var mq = Mq()
+  mq.openSegment(WorkedBytes)
+  for i, (context, bit) in WorkedDecisions:
+    doAssert ord(mq.decision(MqContext(context))) == bit, "decision " & $(i + 1)
 
 proc checkUniform(data: openArray[byte], expected, name: string) =
   var mq: Mq

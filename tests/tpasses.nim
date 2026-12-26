@@ -3,6 +3,11 @@
 ## Seen to fail before the module was there, and with each condition of a pass, each refused
 ## style, each charge and the clearing of the flags taken out alone. With a line of words left
 ## out of `FlagBytes`, `memory_of_a_block` fails.
+## For the sets of rows: seen to fail with the line above or below the stripe not told of a new
+## coefficient, with the four rows of a run taken for one when some are missing or have a
+## significant neighbour, with the row that a run names decoded again, with the visited rows
+## refined, cleaned up or kept for the next plane, with no row marked as refined, and with the
+## visited or the significant rows left out of `countKnown`.
 ## For passes that are terminated one by one: seen to fail with no new start for a pass, with
 ## the contexts reset at each start and with the data read for a block that was joined in the
 ## storage (`small_blocks_come_back`), and with each condition on the list of segments taken
@@ -13,10 +18,10 @@
 ## `segments_of_raw_passes_that_do_not_fit` without the count of the segments, and
 ## `styles_not_built` when another block coder is no longer refused.
 ## For the styles of the contexts and of the symbols: `pictures_of_each_style` and
-## `every_style_comes_back` fail without the reset, without the line below a stripe emptied (its
-## significance or its signs) and without the symbols read, `causal_contexts_end_at_the_stripe`
-## without that line emptied, and `wrong_segmentation_symbols` with the plane kept, one plane
-## more or less dropped, a sign left on a coefficient that became zero, or `j2Ok` returned.
+## `every_style_comes_back` fail without the reset, without the line below a stripe emptied and
+## without the symbols read, `causal_contexts_end_at_the_stripe` without that line emptied, and
+## `wrong_segmentation_symbols` with the plane kept, one plane more or less dropped, a sign left
+## on a coefficient that became zero, or `j2Ok` returned.
 ## For regions of interest: `regions_after_each_pass`, `regions_in_larger_blocks`,
 ## `regions_with_another_shift`, `wrong_symbols_in_regions` and `pictures_with_regions` fail
 ## without the shift in the passes. The first of them also fails with the magnitudes not settled
@@ -1082,8 +1087,9 @@ block predictable_termination:
   doAssert bench.coeff.values == @[1'i64, 5, 1, 0]
 
 block memory_of_a_block:
-  # A word of flags for each column of a stripe, with a border, for the longest block: one row.
-  doAssert FlagBytes == (4096 + 2) * 3 * 4
+  # Eight bytes of flags for each column of a stripe, with a border of one. Of all blocks, one of
+  # 819 by 5 has the most, though one of 1024 by 4 is longer.
+  doAssert FlagBytes == (819 + 2) * (2 + 2) * 8
   let spec = Source(width: 4, height: 5).makeSpec(6, 2, 100)
   var
     exact = initBench(memory = FlagBytes + CoeffBytes)

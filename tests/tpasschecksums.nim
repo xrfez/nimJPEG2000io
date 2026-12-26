@@ -2,6 +2,9 @@
 ## Swapping the left and lower neighbour counts for the significance context changes the checksum.
 ## It also changes when every pass uses the cleanup fill, when zero sound passes walk the
 ## flags, or when a block reuses the previous block's flags.
+## And when the row below a new coefficient is not visited in the same pass, or is though it is
+## significant, when a neighbour's sign is lost, when the last stripe has rows the block has not,
+## and when a vertically causal block looks at the line below its stripe.
 
 import std/[assertions, random]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]

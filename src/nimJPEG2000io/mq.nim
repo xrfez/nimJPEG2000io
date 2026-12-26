@@ -23,14 +23,15 @@ func estimates(): array[2 * MqStates.len, Estimate] =
 
 const Estimates = estimates()
 
-func contextEstimates(states: array[MqContext, uint8]): array[MqContext, Estimate] =
-  for context, state in states:
+func initialEstimates(): array[MqContext, Estimate] =
+  for context, state in InitialMqStates:
     result[context] = Estimates[2 * int(state)]
 
-const InitialEstimates = contextEstimates(InitialMqStates)
+const InitialEstimates = initialEstimates()
 
 type Mq* = object
-  ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. The private
+  ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. `Mq()` has the
+  ## contexts of a new code-block; after `var mq: Mq` alone, call `resetContexts`. The private
   ## fields name the registers of T.800 C.3 (Table C.3, BYTEIN).
   data: ptr UncheckedArray[byte]
   next, limit: int ## Offsets of B1, the byte after B, and of the segment's end.
@@ -38,12 +39,12 @@ type Mq* = object
   interval: uint32 = 0x8000 ## A.
   previous: byte ## B, the byte read last.
   bits: int32 ## CT, the shifts left until the next byte is needed.
-  states: array[MqContext, Estimate] =
-    contextEstimates(default(typeof(InitialMqStates)))
+  states: array[MqContext, Estimate] = InitialEstimates
+    ## Those of T.800 Table D.7, so that a new decoder is ready for its first segment.
 
 proc resetContexts*(mq: var Mq) {.raises: [].} =
   ## Resets the probability states and MPS values to T.800 Table D.7.
-  ## Call at the start of a code-block and when its coding style calls for a reset.
+  ## Call before another code-block and when the coding style calls for a reset.
   mq.states = InitialEstimates
 
 proc byteIn(mq: var Mq) {.inline, raises: [].} =

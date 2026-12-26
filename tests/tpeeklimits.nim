@@ -7,15 +7,18 @@
 ## charged by the number of components.
 ## `workOfManyTiles` was seen to fail without the charge of `tileComponent`. `stopInAPeek` was seen to
 ## fail with nothing asked, with a question before every tile, with one after the last tile, and
-## with the answer passed over.
+## with the answer passed over. `limits` was seen to fail with twice as many words of flags for a
+## block, and with the flags left out of what a peek counts.
 ## `noStrideWithoutChannels` was seen to fail when `layOutPixels` reported the stride despite
 ## the memory limit on the output-channel list.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
 import
-  nimJPEG2000io/
-    [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile]
+  nimJPEG2000io/[
+    budget, channels, coding, grid, jp2, layout, markers, parts, passes, pixels,
+    segments, tile,
+  ]
 import decoding except file, stream
 import peeking, refpics
 from packetstreams import limitsOf
@@ -194,7 +197,11 @@ proc limits() =
   # The memory of the decode counts: the headers alone take far less than its block buffers.
   let r = file().expect(j2LimitReached, options = J2kOptions(maxBytes: 50_000))
   doAssert r.info.outputChannels.len == 1
-  file().expect(j2Ok, options = J2kOptions(maxBytes: 150_000))
+  # The flags and the arrays of one block are most of what so small a picture takes.
+  let blockBytes = int64(FlagBytes + CoeffBytes)
+  let needed = file().leastMemory
+  doAssert needed in blockBytes .. blockBytes + 20_000, $needed
+  doAssert needed < 90_000, $needed
 
 proc noStrideWithoutChannels() =
   for maxBytes in 206'i64 .. 232'i64:
