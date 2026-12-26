@@ -24,6 +24,7 @@ const
   RefinedBits = 28
   AnySignificant = (1'u32 shl SignBits) - 1
   AnyVisited = 0xF'u32 shl VisitedBits
+  AnyRefined = 0xF'u32 shl RefinedBits
   LeftOfLine = 0b001'u32
   OwnInLine = 0b010'u32
   RightOfLine = 0b100'u32
@@ -199,10 +200,22 @@ proc refineMagnitude[C: Coder](
 ) =
   ## Decodes one more bit of each coefficient that was significant before this plane
   ## (T.800 D.3.3). With a `region` it leaves out those that `settle` marked.
+  const
+    RefinedColumn = AllRowsSignificant or AnyRefined
+    LaterContext = refinementContext(false, false)
   var bits = coder
   for column in area.columns:
     var word = flags[column.word]
-    if (word and AnySignificant) != 0:
+    if (word and (RefinedColumn or AnyVisited)) == RefinedColumn:
+      # All four rows are significant, were refined before, and were untouched by propagation.
+      # They share one context, saving four context selections and row flag updates.
+      for row in 0 ..< RowsPerStripe:
+        let
+          bit = bits.decision(LaterContext)
+          i = column.first + row * area.width
+        if not region or magnitude[i] >= 0:
+          magnitude[i] = magnitude[i] or (int64(bit) shl plane)
+    elif (word and AnySignificant) != 0:
       for row in 0 ..< column.rows:
         let window = word.window(row)
         if (window and Self) != 0 and (word and visited(row)) == 0:
