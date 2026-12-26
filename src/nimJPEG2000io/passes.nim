@@ -200,15 +200,14 @@ proc refineMagnitude[C: Coder](
 ) =
   ## Decodes one more bit of each coefficient that was significant before this plane
   ## (T.800 D.3.3). With a `region` it leaves out those that `settle` marked.
-  const
-    RefinedColumn = AllRowsSignificant or AnyRefined
-    LaterContext = refinementContext(false, false)
+  const LaterContext = refinementContext(false, false)
   var bits = coder
   for column in area.columns:
     var word = flags[column.word]
-    if (word and (RefinedColumn or AnyVisited)) == RefinedColumn:
-      # All four rows are significant, were refined before, and were untouched by propagation.
-      # They share one context, saving four context selections and row flag updates.
+    if (word and AnyRefined) == AnyRefined:
+      # A refined bit is set only on a significant row, and significance is never lost. Propagation
+      # marks visited only a row that is insignificant, so four refined bits mean four significant
+      # rows, none visited. They share one context, saving four context selections and flag updates.
       for row in 0 ..< RowsPerStripe:
         let
           bit = bits.decision(LaterContext)
