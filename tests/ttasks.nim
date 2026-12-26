@@ -3,18 +3,20 @@
 ## exits 1 when a file fails and 2 for an unknown name or a wrong NIM_DEV_MIN_GB, and does not
 ## link an unchanged tester again; the tester lies in the checkout's bin/, under a name no other
 ## build uses, and runs that start at once, or after a change of it, do not take it from each
-## other; `nim testRelease` runs the named file as release and as danger, each from a program and
-## a cache folder of its own, with the caller's --flags before the task's; so does `nim asan`; the
-## log that a failed `nim test` names is there afterwards. The tester itself is guarded by
-## ttester.nim.
+## other; one that does not compile leaves nothing behind, and a checkout inside another one
+## builds in its own bin/; `nim testRelease` runs the named file as release and as danger, each
+## from a program and a cache folder of its own, with the caller's --flags before the task's; so
+## does `nim asan`; the log that a failed `nim test` names is there afterwards. The tester itself
+## is guarded by ttester.nim.
 ##
 ## Seen to fail: with one cache folder for all flags; with the --check-args question taken out of
 ## config.nims, or its answer ignored; without a hash in the program's name, or with the build in
-## a folder that two runs share; with a second --flags replacing the first; with the tester built
-## as bin/tester; with the task's --flags before the caller's, in `testRelease` and in `asan`;
-## with old logs removed before --check-args leaves; with a task's name compared letter by letter;
-## with NIM_DEV_MIN_GB read when the first file starts; with the error of the last removal not
-## caught, which hid the check that failed.
+## a folder that two runs share; with `mkdir` and `ln` given paths that begin at the current
+## folder; with the folder of a failed build left; with a second --flags replacing the first; with
+## the tester built as bin/tester; with the task's --flags before the caller's, in `testRelease`
+## and in `asan`; with old logs removed before --check-args leaves; with a task's name compared
+## letter by letter; with NIM_DEV_MIN_GB read when the first file starts; with the error of the
+## last removal not caught, which hid the check that failed.
 
 import std/[os, osproc, sequtils, streams, strutils, times]
 
@@ -71,6 +73,10 @@ quit "no second tester"
 """,
   )
   writeFile(checkout / "tests" / "tquick.nim", "echo 1\n")
+  # The folder of a build that was killed, or of one at work: nobody else may use it.
+  let others = checkout / "bin" / "tester-build-0"
+  createDir(others)
+  writeFile(others / "theirs", "")
   proc start(args: varargs[string]): Process =
     startProcess(
       getCurrentCompilerExe(),
@@ -101,8 +107,30 @@ quit "no second tester"
     p.close
   doAssert failed.len == 0,
     "runs at once: " & $failed.len & " failed:\n" & failed.join("\n")
+  doAssert toSeq(walkDir(others)).mapIt(it.path) == @[others / "theirs"],
+    "a build worked in another's folder"
+  removeDir(others)
   let programs = testerPrograms(checkout)
   doAssert programs.len == 2, "not one program for each tester: " & $programs
+
+proc checkBroken(checkout: string) =
+  ## A tester that does not compile, in a checkout that lies in another one: exit 1 with the
+  ## compiler's words, nothing left of the build, and nothing made in the outer checkout.
+  let inner = checkout / "inner"
+  createDir(inner / "tests")
+  let config = currentSourcePath().parentDir.parentDir / "config.nims"
+  for folder in [checkout, inner]:
+    copyFile(config, folder / "config.nims")
+  writeFile(inner / "tests" / "tester.nim", "echo undeclared\n")
+  let command = quoteShell(getCurrentCompilerExe()) & " test"
+  let (broken, code) = execCmdEx(command, workingDir = inner)
+  doAssert code == 1 and "undeclared identifier" in broken, broken
+  doAssert testerPrograms(inner).len == 0
+  writeFile(inner / "tests" / "tester.nim", "echo \"it runs\"\n")
+  let (whole, wholeCode) = execCmdEx(command, workingDir = inner)
+  doAssert wholeCode == 0 and "it runs" in whole, whole
+  doAssert testerPrograms(inner).len == 1
+  doAssert not dirExists(checkout / "bin"), "built in the outer checkout"
 
 proc removeAtEnd(dir: string) =
   ## Removes `dir` in the `finally` of a check. What stays is named in one line: an error raised
@@ -117,7 +145,10 @@ proc main() =
   let tests = fx / "tests"
   let spaced = fx / "dir with space"
   let state = fx / "state"
+  # Not in `fx`: the outermost config.nims is the one whose task runs, and there bin/ exists.
+  let outer = fx & "-outer"
   removeDir(fx)
+  removeDir(outer)
   for d in [tests, spaced, state]:
     createDir(d)
   let here = currentSourcePath().parentDir
@@ -195,6 +226,7 @@ doAssert defined(extra)
       "the task's flags do not come last: " & $flags
     checkAsanFlags(fx / "asan", task)
     checkAtOnce(fx / "at once")
+    checkBroken(outer)
     putEnv("NIM_DEV_MIN_GB", "many")
     let (wrong, wrongCode) = task("test tquoted")
     doAssert wrongCode == 2 and "NIM_DEV_MIN_GB needs a whole number" in wrong,
@@ -204,5 +236,6 @@ doAssert defined(extra)
     delEnv("FX_STATE")
     delEnv("XDG_CACHE_HOME")
     removeAtEnd(fx)
+    removeAtEnd(outer)
 
 main()
