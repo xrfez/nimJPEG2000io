@@ -6,25 +6,47 @@ import ./[source, tables, types]
 type
   MqContext* = range[0 .. 18] ## Context labels from T.800 Annex D.
 
-  Mq* = object
-    ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. The private
-    ## fields name the registers of T.800 C.3 (Table C.3, BYTEIN).
-    data: ptr UncheckedArray[byte]
-    next, limit: int ## Offsets of B1, the byte after B, and of the segment's end.
-    code: uint32 ## C, with Chigh in the upper half.
-    interval: uint32 = 0x8000 ## A.
-    previous: byte ## B, the byte read last.
-    bits: int ## CT, the shifts left until the next byte is needed.
-    states: array[MqContext, uint8]
-    mps: array[MqContext, bool]
+  Estimate = object
+    ## A Table C.2 state and its MPS, stored in the low bit of `nextMps`.
+    qe: uint16
+    nextMps, nextLps: uint8 ## Transition indices in `Estimates`.
+
+func estimates(): array[2 * MqStates.len, Estimate] =
+  # Entry 2*i+m holds state i with MPS m. An LPS can change both.
+  for i, state in MqStates:
+    for mps in 0'u8 .. 1:
+      result[2 * i + int(mps)] = Estimate(
+        qe: state.qe,
+        nextMps: 2 * state.nextMps + mps,
+        nextLps: 2 * state.nextLps + (mps xor uint8(state.switchMps)),
+      )
+
+const Estimates = estimates()
+
+func contextEstimates(states: array[MqContext, uint8]): array[MqContext, Estimate] =
+  for context, state in states:
+    result[context] = Estimates[2 * int(state)]
+
+const InitialEstimates = contextEstimates(InitialMqStates)
+
+type Mq* = object
+  ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. The private
+  ## fields name the registers of T.800 C.3 (Table C.3, BYTEIN).
+  data: ptr UncheckedArray[byte]
+  next, limit: int ## Offsets of B1, the byte after B, and of the segment's end.
+  code: uint32 ## C, with Chigh in the upper half.
+  interval: uint32 = 0x8000 ## A.
+  previous: byte ## B, the byte read last.
+  bits: int32 ## CT, the shifts left until the next byte is needed.
+  states: array[MqContext, Estimate] =
+    contextEstimates(default(typeof(InitialMqStates)))
 
 proc resetContexts*(mq: var Mq) {.raises: [].} =
   ## Resets the probability states and MPS values to T.800 Table D.7.
   ## Call at the start of a code-block and when its coding style calls for a reset.
-  mq.states = InitialMqStates
-  mq.mps = default(typeof(mq.mps))
+  mq.states = InitialEstimates
 
-proc byteIn(mq: var Mq) {.raises: [].} =
+proc byteIn(mq: var Mq) {.inline, raises: [].} =
   # T.800 C.3.4 and D.4.1. Only real non-marker bytes advance the offset.
   # start validates the span and sets limit to its length, which fits in int.
   mq.bits = 8
@@ -70,12 +92,12 @@ proc start*(mq: var Mq, data: openArray[byte], span: Span): J2kStatus {.raises: 
     mq.bits -= 7
     mq.interval = 0x8000
 
-proc renormalize(mq: var Mq) {.raises: [].} =
+proc renormalize(mq: var Mq) {.inline, raises: [].} =
   # T.800 C.3.3. A lies in 1..0x7FFF, so at most 15 shifts restore its leading bit.
   # Shift C in chunks ending at byte boundaries, where BYTEIN inserts the next byte.
   # The loop body runs once for each byte brought in, not once a bit, and the shift after it
   # does the rest: that saves mispredictions.
-  var shifts = countLeadingZeroBits(mq.interval) - 16
+  var shifts = int32(countLeadingZeroBits(mq.interval) - 16)
   mq.interval = mq.interval shl shifts
   while shifts > mq.bits:
     mq.code = mq.code shl mq.bits
@@ -87,29 +109,31 @@ proc renormalize(mq: var Mq) {.raises: [].} =
 proc decision*(mq: var Mq, context: MqContext): bool {.inline, raises: [].} =
   ## Decodes one bit from the current segment. Call after a successful `start`.
   ## The caller supplies the decision count. A marker or span end supplies ones.
-  # Context indices are typed. Stored probability indices start in Table D.7
-  # and are replaced only by Table C.2 transitions, all in 0..46.
+  # Context indices are typed. Every transition in Estimates names another entry in Estimates.
   {.push boundChecks: off.}
-  let state = MqStates[mq.states[context]]
-  let qe = uint32(state.qe)
+  let
+    state = mq.states[context]
+    mps = (state.nextMps and 1) != 0
+    qe = uint32(state.qe)
+
+  template finish(lps: bool): bool =
+    let next = if lps: state.nextLps else: state.nextMps
+    mq.states[context] = Estimates[next]
+    mq.renormalize()
+    mps xor lps
+
   # T.800 C.3.2. A is normalized on entry, so subtracting Qe leaves it positive.
   # The upper interval is the MPS unless it is smaller than the lower interval.
   mq.interval -= qe
-  let swapped = mq.interval < qe
-  let lower = (mq.code shr 16) < qe
-  if lower:
+  if (mq.code shr 16) < qe:
+    let lps = mq.interval >= qe
     mq.interval = qe
+    result = finish(lps)
   else:
     mq.code -= qe shl 16
-
-  result = mq.mps[context]
-  if mq.interval < 0x8000:
-    if lower != swapped:
-      result = not result
-      if state.switchMps:
-        mq.mps[context] = result
-      mq.states[context] = state.nextLps
+    if mq.interval < 0x8000:
+      let lps = mq.interval < qe
+      result = finish(lps)
     else:
-      mq.states[context] = state.nextMps
-    mq.renormalize()
+      result = mps
   {.pop.}
