@@ -8,7 +8,8 @@ type
     j2BadBox ## A box in the file's wrapper is present but not legal.
     j2BadHeader
       ## A header field is present but not legal. A tile with invalid settings is skipped, and
-      ## its samples are zero if the decoder wrote another tile.
+      ## its samples are zero if the decoder wrote another tile. Such a tile is told
+      ## before anything that is cut, missing or damaged.
     j2BadPacket ## A packet is present, but its header or body is not legal.
     j2CutData
       ## The file ends before bytes a length or marker requires, a tile is missing, or a

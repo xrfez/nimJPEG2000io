@@ -34,6 +34,7 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     request: Plan
     format: PixelFormat
     feature: J2kFeature
+    badTiles: set[uint16]
   template bytes(): untyped =
     data.toOpenArrayByte(0, data.high)
 
@@ -58,7 +59,8 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     format,
   )
   step checkTiles(
-    canvas, styles, index, request, format, channels, j2Ok, nil, budget, feature
+    canvas, styles, index, request, format, channels, j2Ok, nil, budget, feature,
+    badTiles,
   )
 
 proc hugeClaims() =

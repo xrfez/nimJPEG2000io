@@ -20,11 +20,6 @@ const
   PrecinctWork = 40 ## For each precinct that `packetMemory` looks at.
   PrecinctsSeen = 9 ## The most it looks at of one resolution.
 
-type TileJudgment* = object
-  ## Recoverable results of checking the requested tiles, shared by peek and decode.
-  bad*: set[uint16] ## Tile numbers whose settings were refused as `j2BadHeader`.
-  firstFault*: J2kStatus ## The first missing or bad tile in raster order.
-
 static:
   # Both wavelets count in samples of this size, and their records are of one size.
   doAssert sizeof(float64) == SampleBytes
@@ -271,18 +266,21 @@ proc largestTile(
     stop: StopAsked,
     budget: var Budget,
     largest: var int64,
-    judgment: var TileJudgment,
+    badTiles: var set[uint16],
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Judges the touched tiles in raster order. The first skipped tile gives `firstFault`.
-  var components: seq[TileComponent] = @[]
+  ## Judges the touched tiles in raster order, up to the first that refuses the picture, and
+  ## returns the memory of the largest.
+  var
+    components: seq[TileComponent] = @[]
+    anyUsable = false
   if standing == j2Ok:
     components = newSeq[TileComponent](canvas.components.len)
   var questions = initQuestions(stop, budget)
   result = j2Ok
   for tile in plan.touched:
-    var skipped = j2CutData
     if isOnly or index.usableParts(tile) > 0:
+      # None is due before the first tile, nor asked after the last.
       result = questions.askWhenDue(budget)
       if result == j2Ok:
         if standing == j2Ok:
@@ -294,15 +292,15 @@ proc largestTile(
           largest = max(largest, bytes)
         else:
           result = checkComponents(canvas, styles, plan, tile, budget, feature)
-      skipped = j2Ok
-      if result == j2BadHeader and not isOnly:
-        judgment.bad.incl uint16(tile)
-        skipped = result
+      if result == j2Ok:
+        anyUsable = true
+      elif result == j2BadHeader and not isOnly:
+        badTiles.incl uint16(tile)
         result = j2Ok
-      if result != j2Ok:
+      else:
         return
-    if judgment.firstFault == j2Ok:
-      judgment.firstFault = skipped
+  if standing == j2Ok and not anyUsable and badTiles != {}:
+    result = j2BadHeader
 
 proc checkTiles*(
     canvas: Canvas,
@@ -315,7 +313,7 @@ proc checkTiles*(
     stop: StopAsked,
     budget: var Budget,
     feature: var J2kFeature,
-    judgment: var TileJudgment,
+    badTiles: var set[uint16],
 ): J2kStatus {.raises: [].} =
   ## Tells from the headers whether the tiles of a request can be decoded within the memory that
   ## `budget` has left. `plan` was made from `canvas`, `index` was read with `styles`, and `format`
@@ -328,9 +326,8 @@ proc checkTiles*(
   ## records. Nothing else is asked or counted then, and `format` may be empty.
   ##
   ## For a picture of several tiles, a tile without `usableParts` or with invalid settings is
-  ## passed over. `judgment` records which tiles have invalid settings and the first skipped
-  ## tile's `j2CutData` or `j2BadHeader` in raster order. Only a picture of one tile is judged by its
-  ## main header when no part is usable. Invalid settings in that one tile refuse the picture.
+  ## passed over. `badTiles` gets the numbers of those with invalid settings. Only a picture of one
+  ## tile is judged by its main header when no part is usable, and refused for invalid settings.
   ##
   ## Tiles are decoded one after the other, so the largest usable one counts. These are alive
   ## together until its pixels are written, and added up:
@@ -362,12 +359,12 @@ proc checkTiles*(
   ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for
   ##   components of two wavelets, and for what the packets, their order and the coding passes
   ##   refuse;
-  ## - `j2BadHeader` when invalid tile settings leave no tile to decode and give the first fault.
+  ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded.
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
   ## sources and for a source whose component is not there.
-  judgment = TileJudgment()
+  badTiles = {}
   let held = recordBytes(canvas)
   var count = 0'i64
   if held == 0 or (standing == j2Ok and channels.sources.len == 0):
@@ -382,7 +379,7 @@ proc checkTiles*(
     var largest = 0'i64
     result = largestTile(
       canvas, styles, index, plan, format, channels, isOnly, inTheWay, stop, budget,
-      largest, judgment, feature,
+      largest, badTiles, feature,
     )
     if inTheWay == j2Ok:
       if result == j2Ok:
@@ -392,25 +389,3 @@ proc checkTiles*(
       discard budget.releaseMemory(held)
     if result == j2Ok:
       result = inTheWay
-      if result == j2Ok and largest == 0 and judgment.firstFault == j2BadHeader:
-        result = j2BadHeader
-
-proc checkTiles*(
-    canvas: Canvas,
-    styles: CodingSet,
-    index: PartIndex,
-    plan: Plan,
-    format: PixelFormat,
-    channels: Channels,
-    standing: J2kStatus,
-    stop: StopAsked,
-    budget: var Budget,
-    feature: var J2kFeature,
-): J2kStatus {.raises: [].} =
-  ## Checks whether the request can be decoded. Skipped tiles are reported by the overload
-  ## with `judgment`.
-  var judgment: TileJudgment
-  checkTiles(
-    canvas, styles, index, plan, format, channels, standing, stop, budget, feature,
-    judgment,
-  )

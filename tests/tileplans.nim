@@ -72,9 +72,10 @@ proc opened*(file: string, options = J2kOptions()): Picture =
 proc check*(
     picture: Picture, budget: var Budget, standing = j2Ok
 ): tuple[status: J2kStatus, feature: J2kFeature] =
+  var badTiles: set[uint16]
   result.status = checkTiles(
     picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
-    picture.channels, standing, nil, budget, result.feature,
+    picture.channels, standing, nil, budget, result.feature, badTiles,
   )
 
 proc check*(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =

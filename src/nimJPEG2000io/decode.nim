@@ -10,8 +10,8 @@ import
 
 export StopAsked
 
-const TileFaults* = {j2BadHeader, j2CutData, j2BadPacket, j2DamagedData}
-  ## Faults that allow decoding to continue with the next tile.
+const TileFaults* = {j2CutData, j2BadPacket, j2DamagedData}
+  ## The faults of a tile that is written all the same, from what its bytes gave.
 
 type
   PartSpans = array[int(high(uint8)), Span]
@@ -287,12 +287,12 @@ proc decodeTiles*(
     plan: Plan,
     format: PixelFormat,
     channels: Channels,
+    badTiles: set[uint16],
     stop: StopAsked,
     budget: var Budget,
     dst: var openArray[byte],
     emitted: var bool,
     feature: var J2kFeature,
-    badTiles: set[uint16] = {},
 ): J2kStatus {.raises: [].} =
   ## Decodes the tiles that the request touches, one after the other in raster order, and writes
   ## the pixels of each into `dst`, which holds the whole picture. `checkTiles` has accepted the
@@ -302,10 +302,10 @@ proc decodeTiles*(
   ## no tile wrote is zero. Else `dst` is as it was. No tile is written in part.
   ##
   ## The status is `j2Ok`, or the first of `TileFaults` that a tile had. A tile without
-  ## `usableParts` or with invalid settings is passed over and gives `j2CutData` or `j2BadHeader`,
-  ## respectively. Other tiles hold what their bytes gave: a missing block has zero coefficients,
-  ## and one whose bytes end early or are damaged has what `decodeBlock` says. Any failure outside
-  ## `TileFaults` ends the decode at once and is returned in place of a fault.
+  ## `usableParts` is passed over and gives `j2CutData`. One of `badTiles` is passed over too, and
+  ## the caller tells it. Other tiles hold what their bytes gave: a missing block has zero
+  ## coefficients, and one whose bytes end early or are damaged has what `decodeBlock` says. Any
+  ## failure outside `TileFaults` ends the decode at once and is returned in place of a fault.
   ##
   ## `stop` is asked in each tile while its packets are read, as `readPackets` tells, before each
   ## code-block, before the wavelet of each component and before the pixels are written, and not
@@ -318,15 +318,11 @@ proc decodeTiles*(
   emitted = false
   result = j2Ok
   for tile in plan.touched:
-    let status =
-      if uint16(tile) in badTiles:
-        j2BadHeader
-      else:
-        work.decodeTile(
-          data, canvas, styles, index, plan, format, channels, tile, stop, budget, dst,
-          emitted, feature,
-        )
-    result = fault.goOn(status)
-    if result != j2Ok:
-      return
+    if uint16(tile) notin badTiles:
+      result = fault.goOn work.decodeTile(
+        data, canvas, styles, index, plan, format, channels, tile, stop, budget, dst,
+        emitted, feature,
+      )
+      if result != j2Ok:
+        return
   result = fault

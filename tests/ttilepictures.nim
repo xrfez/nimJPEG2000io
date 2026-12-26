@@ -26,8 +26,19 @@ proc decoded(
   var feature: J2kFeature
   dst = newSeq[byte](picture.format.totalBytes)
   result = work.decodeTiles(
-    picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
-    picture.format, picture.channels, nil, budget, dst, emitted, feature,
+    picture.data,
+    picture.canvas,
+    picture.styles,
+    picture.index,
+    picture.plan,
+    picture.format,
+    picture.channels,
+    {},
+    nil,
+    budget,
+    dst,
+    emitted,
+    feature,
   )
 
 proc tileToPixels() =
@@ -211,8 +222,19 @@ proc onlyPlanesAreHeld() =
 
   proc run(work: var Workspace, picture: Picture) =
     discard work.decodeTiles(
-      picture.data, picture.canvas, picture.styles, picture.index, picture.plan,
-      picture.format, picture.channels, nil, budget, dst, emitted, feature,
+      picture.data,
+      picture.canvas,
+      picture.styles,
+      picture.index,
+      picture.plan,
+      picture.format,
+      picture.channels,
+      {},
+      nil,
+      budget,
+      dst,
+      emitted,
+      feature,
     )
     doAssert emitted
 

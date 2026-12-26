@@ -77,12 +77,13 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
    Components of different wavelets are refused here, because `output.nim` takes one sample type.
 
 A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
-the headers go. The status is the first failure, in the order of the list, with one exception. Cut data or
-a fault among the tile-parts, behind a sound main header, is told only when nothing else is in the way,
-because what stands before it can be decoded. Each module exports the set of the features it refuses.
+the headers go. The status is the first failure, in the order of the list, with one exception. What a decode
+goes on behind is told only when nothing else is in the way: first the settings of one tile of several that
+cannot be right, wherever it stands, then cut data or a fault among the tile-parts. Each module exports the
+set of the features it refuses.
 
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
-cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
+such tiles and tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
 for each tile that the request touches, in raster order:
 1. `packets.nim` with `packetwalk.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
    bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
@@ -94,9 +95,11 @@ for each tile that the request touches, in raster order:
 
 Only the last step writes to that buffer, and nothing can fail after it began. For the first tile it sets the whole
 output to zero before it writes. So a stop or a limit leaves the buffer untouched, or whole with zeros for the
-tiles that were not reached; it ends the decode. A tile that is missing is passed over as cut. A fault in the
-packets ends step 1, and the others go on with the blocks that were read. A block with a wrong segmentation
-symbol keeps the bit-planes above it, and the tile goes on. The first fault of all tiles is the status. The driver has no formula of its own: each belongs to a stage.
+tiles that were not reached; it ends the decode. A tile that is missing is passed over as cut. One whose
+settings cannot be right is passed over too, and the headers told it. A fault in the packets ends step 1, and the others go on
+with the blocks that were read. A block with a wrong segmentation symbol keeps the bit-planes above it, and the
+tile goes on. The first fault of all tiles is the status, unless the headers told one. The driver has no formula
+of its own: each belongs to a stage.
 
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that pixel spacing
 with the same `layout.nim` and `pixels.nim`, so that both calls give one size, and compares the reduction with
