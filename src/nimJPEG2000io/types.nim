@@ -6,7 +6,10 @@ type
     j2Ok ## The operation succeeded.
     j2NotJpeg2000 ## The bytes are not a JPEG 2000 image.
     j2BadBox ## A box in the file's wrapper is present but not legal.
-    j2BadHeader ## A header field is present but not legal.
+    j2BadHeader
+      ## A header field is present but not legal. A tile with invalid settings is skipped, and
+      ## its samples are zero if the decoder wrote another tile. Such a tile is told
+      ## before anything that is cut, missing or damaged.
     j2BadPacket ## A packet is present, but its header or body is not legal.
     j2CutData
       ## The file ends before bytes a length or marker requires, a tile is missing, or a
@@ -254,9 +257,9 @@ type
       ## The entries are in no fixed order: `index` tells which channel each one is about.
     paletteEntries*: int64
       ## Number of entries in the palette used by the output channels, known once the main
-      ## header and channel mappings have been read. Zero for a bare codestream or when no
-      ## output channel uses a palette. `reduce` averages entry numbers, which can give wrong
-      ## colours.
+      ## header and channel mappings have been read. Zero before the headers are read that far,
+      ## for a bare codestream, or when no output channel uses a palette. `reduce` averages entry
+      ## numbers, which can give wrong colours.
     output*: J2kRect
       ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
       ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
@@ -266,7 +269,8 @@ type
     outputChannels*: seq[J2kOutputChannel]
       ## One record per output channel, in output order, with the depth and sign of the component
       ## or palette column it comes from. Told also for a picture that is refused.
-    pixelStride*: int64 ## Bytes per interleaved pixel. Rows are tightly packed.
+    pixelStride*: int64
+      ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
     incomplete*: bool
       ## The codestream legally omits some encoded image contributions.
       ## No call sets it yet: always false.

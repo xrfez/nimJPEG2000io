@@ -44,6 +44,8 @@ for channel in info.outputChannels:
 whether it is `signed`, and how many `bytes` it takes. A sample of up to 8 bits takes one byte, a deeper one
 two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 65535.
 
+When the result has an empty `info.outputChannels` list, `info.pixelStride` is zero.
+
 `info.colourSpaces` says what the channels mean. It is empty for a bare codestream. For an ICC profile
 (`j2cIcc`), `iccProfile.offset` and `iccProfile.len` say where the profile stands in the bytes you gave.
 

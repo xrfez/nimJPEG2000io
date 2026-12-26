@@ -48,8 +48,9 @@ type
     channels: Channels
     plan: Plan
     format: PixelFormat
+    badTiles: set[uint16] ## The tiles of the request whose settings cannot be right.
     decodable: bool
-      ## Nothing is in the way of a decode, though tile-parts may be cut or damaged.
+      ## Nothing is in the way of a decode, though some tiles may be skipped.
 
 func note(
     r: var J2kResult, status: J2kStatus, feature = j2fUnspecified, marker = 0'u16
@@ -177,8 +178,9 @@ proc layOutPixels(
       result = j2LimitReached # On a 32-bit computer no buffer is that long.
     if result == j2Ok:
       result = refusal(made.canvas.components, made.channels.sources, feature)
-  info.outputChannels = made.format.channels
-  info.pixelStride = made.format.pixelStride
+  if made.format.channels.len > 0:
+    info.outputChannels = made.format.channels
+    info.pixelStride = made.format.pixelStride
 
 proc planRequest(
     made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
@@ -206,7 +208,7 @@ proc planRequest(
   if r.ok:
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
-      standing, options.stop, made.budget, feature,
+      standing, options.stop, made.budget, feature, made.badTiles,
     )
     r.note(tiles, feature)
     if tiles == j2InvalidRequest:
@@ -223,8 +225,8 @@ proc prepare(
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
   ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
   ## of the main header, the pixels, then what else is not built of the tiles, and their memory.
-  ## Only a cut or a fault among the tile-parts waits until the end: what stands before it can be
-  ## decoded, unless one of the others is in the way.
+  ## Only what a decode goes on behind waits until the end: first settings of a tile that cannot
+  ## be right, wherever it stands, then a cut or a fault among the tile-parts.
   r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
@@ -243,6 +245,8 @@ proc prepare(
     r.note(parts, made.index.feature, made.index.marker)
   if made.canvas.components.len > 0:
     made.planRequest(data, options, r)
+  if made.badTiles != {}:
+    r.note j2BadHeader
   r.note(parts, marker = made.index.marker)
   if made.wrapper.cut:
     r.note j2CutData
@@ -255,8 +259,9 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
   ## a limit of `options`. `info` is filled in either case, as far as the headers could be read.
   ## `j2Stopped` says that `options.stop` returned true, before all tiles were checked.
-  ## `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or
-  ## damaged. They are told when nothing else is in the way.
+  ## `j2CutData` and `j2BadHeader` can also mean that only some tiles or a later part of the file
+  ## are missing or damaged. They are told when nothing else is in the way, and a tile with settings
+  ## that cannot be right before anything missing or damaged, wherever it stands.
   ##
   ## The lists in `info` are copies, and count towards `maxBytes`.
   var made: Prepared
@@ -285,7 +290,9 @@ proc decodeJ2k*(
   ##
   ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
   ## of the largest. Once one is written, `written` is the size of the output also after
-  ## `j2Stopped` and `j2LimitReached`, and every tile that is missing or was not reached is zero.
+  ## `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not
+  ## reached gives zero wherever its samples would appear. If no tile of the request can be
+  ## read, `written` is 0 and `dst` is untouched.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
   ## finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and
@@ -304,7 +311,7 @@ proc decodeJ2k*(
         feature = j2fUnspecified
       let status = decoder.work.decodeTiles(
         data, made.canvas, made.styles, made.index, made.plan, made.format,
-        made.channels, options.stop, made.budget, dst, emitted, feature,
+        made.channels, made.badTiles, options.stop, made.budget, dst, emitted, feature,
       )
       if status in TileFaults:
         # What the headers told comes first.

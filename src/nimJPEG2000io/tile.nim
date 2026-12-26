@@ -166,10 +166,10 @@ proc tileComponents*(
   var first = ctNone
   result = j2Ok
   for i in 0 ..< components.len:
-    if result == j2Ok:
-      result = plan.nextComponent(
-        canvas, styles, tile, i, budget, first, components[i], feature
-      )
+    result =
+      plan.nextComponent(canvas, styles, tile, i, budget, first, components[i], feature)
+    if result != j2Ok:
+      return
 
 proc chargePrecincts(
     components: openArray[TileComponent], budget: var Budget
@@ -213,9 +213,11 @@ proc checkTile(
   if result == j2Ok:
     result =
       tileMemory(canvas, plan, components, format, channels.sources, bytes, feature)
-  for tc in components:
-    if result == j2Ok:
+  if result == j2Ok:
+    for tc in components:
       result = checkStyle(tc.style, feature)
+      if result != j2Ok:
+        return
 
 func usableParts*(index: PartIndex, tile: int64): int {.raises: [].} =
   ## Counts the tile-parts that are decoded of a tile, from its first one on. Zero when there is
@@ -234,13 +236,23 @@ iterator touched*(plan: Plan): int64 {.raises: [].} =
     for x in tiles.indices.x0 ..< tiles.indices.x1:
       yield y * tiles.stride + x
 
-iterator tilesToJudge(plan: Plan, index: PartIndex, isOnly: bool): int64 =
-  ## The tiles of the request that something is decoded of, in raster order. `isOnly` tells that
-  ## the picture has one tile. Without that one the main header is judged: that the picture could
-  ## not be decoded anyway comes before what is missing.
-  for tile in plan.touched:
-    if isOnly or index.usableParts(tile) > 0:
-      yield tile
+proc checkComponents(
+    canvas: Canvas,
+    styles: CodingSet,
+    plan: Plan,
+    tile: int64,
+    budget: var Budget,
+    feature: var J2kFeature,
+): J2kStatus =
+  ## Asks for the components one at a time, without allocating a list.
+  var first = ctNone
+  result = j2Ok
+  for component in 0 ..< canvas.components.len:
+    var tc: TileComponent
+    result =
+      plan.nextComponent(canvas, styles, tile, component, budget, first, tc, feature)
+    if result != j2Ok:
+      return
 
 proc largestTile(
     canvas: Canvas,
@@ -250,52 +262,45 @@ proc largestTile(
     format: PixelFormat,
     channels: Channels,
     isOnly: bool,
+    standing: J2kStatus,
     stop: StopAsked,
     budget: var Budget,
     largest: var int64,
+    badTiles: var set[uint16],
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Judges the tiles up to the first that is refused, and returns the memory of the largest.
-  var components = newSeq[TileComponent](canvas.components.len)
+  ## Judges the touched tiles in raster order, up to the first that refuses the picture, and
+  ## returns the memory of the largest.
+  var
+    components: seq[TileComponent] = @[]
+    anyUsable = false
+  if standing == j2Ok:
+    components = newSeq[TileComponent](canvas.components.len)
   var questions = initQuestions(stop, budget)
   result = j2Ok
-  for tile in plan.tilesToJudge(index, isOnly):
-    # None is due before the first tile, nor asked after the last.
-    result = questions.askWhenDue(budget)
-    if result == j2Ok:
-      var bytes = 0'i64
-      result = checkTile(
-        canvas, styles, plan, format, channels, tile, budget, components, bytes, feature
-      )
-      largest = max(largest, bytes)
-    if result != j2Ok:
-      return
-
-proc checkComponents(
-    canvas: Canvas,
-    styles: CodingSet,
-    index: PartIndex,
-    plan: Plan,
-    isOnly: bool,
-    stop: StopAsked,
-    budget: var Budget,
-    feature: var J2kFeature,
-): J2kStatus =
-  ## Asks for the components of the same tiles one at a time, which takes no memory, up to the
-  ## first that the plan cannot have.
-  var questions = initQuestions(stop, budget)
-  result = j2Ok
-  for tile in plan.tilesToJudge(index, isOnly):
-    result = questions.askWhenDue(budget)
-    var first = ctNone
-    for component in 0 ..< canvas.components.len:
+  for tile in plan.touched:
+    if isOnly or index.usableParts(tile) > 0:
+      # None is due before the first tile, nor asked after the last.
+      result = questions.askWhenDue(budget)
       if result == j2Ok:
-        var tc: TileComponent
-        result = plan.nextComponent(
-          canvas, styles, tile, component, budget, first, tc, feature
-        )
-      if result != j2Ok:
+        if standing == j2Ok:
+          var bytes = 0'i64
+          result = checkTile(
+            canvas, styles, plan, format, channels, tile, budget, components, bytes,
+            feature,
+          )
+          largest = max(largest, bytes)
+        else:
+          result = checkComponents(canvas, styles, plan, tile, budget, feature)
+      if result == j2Ok:
+        anyUsable = true
+      elif result == j2BadHeader and not isOnly:
+        badTiles.incl uint16(tile)
+        result = j2Ok
+      else:
         return
+  if standing == j2Ok and not anyUsable and badTiles != {}:
+    result = j2BadHeader
 
 proc checkTiles*(
     canvas: Canvas,
@@ -308,6 +313,7 @@ proc checkTiles*(
     stop: StopAsked,
     budget: var Budget,
     feature: var J2kFeature,
+    badTiles: var set[uint16],
 ): J2kStatus {.raises: [].} =
   ## Tells from the headers whether the tiles of a request can be decoded within the memory that
   ## `budget` has left. `plan` was made from `canvas`, `index` was read with `styles`, and `format`
@@ -319,10 +325,11 @@ proc checkTiles*(
   ## decoded matters more than what the caller can change. The same goes for the memory of the
   ## records. Nothing else is asked or counted then, and `format` may be empty.
   ##
-  ## A tile without `usableParts` is passed over, as nothing of it is decoded. Only a picture of
-  ## one tile is then judged by its main header.
+  ## For a picture of several tiles, a tile without `usableParts` or with invalid settings is
+  ## passed over. `badTiles` gets the numbers of those with invalid settings. Only a picture of one
+  ## tile is judged by its main header when no part is usable, and refused for invalid settings.
   ##
-  ## Tiles are decoded one after the other, so the largest one counts. These are alive
+  ## Tiles are decoded one after the other, so the largest usable one counts. These are alive
   ## together until its pixels are written, and added up:
   ## - the records of `recordBytes`. The list of what the request needs is made here too;
   ## - what `packetMemory` counts: the list of blocks, and the tag trees and block states of the
@@ -352,11 +359,12 @@ proc checkTiles*(
   ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for
   ##   components of two wavelets, and for what the packets, their order and the coding passes
   ##   refuse;
-  ## - `j2BadHeader` for a component transform that does not fit the components.
+  ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded.
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
   ## sources and for a source whose component is not there.
+  badTiles = {}
   let held = recordBytes(canvas)
   var count = 0'i64
   if held == 0 or (standing == j2Ok and channels.sources.len == 0):
@@ -368,19 +376,16 @@ proc checkTiles*(
     var inTheWay = standing
     if inTheWay == j2Ok:
       inTheWay = budget.charge(costMemory, held)
+    var largest = 0'i64
+    result = largestTile(
+      canvas, styles, index, plan, format, channels, isOnly, inTheWay, stop, budget,
+      largest, badTiles, feature,
+    )
     if inTheWay == j2Ok:
-      var largest = 0'i64
-      result = largestTile(
-        canvas, styles, index, plan, format, channels, isOnly, stop, budget, largest,
-        feature,
-      )
       if result == j2Ok:
         result = budget.charge(costMemory, largest)
         if result == j2Ok:
           discard budget.releaseMemory(largest) # Charged just above.
       discard budget.releaseMemory(held)
-    else:
-      result =
-        checkComponents(canvas, styles, index, plan, isOnly, stop, budget, feature)
-      if result == j2Ok:
-        result = inTheWay
+    if result == j2Ok:
+      result = inTheWay

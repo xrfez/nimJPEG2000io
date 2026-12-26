@@ -4,8 +4,8 @@
 
 - Pictures with packets in RLCP order decode. At a reduced size all layers of the wanted resolutions
   are read before any higher resolution. `j2fRlcp` is gone from `J2kFeature`.
-
-- `peekJ2k` and `decodeJ2k` report the number of palette entries used by the output channels in `info.paletteEntries`.
+- `peekJ2k` and `decodeJ2k` report the number of palette entries used by the output channels in
+  `info.paletteEntries`.
 - Pictures with a palette, with components mapped to channels, with colours in another order than R, G, B and
   with opacity decode. The channels come out in the file's order, nothing is moved, multiplied or divided, and
   `info.channels` tells [which channel is which](docs/guide/decode.md#which-channel-is-which). A program that
@@ -22,6 +22,8 @@
 - `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
 - Pictures whose tile is split into several tile-parts decode. When a part is missing, damaged or out of
   order, the picture is made from the parts before it.
+- A tile with invalid coding settings is skipped. Other tiles can still be shown with `j2BadHeader`, whatever
+  else is missing or damaged, and the skipped tile's samples are zero in the output.
 - Pictures of several tiles decode, each tile with levels, a wavelet and steps of its own if it has them. The
   memory is that of the largest tile, and a region costs only the tiles it touches. A tile that is missing is
   zero in every channel, with the status `j2CutData`.

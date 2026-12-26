@@ -23,7 +23,7 @@ proc peekJ2k(data: openArray[byte]; options = J2kOptions()): J2kResult
 
 Reads the headers in `data` and tells what the picture is and what `options` ask of it. No sample is decoded, nothing is allocated for samples, and `data` is not kept.
 
-The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or damaged. They are told when nothing else is in the way.
+The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only some tiles or a later part of the file are missing or damaged. They are told when nothing else is in the way, and a tile with settings that cannot be right before anything missing or damaged, wherever it stands.
 
 The lists in `info` are copies, and count towards `maxBytes`.
 
@@ -40,7 +40,7 @@ Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputS
 
 `written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`.
 
-Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`, and every tile that is missing or was not reached is zero.
+Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear. If no tile of the request can be read, `written` is 0 and `dst` is untouched.
 
 `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
 
@@ -80,7 +80,9 @@ J2kStatus = enum
   j2Ok,                     ## The operation succeeded.
   j2NotJpeg2000,            ## The bytes are not a JPEG 2000 image.
   j2BadBox,                 ## A box in the file's wrapper is present but not legal.
-  j2BadHeader,              ## A header field is present but not legal.
+  j2BadHeader, ## A header field is present but not legal. A tile with invalid settings is skipped, and
+                ## its samples are zero if the decoder wrote another tile. Such a tile is told
+                ## before anything that is cut, missing or damaged.
   j2BadPacket,              ## A packet is present, but its header or body is not legal.
   j2CutData, ## The file ends before bytes a length or marker requires, a tile is missing, or a
               ## tile or one of its tile-parts ends before its packets are complete.
@@ -377,9 +379,9 @@ J2kInfo = object
                              ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
                              ## The entries are in no fixed order: `index` tells which channel each one is about.
   paletteEntries*: int64 ## Number of entries in the palette used by the output channels, known once the main
-                         ## header and channel mappings have been read. Zero for a bare codestream or when no
-                         ## output channel uses a palette. `reduce` averages entry numbers, which can give wrong
-                         ## colours.
+                         ## header and channel mappings have been read. Zero before the headers are read that far,
+                         ## for a bare codestream, or when no output channel uses a palette. `reduce` averages entry
+                         ## numbers, which can give wrong colours.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
                    ## by 2^reduce, each bound rounded up. All zero for a request that is not valid, also
@@ -387,7 +389,7 @@ J2kInfo = object
                    ## picture, a reduction is judged by mainLevels alone.
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order, with the depth and sign of the component
                                          ## or palette column it comes from. Told also for a picture that is refused.
-  pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed.
+  pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
   incomplete*: bool ## The codestream legally omits some encoded image contributions.
                     ## No call sets it yet: always false.
 ```

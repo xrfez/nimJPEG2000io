@@ -8,6 +8,8 @@
 ## `workOfManyTiles` was seen to fail without the charge of `tileComponent`. `stopInAPeek` was seen to
 ## fail with nothing asked, with a question before every tile, with one after the last tile, and
 ## with the answer passed over.
+## `noStrideWithoutChannels` was seen to fail when `layOutPixels` reported the stride despite
+## the memory limit on the output-channel list.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -32,6 +34,7 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     request: Plan
     format: PixelFormat
     feature: J2kFeature
+    badTiles: set[uint16]
   template bytes(): untyped =
     data.toOpenArrayByte(0, data.high)
 
@@ -56,7 +59,8 @@ proc listsAndTile(data: string, memory: int64): J2kStatus =
     format,
   )
   step checkTiles(
-    canvas, styles, index, request, format, channels, j2Ok, nil, budget, feature
+    canvas, styles, index, request, format, channels, j2Ok, nil, budget, feature,
+    badTiles,
   )
 
 proc hugeClaims() =
@@ -190,6 +194,13 @@ proc limits() =
   doAssert r.info.outputChannels.len == 1
   file().expect(j2Ok, options = J2kOptions(maxBytes: 150_000))
 
+proc noStrideWithoutChannels() =
+  for maxBytes in 206'i64 .. 232'i64:
+    let info =
+      Example.expect(j2LimitReached, options = J2kOptions(maxBytes: maxBytes)).info
+    doAssert (info.pixelStride == 0) == (info.outputChannels.len == 0),
+      "pixel stride without output channels at maxBytes " & $maxBytes
+
 func manyTiles(count, components: int): string =
   ## Tiles of 1 by 9 points in a row, each with a tile-part without data.
   result = siz(count, 9, newSeqWith(components, Grey8), tileWidth = 1) & Quant & Coding
@@ -276,6 +287,7 @@ proc main*() =
   memoryOfASample()
   reducedRlcpMemory()
   limits()
+  noStrideWithoutChannels()
   workOfManyTiles()
   stopInAPeek()
 

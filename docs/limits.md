@@ -43,7 +43,7 @@ The status says what happened.
 | `j2Ok` | It worked. | Yes. A region so small that it holds no pixel has `written` 0. | Use it. |
 | `j2NotJpeg2000` | The bytes are no JPEG 2000 file. | No. | Check which file or stream you read. |
 | `j2BadBox` | The wrapper of a JP2 or JPX file holds a value that cannot be. | No. | Get the file again. |
-| `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: when only a later part of the file is damaged. | Look at `written`. Get the file again. |
+| `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: usable tiles are shown when another has invalid settings, or when part of the file is damaged. | Look at `written`. Get the file again. |
 | `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2CutData` | The file, or a piece of the picture in it, ends too early, or a tile is missing. | Often: blurred, in one flat tone, or 0 where a tile is missing. | Look at `written`. Get the whole file. |
 | `j2DamagedData` | A part of the picture fails its own check. Only some files carry such checks. | Often. | Look at `written`. Show it as damaged, or reject it. |
