@@ -49,6 +49,7 @@ Build with `-d:release`: a debug build takes about seven times as long. On a pro
 checks, which are a second net for files you do not trust.
 
 [Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
+The pixel stride is available whenever the result includes the output-channel layout.
 
 ## What is decoded
 

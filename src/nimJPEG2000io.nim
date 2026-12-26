@@ -178,8 +178,9 @@ proc layOutPixels(
       result = j2LimitReached # On a 32-bit computer no buffer is that long.
     if result == j2Ok:
       result = refusal(made.canvas.components, made.channels.sources, feature)
-  info.outputChannels = made.format.channels
-  info.pixelStride = made.format.pixelStride
+  if made.format.channels.len > 0:
+    info.outputChannels = made.format.channels
+    info.pixelStride = made.format.pixelStride
 
 proc planRequest(
     made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult

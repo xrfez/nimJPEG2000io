@@ -388,7 +388,7 @@ J2kInfo = object
                    ## picture, a reduction is judged by mainLevels alone.
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order, with the depth and sign of the component
                                          ## or palette column it comes from. Told also for a picture that is refused.
-  pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed.
+  pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
   incomplete*: bool ## The codestream legally omits some encoded image contributions.
                     ## No call sets it yet: always false.
 ```
