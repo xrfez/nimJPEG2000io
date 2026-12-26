@@ -575,7 +575,7 @@ block unchanged:
   doAssert r.memory ==
     sizeof(Component) + 2 * (sizeof(Part) + sizeof(TileParts)) + sizeof(TileCoding)
   doAssert (sizeof(Part), sizeof(TileParts), sizeof(TileCoding)) == (40, 24, 608)
-  doAssert sizeof(TileComponent) == 5632
+  doAssert sizeof(TileComponent) == 5664
   doAssert r.styles.headersOf(0).len == 0 and r.refusal(0) == j2fUnspecified
 
 block pictures:

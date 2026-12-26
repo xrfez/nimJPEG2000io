@@ -43,6 +43,7 @@ type
   TileComponent* = object ## What a request needs of one tile-component.
     style*: Style ## The resolved coding and quantisation of the tile-component.
     bounds*: Rect ## The whole tile-component, in its samples.
+    sampling*: TileComponentSampling ## Clipped tile origin and component sample spacing.
     resolution*: int ## The highest resolution to decode.
     window*: Rect
       ## The samples of that resolution that the pixels of `Plan.output` show, in its coordinates,
@@ -157,6 +158,19 @@ func samplesShown(
         plan.output, sampling.dx div spacing, sampling.dy div spacing, samples
       )
 
+func componentGeometry(
+    canvas: Canvas, tile, component: int64, tc: var TileComponent
+): J2kStatus =
+  var tileBounds: Rect
+  result = tileRect(canvas, tile, tileBounds)
+  if result == j2Ok:
+    result = sampleRect(canvas, component, tileBounds, tc.bounds)
+    if result == j2Ok:
+      let spacing = canvas.components[int(component)]
+      tc.sampling = TileComponentSampling(
+        tileX: tileBounds.x0, tileY: tileBounds.y0, dx: spacing.dx, dy: spacing.dy
+      )
+
 func sampleWindow(
     plan: Plan, canvas: Canvas, component: int64, levels: int, tc: var TileComponent
 ): J2kStatus =
@@ -178,7 +192,8 @@ proc tileComponent*(
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Works out what the plan needs of one tile-component. `canvas` is the one the plan was
-  ## made from, and `styles` are those of its tiles.
+  ## made from, and `styles` are those of its tiles. Records the clipped reference-grid start
+  ## and sample spacing in `tc.sampling`.
   ##
   ## Charges 200 units of work to `budget` before the style is resolved, then what `resolve` takes
   ## and 25 for each wavelet level: a file can have very many tiles and components of a few bytes.
@@ -197,7 +212,7 @@ proc tileComponent*(
   ## unchanged.
   var part: TileComponent
   var reach = 0'i64
-  result = tileComponentRect(canvas, tile, component, part.bounds)
+  result = componentGeometry(canvas, tile, component, part)
   if result == j2Ok:
     result = budget.charge(costWork, ComponentWork)
   if result == j2Ok:

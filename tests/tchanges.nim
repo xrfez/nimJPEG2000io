@@ -444,7 +444,7 @@ block cutParts:
 block memoryOfTheHeaders:
   # The records that every file or every tile with settings pays for have not grown.
   doAssert sizeof(TileParts) == 24 and sizeof(TileCoding) == 608
-  doAssert sizeof(TileComponent) == 5632
+  doAssert sizeof(TileComponent) == 5664
   const Bare = int64(sizeof(Part) + sizeof(TileParts))
   let one = part(0, 0, 1, header = poc(layersTo(1), layersTo(2), layersTo(3))) & Eoc
   let held = Bare + sizeof(TileCoding) + 3 * sizeof(OrderChange)

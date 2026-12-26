@@ -55,6 +55,18 @@ type
     bandShift: int
     cells: Partition
 
+  TileComponentSampling* = object
+    ## A tile-component's placement on the full-size reference grid.
+    tileX*, tileY*: int64 ## Image-clipped start of the tile.
+    dx*, dy*: int64 ## Sample spacing from SIZ along each axis.
+
+  PrecinctPositions* = object
+    ## The raster of packet positions of one tile-component resolution.
+    x*, y*: int64 ## First position in reference-grid coordinates.
+    stepX*, stepY*: int64 ## Spacing of the regular positions in reference-grid points.
+    size*: GridSize
+      ## Columns, rows and count, in the same raster order as the precincts.
+
   CodeBlockGrid* = object ## Code-block partition of one precinct in one band.
     bounds: Rect
     cells: Partition
@@ -392,6 +404,69 @@ func precinctGrid*(
       cells.height = cells.height shr bandShift
       precincts =
         PrecinctGrid(resolution: resolution, bandShift: bandShift, cells: cells)
+
+func validPositionAxis(
+    tileStart, sampleStep, samplesPerCell, firstSample, pastSample: int64
+): bool =
+  # T.800 B-12 and B-14. The resolution must be obtainable from a nonempty tile axis.
+  # The end check also rejects a default grid before dividing by its cell width.
+  if firstSample != ceilDiv(tileStart, sampleStep) or
+      pastSample < ceilDiv(tileStart + 1, sampleStep):
+    result = false
+  else:
+    let last = (pastSample - 1) div samplesPerCell
+    let limit = MaxCoordinate div (sampleStep * samplesPerCell)
+    # The last index bounds the first in a nonempty resolution. Test before scaling.
+    # In the final possible precinct, the resolution can extend only as far as SIZ allows.
+    result =
+      last <= limit and
+      (last != limit or pastSample <= ceilDiv(MaxCoordinate, sampleStep))
+
+func precinctPositions*(
+    grid: PrecinctGrid,
+    sampling: TileComponentSampling,
+    shift: int,
+    positions: var PrecinctPositions,
+): J2kStatus {.raises: [].} =
+  ## Places the precincts of a resolution on the reference grid in constant time.
+  ## `shift` is the component's decomposition level count minus the resolution index.
+  ## After the first position on an axis, each position is the next multiple of its step.
+  ## An empty resolution gives a zero record. Invalid or incompatible geometry returns
+  ## `j2InvalidRequest` and leaves `positions` unchanged.
+  let cells = grid.cells
+  if shift notin 0 .. (MaxDecompositionLevels - grid.bandShift) or
+      sampling.dx notin 1 .. 255 or sampling.dy notin 1 .. 255 or
+      sampling.tileX notin 0 ..< MaxCoordinate or
+      sampling.tileY notin 0 ..< MaxCoordinate:
+    result = j2InvalidRequest
+  else:
+    let
+      bounds = grid.resolution
+      ux = sampling.dx shl shift
+      uy = sampling.dy shl shift
+      qx = cells.width shl grid.bandShift
+      qy = cells.height shl grid.bandShift
+    if not (
+      validPositionAxis(sampling.tileX, ux, qx, bounds.x0, bounds.x1) and
+      validPositionAxis(sampling.tileY, uy, qy, bounds.y0, bounds.y1)
+    ):
+      result = j2InvalidRequest
+    elif cells.size.count == 0:
+      positions = PrecinctPositions()
+      result = j2Ok
+    else:
+      # T.800 B.12.1.3 to B.12.1.5. A precinct crossing the tile edge starts at the
+      # tile origin. Otherwise its first position is the regular precinct boundary.
+      let stepX = ux * qx
+      let stepY = uy * qy
+      positions = PrecinctPositions(
+        x: max(sampling.tileX, cells.firstX * stepX),
+        y: max(sampling.tileY, cells.firstY * stepY),
+        stepX: stepX,
+        stepY: stepY,
+        size: cells.size,
+      )
+      result = j2Ok
 
 func cellRect(cells: Partition, i: int64, bounds: Rect, cell: var Rect): J2kStatus =
   if i < 0 or i >= cells.size.count:
