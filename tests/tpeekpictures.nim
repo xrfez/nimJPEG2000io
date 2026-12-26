@@ -12,6 +12,8 @@
 ## depth in `J2kInfo` taken from the channel of its number. `spacedPictures` was seen to fail with
 ## `pixelSpacing` not filled, with `outputSize` planning on the reference grid, and with the
 ## plan's output left there.
+## Palette counts fail to compile without the field and fail when it is left at zero.
+## Reporting the palette unconditionally makes the unused palette case fail.
 
 import std/[assertions, math, sequtils, strutils, tables]
 import nimJPEG2000io
@@ -174,13 +176,24 @@ proc checkChannels(info: J2kInfo, r: Reference) =
   doAssert info.pixelStride == offset, r.file
 
 proc referencePictures() =
+  const PaletteCounts = {
+    "pal53rgb.jp2": 200'i64,
+    "pal53grey.jp2": 64'i64,
+    "pal53depths.jp2": 32'i64,
+    "pal53index4.jp2": 10'i64,
+    "pal53direct.jp2": 16'i64,
+    "pal53bgr.jp2": 8'i64,
+    "jpx53palette.jpf": 48'i64,
+  }.toTable
   var unseen = Refused
   var whole = 0
+  var decoder: J2kDecoder
   for r in references():
     let
       options = J2kOptions(reduce: r.reduction)
       name = r.file.rsplit('.', 1)[0]
-      peek = peekJ2k(r.fileBytes, options)
+      data = r.fileBytes
+      peek = peekJ2k(data, options)
       info = peek.info
     let feature = name.refusalOf
     doAssert peek.feature == feature, r.file & ": " & peek.describe
@@ -198,9 +211,9 @@ proc referencePictures() =
     doAssert info.output.width == width and info.output.height == height, r.file
     if r.reduction == 0:
       doAssert info.image.width == r.width and info.image.height == r.height, r.file
-    info.checkComponents(
-      r, hasPalette = name.startsWith("pal") or name.endsWith("palette")
-    )
+    let entries = PaletteCounts.getOrDefault(r.file)
+    doAssert info.paletteEntries == entries, r.file & " peek palette entries"
+    info.checkComponents(r, hasPalette = entries > 0)
     info.checkChannels(r)
     doAssert info.mainLevels == r.levelsOf and info.mainLayers == r.layersOf, r.file
     var colours: seq[J2kColourKind]
@@ -209,11 +222,61 @@ proc referencePictures() =
     doAssert colours == r.colourOf, r.file
     let size = outputSize(info, options)
     doAssert size == width * height * info.pixelStride, r.file
+    var pixels = newSeq[byte](if entries > 0: size else: 0)
+    let decoded = decoder.decodeJ2k(data, pixels, options)
+    if entries > 0:
+      doAssert decoded.ok, r.file & ": " & decoded.describe
+    doAssert decoded.info.paletteEntries == entries, r.file & " decode palette entries"
     if not name.has(["sub", "all2x2", "mixed", "depths"]):
       # Those have other bytes in the manifest: planes of their own size, or 16 bits for all.
       doAssert size == r.byteLen, r.file
   doAssert unseen.len == 0, "not in the manifest: " & $unseen
   doAssert whole > 60
+
+proc paletteHeaders() =
+  const
+    TwoEntries = box("pclr", "\0\2\1\7ab")
+    ThreeEntries = box("pclr", "\0\3\1\7xyz")
+    DeepEntry = box("pclr", "\0\1\1\x10abc")
+    Direct = box("cmap", "\0\0\0\0")
+    Mixed = box("cmap", "\0\0\0\0\0\0\1\0")
+    Common = GreyColour & TwoEntries & Mixed
+    Jpx = file(Common, brand = "jpx ")
+  for (label, data, count, status) in [
+    ("unused", file(GreyColour & TwoEntries & Direct), 0'i64, j2Ok),
+    ("missing mapping", file(GreyColour & TwoEntries), 0'i64, j2BadBox),
+    ("mixed JP2", file(Common), 2'i64, j2Ok),
+    ("JPX jp2h", Jpx, 2'i64, j2Ok),
+    (
+      "JPX jpch",
+      file(GreyColour, brand = "jpx ") & box("jpch", ThreeEntries & Mixed),
+      3'i64,
+      j2Ok,
+    ),
+    ("JPX replacement", Jpx & box("jpch", ThreeEntries), 3'i64, j2Ok),
+    (
+      "unsupported depth",
+      file(GreyColour & DeepEntry & Mixed),
+      1'i64,
+      j2UnsupportedFeature,
+    ),
+  ]:
+    let feature = if status == j2UnsupportedFeature: j2fSampleDepth else: j2fUnspecified
+    let peek = data.expect(status, feature)
+    doAssert peek.info.paletteEntries == count, label & " peek palette entries"
+    var pixels = newSeq[byte](outputSize(peek.info))
+    let decoded = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
+    doAssert decoded.status == status and decoded.feature == feature,
+      label & ": " & decoded.describe
+    doAssert decoded.info.paletteEntries == count, label & " decode palette entries"
+
+  let invalid = J2kOptions(reduce: 2)
+  let refused = Jpx.expect(j2InvalidRequest, options = invalid)
+  doAssert refused.info.paletteEntries == 2, "refused peek palette entries"
+  var empty: array[0, byte]
+  let decoded = decodeJ2k(Jpx.toOpenArrayByte(0, Jpx.high), empty, invalid)
+  doAssert decoded.status == j2InvalidRequest
+  doAssert decoded.info.paletteEntries == 2, "refused decode palette entries"
 
 proc tilesOfAGrid() =
   let across = siz(2, 9, @[Grey8], tileWidth = 1).stream.peek.info
@@ -359,6 +422,7 @@ proc spacedPictures() =
 
 proc main*() =
   referencePictures()
+  paletteHeaders()
   tilesOfAGrid()
   offsets()
   moreThanTheLevels()

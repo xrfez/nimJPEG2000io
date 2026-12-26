@@ -3,6 +3,8 @@
 `reduce` halves the width and height that many times. `region` picks a rectangle, given in pixels of the
 full picture, from its top left corner; when `info.pixelSpacing` is above 1, in the points of `info.image`
 instead. Both work together, and neither needs the whole picture in memory.
+When `info.paletteEntries` is above 0, decode at full size and scale the colours yourself because
+`reduce` averages palette entry numbers.
 The comments show what the program prints when `photo.jp2` is `tests/fixtures/rgb53.jp2`.
 
 ```nim
@@ -13,7 +15,7 @@ let peek = peekJ2k(data.toOpenArrayByte(0, data.high)) # the headers only
 
 # The preview: the smallest size that is at least 16 pixels wide. The library gives each size.
 var reduce = 0
-while reduce < int(peek.info.mainLevels) and
+while peek.info.paletteEntries == 0 and reduce < int(peek.info.mainLevels) and
     peekJ2k(data.toOpenArrayByte(0, data.high),
       J2kOptions(reduce: reduce + 1)).info.output.width >= 16:
   inc reduce
@@ -26,9 +28,9 @@ if not small.ok:
   echo "Only part of the picture: ", small.describe
 echo small.info.output # (x: 0, y: 0, width: 16, height: 11)
 
-# A part: 24 x 16 pixels from column 20, row 10, at half the size.
+# A part: 24 x 16 pixels from column 20, row 10, at half the size if there is no palette.
 let area = J2kRect(x: 20, y: 10, width: 24, height: 16)
-let partOptions = J2kOptions(region: area, reduce: 1)
+let partOptions = J2kOptions(region: area, reduce: (if peek.info.paletteEntries > 0: 0 else: 1))
 var partPixels = newSeq[byte](outputSize(peek.info, partOptions))
 let part = decodeJ2k(data.toOpenArrayByte(0, data.high), partPixels, partOptions)
 if part.written == 0:

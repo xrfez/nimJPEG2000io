@@ -142,19 +142,15 @@ for channel in info.channels:
 
 **A reduced size of a picture with a palette.** Its colours can be wrong. The file stores numbers of palette
 entries, and the smaller sizes in it hold averages of those numbers, made by the program that wrote the file.
-The average of entries 2 and 8 is entry 5, which can be any colour. Ask for full size, and scale the colours
-down yourself.
+The average of entries 2 and 8 is entry 5, which can be any colour. When `info.paletteEntries` is above 0,
+decode at full size and scale the colours down yourself.
 
 ```nim fragment
-# wrong
-let options = J2kOptions(reduce: 2)
-
-# right
-let options = J2kOptions()
+let peek = peekJ2k(bytes)
+let options = J2kOptions(reduce: (if peek.info.paletteEntries > 0: 0 else: 2))
+var pixels = newSeq[byte](outputSize(peek.info, options))
+let picture = decodeJ2k(bytes, pixels, options)
 ```
-
-`info` does not say whether a picture has a palette. If you cannot rule it out, ask for full size whenever the
-colours have to be right.
 
 **Measuring or shipping a debug build.** Plain `nim c` makes one, and it takes about seven times as long. Build
 with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other flags.

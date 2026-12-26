@@ -8,6 +8,7 @@ Use it when a Nim program gets a JPEG 2000 file from somewhere else, such as a s
 - No call raises, on any input. A result has a status, and `describe` puts it into a sentence.
 - Size, samples, memory and work have limits, which you can set. A file cannot claim its way past them.
 - Decodes a region, or a size reduced by powers of two, without first making the whole picture.
+- Reports the palette entry count in `info.paletteEntries` so previews can avoid averaging palette indices.
 
 It does not write JPEG 2000, and it decodes only part of the standard so far: see below.
 

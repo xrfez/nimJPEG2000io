@@ -377,6 +377,10 @@ J2kInfo = object
                              ## j2chUnspecified with association 65535 past them.
                              ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
                              ## The entries are in no fixed order: `index` tells which channel each one is about.
+  paletteEntries*: int64 ## Number of entries in the palette used by the output channels, known once the main
+                         ## header and channel mappings have been read. Zero for a bare codestream or when no
+                         ## output channel uses a palette. `reduce` averages entry numbers, which can give wrong
+                         ## colours.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
                    ## by 2^reduce, each bound rounded up. All zero for a request that is not valid, also
