@@ -6,6 +6,7 @@
 ## check of a block's link against the list, `block_kept_across_release` writes outside it. With
 ## `spans` reading its link after the `yield`, `list_released_while_read` reads outside the list;
 ## with one array left out of `CoeffBytes`, `coefficients_charge` fails.
+## `coefficients_start_clean` fails with any one of the three coefficient fills removed.
 ## `segments_keep_their_ends` fails when `add` does not note the pass, when a pass without bytes
 ## keeps the segment of an earlier block, and when `join` lists segments for every style or
 ## keeps an old count. Without its bounds, on the count and on the pass of a span,

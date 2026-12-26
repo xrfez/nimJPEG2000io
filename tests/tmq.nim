@@ -1,10 +1,14 @@
 ## Regression checks for Annex C. Removing start's span checks, BYTEIN's bounds
 ## or marker checks, either FF00 addition, or a DECODE or RENORMD condition
 ## breaks these checks. With the refill loop disabled, the J.22 example fails at decision 14.
+## The state sweep fails with a changed packed Qe, a missing MPS switch on an LPS,
+## the lower interval skipped, or the upper interval renormalized on every decision.
 
 import std/[assertions, random]
-import nimJPEG2000io/[mq, tables, types]
 import ./mqencoder
+
+# Set the decoder registers directly to exercise states and MPS values that no segment reaches.
+include ../src/nimJPEG2000io/mq
 
 const
   WorkedBytes = [0x01'u8, 0x8F, 0x0D, 0xC8, 0x75, 0x5D]
@@ -48,6 +52,72 @@ const
 
 proc openSegment(mq: var Mq, data: openArray[byte]) =
   doAssert mq.start(data, Span(len: int64(data.len))) == j2Ok
+
+type DecisionTrace = object
+  bit, mps: bool
+  state: int
+  interval, code: uint32
+  bits: int32
+
+func referenceDecision(before: DecisionTrace): DecisionTrace =
+  # T.800 Figures C.15–C.20 and Table C.2, with BYTEIN at the end of a segment.
+  result = before
+  let row = MqStates[before.state]
+  let qe = uint32(row.qe)
+  result.interval -= qe
+  var lps = false
+  if result.code shr 16 < qe:
+    lps = result.interval >= qe
+    result.interval = qe
+  else:
+    result.code -= qe shl 16
+    lps = result.interval < qe
+  if result.interval < 0x8000:
+    if lps:
+      result.bit = not before.mps
+      result.state = int(row.nextLps)
+      if row.switchMps:
+        result.mps = result.bit
+    else:
+      result.state = int(row.nextMps)
+    while result.interval < 0x8000:
+      if result.bits == 0:
+        result.code += 0xFF00
+        result.bits = 8
+      result.interval = result.interval shl 1
+      result.code = result.code shl 1
+      dec result.bits
+
+block decisionsInEveryState:
+  const Context = MqContext(7)
+  var mq: Mq
+  mq.openSegment([])
+  for state, row in MqStates:
+    for mps in [false, true]:
+      # The smaller initial A can exchange the symbols, the larger can avoid RENORMD.
+      for interval in [0x8000'u32, 0xFFFF'u32]:
+        for highCode in [uint32(row.qe) - 1, uint32(row.qe)]:
+          let code = (highCode shl 16) or 0x8000
+          let expected = referenceDecision(
+            DecisionTrace(
+              bit: mps, mps: mps, state: state, interval: interval, code: code, bits: 1
+            )
+          )
+          let label =
+            "state " & $state & ", MPS " & $ord(mps) & ", A " & $interval & ", Chigh " &
+            $highCode
+          mq.states[Context] = Estimates[2 * state + ord(mps)]
+          mq.interval = interval
+          mq.code = code
+          mq.bits = 1
+          doAssert mq.decision(Context) == expected.bit, "symbol for " & label
+          let next = mq.states[Context]
+          let nextRow = MqStates[expected.state]
+          doAssert (next.nextMps and 1) == uint8(expected.mps), "next MPS for " & label
+          doAssert next.qe == nextRow.qe and next.nextMps shr 1 == nextRow.nextMps and
+            next.nextLps shr 1 == nextRow.nextLps, "next probability state for " & label
+          doAssert mq.interval == expected.interval and mq.code == expected.code and
+            mq.bits == expected.bits, "registers for " & label
 
 block workedExample:
   var mq: Mq

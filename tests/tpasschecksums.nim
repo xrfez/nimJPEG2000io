@@ -1,5 +1,7 @@
 ## Holds the coding passes' magnitudes, signs, known planes and statuses across block styles.
 ## Swapping the left and lower neighbour counts for the significance context changes the checksum.
+## It also changes when every pass uses the cleanup fill, when zero sound passes walk the
+## flags, or when a block reuses the previous block's flags.
 
 import std/[assertions, random]
 import nimJPEG2000io/[budget, coding, passes, segments, tables, types]

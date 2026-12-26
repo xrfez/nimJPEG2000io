@@ -388,6 +388,11 @@ const CoeffBytes* = MaxBlockSamples * (sizeof(bool) + sizeof(int64) + sizeof(uin
   ## The memory `start` charges for the arrays of one `Coeff`, for a caller that adds up what
   ## a decode holds before it starts.
 
+proc setAll*[T](entries: var openArray[T], value: T) {.raises: [].} =
+  ## Assigns `value` to every entry in the view.
+  for entry in entries.mitems:
+    entry = value
+
 proc start*(
     coeff: var Coeff, spec: BlockSpec, budget: var Budget
 ): J2kStatus {.raises: [].} =
@@ -405,11 +410,10 @@ proc start*(
   if result == j2Ok:
     coeff.width = spec.width
     coeff.height = spec.height
-    let known = uint16(spec.zeroPlanes)
-    for i in 0 ..< coeff.width * coeff.height:
-      coeff.negative[i] = false
-      coeff.magnitude[i] = 0
-      coeff.known[i] = known
+    let last = int(coeff.width) * int(coeff.height) - 1
+    coeff.negative.toOpenArray(0, last).setAll(false)
+    coeff.magnitude.toOpenArray(0, last).setAll(0)
+    coeff.known.toOpenArray(0, last).setAll(uint16(spec.zeroPlanes))
 
 proc release*(coeff: var Coeff, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the arrays, keeping no storage, and returns their charge to the budget that `start`

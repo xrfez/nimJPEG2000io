@@ -283,20 +283,23 @@ proc countKnown(
 ) =
   ## Finds how many planes each coefficient has (T.800 D.2.1). The passes that began the last
   ## plane without its cleanup pass reached only some coefficients.
-  # The last pass was: 1 cleanup, 2 significance propagation, 0 refinement (passes mod 3)
+  # Of each plane, pass 1 is cleanup, 2 is significance propagation, and 0 is refinement.
   let
     whole = uint16(zeroPlanes + planesOf(passes))
-    propagated = passes mod 3 == 2
-    refinedToo = passes > 0 and passes mod 3 == 0
-  for column in area.columns:
-    let word = flags[column.word]
-    for row in 0 ..< column.rows:
-      let
-        wasVisited = (word and visited(row)) != 0
-        isSignificant = (word.window(row) and Self) != 0
-        reached =
-          (propagated and wasVisited) or (refinedToo and (wasVisited or isSignificant))
-      known[column.first + row * area.width] = whole + uint16(reached)
+    lastPass = passes mod 3
+  if lastPass == 1:
+    known.toOpenArray(0, area.width * area.height - 1).setAll(whole)
+  elif passes > 0:
+    let refinedToo = lastPass == 0
+    for column in area.columns:
+      let word = flags[column.word]
+      for row in 0 ..< column.rows:
+        let
+          wasVisited = (word and visited(row)) != 0
+          isSignificant = (word.window(row) and Self) != 0
+          reached = wasVisited or (refinedToo and isSignificant)
+        known[column.first + row * area.width] = whole + uint16(reached)
+  # With zero sound passes, start already set known to zeroPlanes.
 
 proc start(scratch: var BlockScratch, area: Area, budget: var Budget): J2kStatus =
   ## Clears the flags of a block. The first call charges and allocates for the largest block.
@@ -306,8 +309,8 @@ proc start(scratch: var BlockScratch, area: Area, budget: var Budget): J2kStatus
     if result == j2Ok:
       scratch.flags = newSeq[uint32](MaxFlagWords)
   if result == j2Ok:
-    for i in 0 ..< (area.stripes + 2) * area.stride:
-      scratch.flags[i] = 0
+    let last = (area.stripes + 2) * area.stride - 1
+    scratch.flags.toOpenArray(0, last).setAll(0)
 
 func refusal*(coding: CodingParams, feature: var J2kFeature): J2kStatus {.raises: [].} =
   ## Tells what `decodeBlock` refuses by name, before it looks at anything else: it returns
