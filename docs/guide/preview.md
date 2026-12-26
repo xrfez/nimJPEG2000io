@@ -50,10 +50,10 @@ yourself.
 
 ## What it costs
 
-When the file is made of tiles, a region costs only the tiles it touches: the others are not decoded, and
-a tile that is missing elsewhere costs you no pixel, though the status is still `j2CutData`. The memory is that
-of the largest tile you touch. `info.firstTile` has the size of a tile, and `info.tilesAcross` and
-`info.tilesDown` count them.
+Decoding a region needs the tiles it touches and the tiles whose samples it shows. With spaced channels,
+a pixel beside a tile edge can show a sample from the neighbouring tile. A missing tile gives zero wherever
+its samples would appear, with status `j2CutData`. Memory is sized for the largest tile needed by the region.
+`info.firstTile` has the size of a tile, and `info.tilesAcross` and `info.tilesDown` count them.
 
 ## What can go wrong
 

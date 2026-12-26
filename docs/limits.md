@@ -21,8 +21,9 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 ## Words of the file
 
 - **Tile**: a rectangle of the picture coded on its own, with its own data. Any number is read. A
-  tile that is missing from the file is 0 in every channel, which is black in a grey or RGB picture. A channel
-  at half size is 0 wherever it shows a sample of that tile, which can be one pixel past its edge.
+  tile that is missing from the file is 0 in every channel. Zero is black in an unsigned grey or RGB picture
+  and the middle of the sample range in a signed one. A channel at half size is 0 wherever it shows a sample
+  of that tile, which can be one pixel past its edge.
 - **Tile-part**: a piece of a tile's data with a header of its own. A tile can be split into up to 255, for
   example one for each quality layer. Any number is read.
 - **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
