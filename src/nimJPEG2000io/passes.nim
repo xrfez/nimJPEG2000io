@@ -206,8 +206,9 @@ proc refineMagnitude[C: Coder](
     var word = flags[column.word]
     if (word and AnyRefined) == AnyRefined:
       # A refined bit is set only on a significant row, and significance is never lost. Propagation
-      # marks visited only a row that is insignificant, so four refined bits mean four significant
-      # rows, none visited. They share one context, saving four context selections and flag updates.
+      # visits only rows that were insignificant when it came to them, and cleanup clears the visits
+      # before the next plane. So four refined bits mean four significant rows, none visited. They
+      # share one context, saving four context selections and flag updates.
       for row in 0 ..< RowsPerStripe:
         let
           bit = bits.decision(LaterContext)

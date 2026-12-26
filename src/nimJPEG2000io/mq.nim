@@ -73,7 +73,8 @@ proc start*(mq: var Mq, data: openArray[byte], span: Span): J2kStatus {.raises: 
 proc renormalize(mq: var Mq) {.raises: [].} =
   # T.800 C.3.3. A lies in 1..0x7FFF, so at most 15 shifts restore its leading bit.
   # Shift C in chunks ending at byte boundaries, where BYTEIN inserts the next byte.
-  # The loop then tests once per byte, not once per bit, which saves mispredictions.
+  # The loop body runs once for each byte brought in, not once a bit, and the shift after it
+  # does the rest: that saves mispredictions.
   var shifts = countLeadingZeroBits(mq.interval) - 16
   mq.interval = mq.interval shl shifts
   while shifts > mq.bits:
