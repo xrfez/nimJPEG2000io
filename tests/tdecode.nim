@@ -24,13 +24,20 @@ import std/[algorithm, assertions, random, sequtils, strutils]
 import nimJPEG2000io
 import channelmodel, decoding, refpics
 
-const RlcpPictures =
-  ["rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k"]
+const OrderedPictures = [
+  "rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k", "rgb53rpcl.jp2",
+  "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k",
+]
 
 proc workedExample() =
   # T.800 J.10.5.
   const Samples = @[101'u8, 103, 104, 105, 96, 97, 96, 102, 109]
-  for data in [Example, file(Example)]:
+  # One component, one layer and one precinct in each resolution give the same packet bytes.
+  var rpcl = Example
+  let cod = rpcl.find("\xFF\x52")
+  doAssert cod >= 0
+  rpcl[cod + 5] = '\x02'
+  for data in [Example, file(Example), rpcl]:
     let got = data.toBytes.decode
     doAssert got.r.ok and got.r.written == 9, got.r.describe
     doAssert got.pixels == Samples, $got.pixels
@@ -177,12 +184,12 @@ proc referencePictures() =
       doAssert verdict.same, verdict.why
       inc decoded
     else:
-      doAssert r.file notin RlcpPictures, r.file & ": " & peek.describe
+      doAssert r.file notin OrderedPictures, r.file & ": " & peek.describe
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 161, $decoded
-  doAssert refused == 34, $refused
-  doAssert spaced == 39, $spaced
+  doAssert decoded == 173, $decoded
+  doAssert refused == 32, $refused
+  doAssert spaced == 42, $spaced
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -236,7 +243,7 @@ proc regions() =
         data = r.fileBytes
         info = peekJ2k(data).info
       if peekJ2k(data).ok:
-        let last = if r.file in RlcpPictures: 2 else: 1
+        let last = if r.file in OrderedPictures: 2 else: 1
         for reduce in 0 .. min(last, int(info.mainLevels)):
           let whole = decoder.decode(data, J2kOptions(reduce: reduce))
           for region in regionsOf(info.image.width, info.image.height, rng):
@@ -247,7 +254,8 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 3400 + 9 * 2 * 20 + 6 * 2 * 20 + 4 * 3 * 20, $compared
+  doAssert compared == 3400 + 9 * 2 * 20 + 6 * 2 * 20 + OrderedPictures.len * 3 * 20,
+    $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc everySeam() =
@@ -401,11 +409,12 @@ proc orderOfTheTiles() =
         doAssert got.ofTile(tile) == whole.ofTile(tile), "tile " & $tile
 
 proc tilePacketOrder() =
-  ## A tile's COD can select RLCP beside LRCP or LRCP beside RLCP.
+  ## A tile's COD can choose its own progression order.
   let
     lrcp = tiled("rgb53lrcp.jp2")
     rlcp = tiled("rgb53rlcp.jp2")
-  for (main, own) in [(lrcp, rlcp), (rlcp, lrcp)]:
+    rpcl = tiled("rgb53rpcl.jp2")
+  for (main, own) in [(lrcp, rlcp), (rlcp, lrcp), (lrcp, rpcl), (rpcl, lrcp)]:
     let
       at = own.lead.find("\xFF\x52")
       past = at + 2 + ord(own.lead[at + 2]) * 256 + ord(own.lead[at + 3])
@@ -452,7 +461,7 @@ proc spacedRegions() =
               inc compared
               if part.pixels.len == 0:
                 inc empty
-  doAssert compared == 13 * 3 * 3 * Reach * Reach, $compared
+  doAssert compared == 14 * 3 * 3 * Reach * Reach, $compared
   doAssert empty > 0, "No region between two pixels"
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =

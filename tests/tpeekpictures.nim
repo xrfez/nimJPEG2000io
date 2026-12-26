@@ -23,8 +23,6 @@ import peeking, refpics
 const Refused = {
   # What stands in the way of each reference picture that cannot be decoded.
   # Of the block styles only the bypass and TERMALL do, also in a picture that has others too.
-  "rgb53rpcl": j2fRpcl,
-  "rgb97rpcl": j2fRpcl,
   "rgb53pcrl": j2fPcrl,
   "rgb97pcrl": j2fPcrl,
   "rgb53cprl": j2fCprl,

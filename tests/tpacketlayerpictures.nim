@@ -18,6 +18,18 @@ const Pictures = [
   ("rgb97rlcp.jp2", 0),
   ("rgb97rlcp.jp2", 1),
   ("rgb97rlcp.jp2", 2),
+  ("rgb53rpcl.jp2", 0),
+  ("rgb53rpcl.jp2", 1),
+  ("rgb53rpcl.jp2", 2),
+  ("rgb97rpcl.jp2", 0),
+  ("rgb97rpcl.jp2", 1),
+  ("rgb97rpcl.jp2", 2),
+  ("rgb53rpclparts.j2k", 0),
+  ("rgb53rpclparts.j2k", 1),
+  ("rgb53rpclparts.j2k", 2),
+  ("rgb53rpclsubtiles.j2k", 0),
+  ("rgb53rpclsubtiles.j2k", 1),
+  ("rgb53rpclsubtiles.j2k", 2),
   ("mixed53.j2k", 0),
   ("mixed53sub.j2k", 0),
   ("rgb53tpl.j2k", 0),
@@ -120,4 +132,5 @@ testPicturesFound()
 testSamples()
 testPrefixesOfAPicture("rgb53layers.jp2", 3)
 testPrefixesOfAPicture("rgb53rlcp.jp2", 2)
+testPrefixesOfAPicture("rgb53rpcl.jp2", 2)
 testNearerWithEveryResolution()

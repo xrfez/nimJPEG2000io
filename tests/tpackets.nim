@@ -18,9 +18,11 @@
 ## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
 ## The reduced RLCP tile failed with RLCP refused, with higher resolutions walked or counted,
 ## and with the last layer split off as for LRCP.
+## RPCL failed with higher resolutions walked or with the heap omitted from the memory count.
+## One byte too few was accepted after removing the packet tables' charge.
 
 import std/[assertions, sequtils, strutils]
-import nimJPEG2000io/[coding, grid, layout, packets, tables, types]
+import nimJPEG2000io/[coding, grid, layout, packetcounts, packets, tables, types]
 import packetstreams
 
 const
@@ -399,7 +401,7 @@ proc testRefusals() =
     result = got.feature
     var bytes = -1'i64
     var feature: J2kFeature
-    if result != j2fRpcl:
+    if result != j2fPcrl:
       doAssert packetMemory(stream.components, bytes, feature) == j2UnsupportedFeature
       doAssert feature == result and bytes == -1
 
@@ -434,38 +436,63 @@ proc testRefusals() =
   # The order of the tile's packets is taken from the first component.
   doAssert refused(
     proc(s: var Style) =
-      s.packets.progression = progRpcl,
+      s.packets.progression = progPcrl,
     component = 0,
-  ) == j2fRpcl
+  ) == j2fPcrl
 
-proc testReducedRlcp() =
+proc testReducedResolutionOrder(order: ProgressionOrder) =
   # One precinct per resolution, two layers. The two packets of resolution 0 are empty.
   var stream = tile(@[0'u8, 0], levels = 1, options = J2kOptions(reduce: 1))
   stream.components[0].style.packets.layers = 2
-  stream.components[0].style.packets.progression = progRlcp
+  stream.components[0].style.packets.progression = order
   let got = stream.read()
   doAssert got.status == j2Ok and got.past == 2 and got.inSpan == 0,
-    "RLCP at the last wanted packet: " & $got.status & " at " & $got.past
+    $order & " at the last wanted packet: " & $got.status & " at " & $got.past
   stream.data.add @[0xFF'u8, 0xFF]
   stream.span.len = stream.data.len
   let beforeHigh = stream.read()
   doAssert beforeHigh.status == j2Ok and beforeHigh.past == 2,
-    "RLCP stops before the next resolution"
+    $order & " stops before the next resolution"
   stream.span.len = 1
   let cut = stream.read()
-  doAssert cut.status == j2CutData and cut.past == 1, "RLCP needs both layers"
-  var rlcpBytes, lowBytes, lrcpBytes: int64
+  doAssert cut.status == j2CutData and cut.past == 1, $order & " needs both layers"
+  var reducedBytes, lowBytes, lrcpBytes: int64
   var feature: J2kFeature
-  doAssert packetMemory(stream.components, rlcpBytes, feature) == j2Ok
+  doAssert packetMemory(stream.components, reducedBytes, feature) == j2Ok
   var low = tile(@[0'u8, 0], width = 4, height = 4)
   low.components[0].style.packets.layers = 2
   doAssert packetMemory(low.components, lowBytes, feature) == j2Ok
-  doAssert rlcpBytes == lowBytes,
-    "RLCP counts only the states and entries of the wanted row"
+  let tableExtra = if order == progRpcl: 80 else: 0
+  doAssert reducedBytes == lowBytes + tableExtra,
+    $order & " counts only the states and entries of the wanted row"
   stream.components[0].style.packets.progression = progLrcp
   doAssert packetMemory(stream.components, lrcpBytes, feature) == j2Ok
-  doAssert rlcpBytes < lrcpBytes,
-    "RLCP counts no states above the highest wanted resolution"
+  doAssert reducedBytes - tableExtra < lrcpBytes,
+    $order & " counts no states above the highest wanted resolution"
+
+proc testRpclMemory() =
+  var stream = tile(@[0'u8, 0])
+  stream.components[0].style.packets = PacketStyle(progression: progRpcl, layers: 2)
+  var
+    counts: PacketCounts
+    feature: J2kFeature
+  doAssert countPackets(stream.components, counts, feature) == j2Ok
+  doAssert counts.table == 96 and counts.precincts == 1,
+    "RPCL counts a grid, head and offset"
+  let memory = counts.list + sizeof(PrecinctState) + 96
+  var short = budgetOf(memory = memory - 1)
+  doAssert stream.read(short).status == j2LimitReached,
+    "RPCL needs every byte of its tables"
+  var enough = budgetOf(memory = memory)
+  doAssert stream.read(enough).status == j2Ok,
+    "RPCL succeeds at the exact packet memory limit"
+  var
+    shortWork = budgetOf(work = 52)
+    enoughWork = budgetOf(work = 53)
+  doAssert stream.read(shortWork).status == j2LimitReached,
+    "RPCL needs every unit of packet work"
+  doAssert stream.read(enoughWork).status == j2Ok,
+    "RPCL succeeds at the exact packet work limit"
 
 proc testSeveralLengths() =
   # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
@@ -577,7 +604,9 @@ testPlannedBlocks()
 testCutInTheBody()
 testDamageKeepsWhatCame()
 testRefusals()
-testReducedRlcp()
+testReducedResolutionOrder(progRlcp)
+testReducedResolutionOrder(progRpcl)
+testRpclMemory()
 testSeveralLengths()
 testInvalidRequests()
 testExponentsPastTheirBound()

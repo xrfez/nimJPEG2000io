@@ -30,7 +30,6 @@ type
     # Image geometry (T.800 A.5.1).
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fRpcl = "RPCL packet order"
     j2fPcrl = "PCRL packet order"
     j2fCprl = "CPRL packet order"
     j2fPoc = "packet order changes (POC)"
@@ -92,10 +91,10 @@ type
     stop*: proc(): bool {.gcsafe, raises: [].}
       ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
       ## decode call it while they check the tiles of the request: between two tiles, once for
-      ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it while the
-      ## packets are read, at least once for each 2^20 units and for each 65,536 packets, and then
-      ## before each code-block, before the wavelet of each component and before the pixels are
-      ## written, all of that for one tile after the other. Once it returns true the call ends with
+      ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it during
+      ## RPCL setup and while reading packets, at least once for each 2^20 units or 65,536
+      ## packets, and then before each code-block, each component's wavelet transform and
+      ## writing the tile's pixels. Once it returns true the call ends with
       ## `j2Stopped`, does no more and does not call it again; `info` holds what the headers told,
       ## and `J2kResult.written` whether a tile was written before. It is not called after the last
       ## tile is written, so a decode that did all its work is never `j2Stopped`.
@@ -104,9 +103,8 @@ type
       ## one step. `stop` is not called
       ## - until the headers are read;
       ## - while one tile is checked and its packets counted, which takes longest with very many
-      ##   components and levels. A picture of one tile brings no call before its packets are read;
-      ## - while the states of the precincts of a file with several layers are made, after the
-      ##   packets are counted;
+      ##   components and levels;
+      ## - while allocating the states of fewer than 2^20 precincts in a tile with several layers;
       ## - while the memory for the samples is made, before the first code-block;
       ## - during the wavelet of a component;
       ## - while the pixels are written, after the last call.

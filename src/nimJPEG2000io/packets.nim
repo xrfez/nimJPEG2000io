@@ -511,7 +511,7 @@ proc walkPackets(
     key: PacketKey
     done = false
     packets = 0'i64
-  result = startWalk(components, budget, walk, feature)
+  result = startWalk(components, budget, scratch.hand.questions, walk, feature)
   while result == j2Ok and not done:
     result = walk.next(budget, key, done)
     if result == j2Ok and not done:
@@ -624,14 +624,14 @@ proc readPackets*(
   ##
   ## A block gets what each layer brings of it: a span a layer, joined by `join`.
   ## In LRCP order, the layers before the last are read whole, and the last stops at the highest
-  ## resolution a component wants. In RLCP order, all layers stop at that resolution.
+  ## resolution a component wants. In RLCP and RPCL, all layers stop at that resolution.
   ##
   ## `stop` is asked, unless it is nil, each time that `WorkPerQuestion` more units of work are
-  ## done, between two packets and inside one that has many blocks, and after each 65,536
-  ## packets. It is asked more often while a packet brings the bytes of more than 65,536 blocks
-  ## and while the states of 2^20 precincts or more are made, which take longer than their work
-  ## tells. It is not asked again after it said true, and not kept after the call. A tile with
-  ## less work and fewer packets asks nothing, nor does the count before the first packet.
+  ## done, during RPCL setup, between two packets and inside one that has many blocks, and
+  ## after each 65,536 packets. It is asked more often while a packet brings the bytes of more
+  ## than 65,536 blocks and while the states of 2^20 precincts or more are made. It is not asked
+  ## again after it said true, and not kept after the call. A tile with
+  ## less work and fewer packets asks nothing, nor does the precinct count before setup.
   ##
   ## `past` is the place after the last packet that was read as a whole, in the span of that
   ## packet, and the start of the first span when there is none. It is not the end of the tile
@@ -639,7 +639,7 @@ proc readPackets*(
   ## `past` on are not looked at after a success, so data that ends there or later is `j2Ok`,
   ## whether or not the file was cut.
   ##
-  ## Charges, before the first packet, the list of blocks and the table of the packet order;
+  ## Charges, before the first packet, the list of blocks and the tables and any heap of the order;
   ## trees and states as they are built; and the spans as they come. All but the spans are at
   ## most what `packetMemory` counts. The storage of `scratch` and `blocks` stays charged until
   ## its `release`: give every call the same budget. A call with storage of an earlier one
@@ -672,12 +672,12 @@ proc readPackets*(
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
   ##   this module: T.800 sets none (B.10.7.1). Nothing of that packet is kept;
-  ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` and
-  ##   `initProgression` do, named in `feature`;
+  ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` and the order's
+  ##   `refusal` do, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;
-  ## - `j2Stopped` when `stop` said true. A stop in the header of a packet keeps nothing of that
-  ##   packet, and one in its body the blocks before it. `scratch` and `blocks` can be used
-  ##   again or released as after any other failure;
+  ## - `j2Stopped` when `stop` said true, including during RPCL setup. A stop in a header keeps
+  ##   nothing of that packet, and one in its body the blocks before it. `scratch` and `blocks`
+  ##   can be used again or released as after any other failure;
   ## - `j2InvalidRequest` as `packetMemory` does, for a span with a negative offset or
   ##   length, and for a budget that has less charged than the storage holds.
   var

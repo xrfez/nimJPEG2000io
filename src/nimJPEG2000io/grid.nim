@@ -7,7 +7,7 @@ import ./[budget, tables, types]
 const
   MaxCoordinate = (1'i64 shl 32) - 1
   MaxTiles = 65_535'i64
-  MaxComponents = 16_384
+  MaxComponents* = 16_384 ## T.800 A.5.1 limit for Part 1.
   MaxDecompositionLevels* = 32 ## T.800 Table A.15 limit for Part 1.
 
 type

@@ -33,11 +33,14 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `order.nim` walks the precinct count table lazily in LRCP or RLCP order. Both use the same linked
   runs of empty entries. In RLCP each resolution row repeats for every layer and an empty row is
   passed once.
+- `positionorder.nim` merges the raster of precinct positions for each component and resolution in
+  RPCL order. A binary heap holds the next precinct of each nonempty raster and advances after its
+  last layer. The walk charges for setup, each packet and each advance.
 - `packetcounts.nim` tells what the codestream's headers say of a tile's packets before one is read: the blocks and bit-planes of a precinct, the memory that reading takes, and what is refused. It also declares the records of what is known of a block, a band and a precinct, because it counts their sizes; `packets.nim` fills them. All of it follows from the headers alone, so it sees no byte of a packet, allocates nothing and never imports `packets.nim`.
-- `packetwalk.nim` uses `order.nim` to visit the packets the request needs and maps each resolution and
-  component to its first precinct state for a tile with several layers. An LRCP walk can stop early
-  in its last layer. An RLCP walk ends after all layers of the highest wanted resolution.
-- `packets.nim` selects the packet loop once per tile and keeps a span for each layer that brings bytes
+- `packetwalk.nim` selects the tile's walk and maps each resolution and component to its first
+  precinct state for a tile with several layers. An LRCP walk can stop early in its last layer.
+  RLCP and RPCL walks end after all layers of the highest wanted resolution.
+- `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes
   for a needed code-block. It takes one span of packet data per tile-part. With several layers it keeps
   the tag trees and block states of the precincts the walk visits. With one layer it keeps those of the
   precinct at hand. It takes precinct shapes and memory charges from `packetcounts.nim` and re-exports

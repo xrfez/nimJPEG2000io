@@ -522,9 +522,9 @@ proc prefixesOfTiles() =
       doAssert decoder.decode(data).pixels == whole.pixels, "after a cut at " & $length
   doAssert most == whole.tileCount
 
-proc rlcpPrefixes() =
+proc resolutionOrderPrefixes(file: string) =
   let
-    data = fixture("rgb53rlcp.jp2")
+    data = fixture(file)
     whole = data.decode
     tiles = tilesOf(data).tiles
   doAssert whole.r.ok and tiles.len == 4
@@ -533,11 +533,12 @@ proc rlcpPrefixes() =
     let got = decoder.decode(data.toOpenArray(0, length - 1))
     if length < data.len - 2:
       doAssert got.r.status == j2CutData,
-        "RLCP prefix " & $length & ": " & got.r.describe
+        file & " prefix " & $length & ": " & got.r.describe
     for i, tile in tiles:
       let last = tile.spans[^1]
       if last.offset + last.len <= length:
-        doAssert got.ofTile(i) == whole.ofTile(i), "RLCP tile " & $i & " at " & $length
+        doAssert got.ofTile(i) == whole.ofTile(i),
+          file & " tile " & $i & " at " & $length
 
   # A cut inside the first tile-part is still told even if its wanted packets all arrived.
   let
@@ -708,7 +709,8 @@ proc main*() =
   missingSpacedTiles()
   firstFaultStays()
   prefixesOfTiles()
-  rlcpPrefixes()
+  resolutionOrderPrefixes("rgb53rlcp.jp2")
+  resolutionOrderPrefixes("rgb53rpcl.jp2")
   workLimits()
   memoryLimits()
   whatEndsItIsTold()

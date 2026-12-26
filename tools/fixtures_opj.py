@@ -320,7 +320,7 @@ def take_turns(folder, file):
     save(folder, file, header + b"".join(turns) + marker(EOC))
 
 
-def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None):
+def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None, origin=(0, 0)):
     """A picture of unsigned components, coded and its packets arranged as the options say, and
     then the file changed by `change`."""
     width, height = size
@@ -337,7 +337,7 @@ def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, chan
     decoded = decode(folder, name + ".j2k", depth, False)
     assert decoded == [value for plane in source for value in plane], name
     samples = [value for pixel in zip(*source) for value in pixel]
-    return take(out, folder, name, samples, width, height, layout, "exact")
+    return take(out, folder, name, samples, width, height, layout, "exact", origin)
 
 
 def arrangements(out, folder):
@@ -368,6 +368,43 @@ def arrangements(out, folder):
     for name in ("rgb53tpr", "rgb53tpturns"):
         lines += reduced(out, folder, name, 61, 43, [(8, False, 1, 1)] * 3, "exact",
                          origin=(5, 3))
+    return lines
+
+
+def rpcl_pictures(out, folder):
+    """Offset tiles and three precinct sizes, including different component spacings."""
+    origin = (5, 3)
+    layout = [(8, False, 1, 1)] * 3
+    options = ["-d", "5,3", "-T", "2,1", "-t", "47,39", "-b", "8,8",
+               "-c", "[32,16],[8,16],[4,4]", "-r", "4,1", "-p", "RPCL"]
+    name = "rgb53rpclparts"
+    lines = [arranged(out, folder, name, 3, *options, "-TP", "R", size=(88, 64),
+                      origin=origin)]
+    lines += reduced(out, folder, name, 88, 64, layout, "exact", origin)
+    lines += subsampled(out, folder, "rgb53rpclsubtiles", [(1, 1), (2, 2), (2, 1)],
+                        "53", (88, 64), *options, origin=origin)
+    return lines
+
+
+def reduced_rpcl_jp2(out, folder):
+    """Reduced samples of the RPCL JP2 pictures already made by tools/fixtures.py."""
+    lines = []
+    for wavelet, kind in (("53", "exact"), ("97", "lossy")):
+        name = f"rgb{wavelet}rpcl"
+        file = name + ".jp2"
+        path = os.path.join(out, file)
+        if not os.path.exists(path):
+            continue
+        for r in (1, 2):
+            run(folder, "opj_decompress", "-i", os.path.abspath(path), "-r", str(r),
+                "-o", "rgb.pgx")
+            width, height = (samples_between(0, side, 1 << r) for side in (61, 43))
+            planes = [pgx(folder, f"rgb_{c}.pgx") for c in range(3)]
+            assert all(plane[:4] == (8, False, width, height) for plane in planes), file
+            samples = bytes(s for pixel in zip(*(plane[4] for plane in planes)) for s in pixel)
+            raw = f"{name}.r{r}.raw"
+            save(out, raw, samples)
+            lines.append(f"{file} {raw} {width} {height} 3 8 {r} {kind}")
     return lines
 
 
@@ -640,16 +677,18 @@ def regions(out, folder):
     return lines
 
 
-def write_manifest(out, lines):
+def write_manifest(out, lines, jp2_reductions):
     path = os.path.join(out, "manifest.txt")
     ours = {line.split()[0] for line in lines}
+    reduced_samples = {line.split()[1] for line in jp2_reductions}
     others = []
     if os.path.exists(path):
         with open(path) as f:
-            others = [l for l in f.read().splitlines() if not l.startswith("#") and l.split()[0] not in ours]
+            others = [l for l in f.read().splitlines() if not l.startswith("#") and
+                      l.split()[0] not in ours and l.split()[1] not in reduced_samples]
     head = [
         "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
-        "# (tools/fixtures_opj.py, the lines with a channel field, and the reduced RLCP JP2 samples).",
+        "# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP and RPCL JP2 samples).",
         "# The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
         "# levels left out, exact or lossy, for some a channel field: the channels, separated",
@@ -671,7 +710,7 @@ def write_manifest(out, lines):
         "# the palette has columns; pal53direct's third channel is mapped directly, so it is left out.",
     ]
     with open(path, "w", newline="\n") as f:
-        f.write("\n".join(head + others + lines) + "\n")
+        f.write("\n".join(head + others + lines + jp2_reductions) + "\n")
 
 
 def main(out):
@@ -699,12 +738,14 @@ def main(out):
         lines += mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)])
         lines += mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)])
         lines += arrangements(out, folder)
+        lines += rpcl_pictures(out, folder)
         lines += block_styles(out, folder)
         lines += resync_markers(out, folder)
         lines += packed_headers(out, folder)
         lines += regions(out, folder)
         lines += fixtures_jp2.pictures(out, folder)
-    write_manifest(out, lines)
+        jp2_reductions = reduced_rpcl_jp2(out, folder)
+    write_manifest(out, lines, jp2_reductions)
     print(len(lines), "pictures")
 
 
