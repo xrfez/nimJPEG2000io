@@ -32,7 +32,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
 - `order.nim` walks the packets of a tile lazily in layer, resolution, component, position order.
 - `packetcounts.nim` tells what the codestream's headers say of a tile's packets before one is read: the blocks and bit-planes of a precinct, the memory that reading takes, and what is refused. It also declares the records of what is known of a block, a band and a precinct, because it counts their sizes; `packets.nim` fills them. All of it follows from the headers alone, so it sees no byte of a packet, allocates nothing and never imports `packets.nim`.
-- `packets.nim` reads the packet headers of a tile, layer by layer and precinct by precinct, and keeps where the bytes of each needed code-block lie, a span for each layer that brings some. It takes the tile's packets as a list of spans of the file, one for each tile-part, and joins nothing. With several layers it keeps the tag trees and block states of every precinct to the end of the tile, with one layer those of the precinct at hand. It imports `packetcounts.nim`, takes the shape of each precinct and the sizes it charges from there, and exports its `packetMemory`, `TileBlock` and `PacketsUnsupportedFeatures` again, so that a caller needs `packets.nim` alone.
+- `packetwalk.nim` chooses which packet to read next using `order.nim`, and maps each resolution and component to its first precinct in the state table for a tile with several layers.
+- `packets.nim` reads the packet headers of a tile, layer by layer and precinct by precinct, and keeps where the bytes of each needed code-block lie, a span for each layer that brings some. It takes the tile's packets as a list of spans of the file, one for each tile-part, and joins nothing. With several layers it keeps the tag trees and block states of every precinct to the end of the tile, with one layer those of the precinct at hand. It uses `packetwalk.nim` for traversal, takes the shape of each precinct and the sizes it charges from there, and exports its `packetMemory`, `TileBlock` and `PacketsUnsupportedFeatures` again, so that a caller needs `packets.nim` alone.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
@@ -74,7 +75,7 @@ because what stands before it can be decoded. Each module exports the set of the
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 cut or damaged tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
 for each tile that the request touches, in raster order:
-1. `packets.nim` with `order.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
+1. `packets.nim` with `packetwalk.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
    bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
