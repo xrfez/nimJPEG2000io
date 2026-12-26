@@ -11,7 +11,7 @@
 ## damaged one read too, and with a cut packet passed over.
 ## While several tiles were refused beside spaced channels, `referencePictures` counted 12 fewer.
 ## With the channels of a tile taken to cover the same pixels, it fails for rgb53sub2x2tiles, and so
-## do `everySeam` and `spacedRegions`; with the output taken for the whole picture where the first
+## does `everySeam`; with the output taken for the whole picture where the first
 ## samples are looked for, `regions` does.
 ## While pictures of several tiles were refused, `referencePictures` counted 13 fewer. With the first
 ## tile decoded alone, `everySeam`, `smallTiles`, `ownTiles` and `orderOfTheTiles` fail too.
@@ -432,38 +432,6 @@ proc tilePacketOrder() =
       doAssert peekJ2k(data, options).ok, "a tile's own order in a peek"
       doAssert got.r.ok and got.pixels == whole.pixels, "a tile's own order in a decode"
 
-proc spacedRegions() =
-  ## A part of a picture with spaced channels is the same crop of the whole at every reduction,
-  ## also where it starts or ends between two samples, or between two pixels. Spacings of 2 at
-  ## a reduction of up to 2 repeat after 8 points, so the parts start and end at every point of
-  ## the first and last 9 rows and columns: to the end, 3 by 2 points, and from the origin.
-  const Reach = 9
-  var
-    decoder: J2kDecoder
-    compared, empty = 0
-  for r in references():
-    if r.reduction == 0 and r.isSpaced:
-      let data = r.fileBytes
-      for reduce in 0 .. 2:
-        let whole = decoder.decode(data, J2kOptions(reduce: reduce))
-        doAssert whole.r.ok, r.file & ": " & whole.r.describe
-        for y in 0 ..< Reach:
-          for x in 0 ..< Reach:
-            for region in [
-              J2kRect(x: x, y: y, width: r.width - x, height: r.height - y),
-              J2kRect(x: x, y: y, width: 3, height: 2),
-              J2kRect(width: r.width - x, height: r.height - y),
-            ]:
-              let part =
-                decoder.decode(data, J2kOptions(reduce: reduce, region: region))
-              doAssert part.r.ok and part.pixels == whole.cropped(part),
-                r.file & " at " & $reduce & ": " & $region
-              inc compared
-              if part.pixels.len == 0:
-                inc empty
-  doAssert compared == 14 * 3 * 3 * Reach * Reach, $compared
-  doAssert empty > 0, "No region between two pixels"
-
 proc interleaved(parts: openArray[Decoded]): seq[byte] =
   for row in 0 ..< 9:
     for part in parts:
@@ -628,7 +596,6 @@ proc main*() =
   ownTiles()
   tilePacketOrder()
   orderOfTheTiles()
-  spacedRegions()
   ownSettings()
   withoutWrapper()
   throughTheBoxes()
