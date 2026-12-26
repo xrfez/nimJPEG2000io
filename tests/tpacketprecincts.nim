@@ -41,7 +41,7 @@ const
     ## PPx and PPy, the lowest resolution first.
   LayeredPictures = ["rgb53lrcp.jp2", "rgb97lrcp.jp2"]
     ## Those that have several layers too. tpacketpictures.nim reads each to the end of its
-    ## tiles, and tpacketlayers.nim compares their samples.
+    ## tiles, and tpacketlayerpictures.nim compares their samples.
   RefusedPictures = {
     j2fRlcp: @["rgb53rlcp.jp2", "rgb97rlcp.jp2"],
     j2fRpcl: @["rgb53rpcl.jp2", "rgb97rpcl.jp2"],

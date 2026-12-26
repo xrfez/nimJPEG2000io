@@ -1,7 +1,7 @@
 ## Decodes what `readPackets` gives into the samples of a picture, stage by stage, for
-## tpacketlayers.nim: the packets, the blocks, the wavelet, the component transform and the level
-## shift. The stages come from the library; that they run one after the other, and the last two
-## for any depths and spacings, is written here.
+## tpacketlayerpictures.nim: the packets, the blocks, the wavelet, the component transform and the
+## level shift. The stages come from the library; that they run one after the other, and the last
+## two for any depths and spacings, is written here.
 
 import std/[assertions, math]
 import
