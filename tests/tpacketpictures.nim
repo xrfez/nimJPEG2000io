@@ -11,13 +11,15 @@
 ## another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile of
 ## a picture left out. A picture taken from the manifest was missed by the count, or by its name
 ## when a table has it.
+## With RLCP refused, four fewer pictures were read to the end of their tiles. Selecting
+## the LRCP loop for an RLCP tile made rgb53rlcp.jp2 end with j2BadPacket.
 
 import std/assertions
 import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, types]
 import packetstreams, refpics
 
 const
-  PicturesRead = 104
+  PicturesRead = 108
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
@@ -30,6 +32,10 @@ const
     "grey97offset.jp2": 4,
     "rgb53lrcp.jp2": 4,
     "rgb97lrcp.jp2": 4,
+    "rgb53rlcp.jp2": 4,
+    "rgb97rlcp.jp2": 4,
+    "rgb53tpr.j2k": 4,
+    "rgb53tpturns.j2k": 4,
     "rgb53tpl.j2k": 4,
     "rgb53sub2x2tiles.j2k": 9,
     "rgb53sub2x1tiles.j2k": 9,
@@ -39,7 +45,6 @@ const
     "rgb97all2x2tiles.j2k": 9,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
-    j2fRlcp: @["rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k"],
     j2fRpcl: @["rgb53rpcl.jp2", "rgb97rpcl.jp2"],
     j2fPcrl: @["rgb53pcrl.jp2", "rgb97pcrl.jp2"],
     j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2", "rgb53tpc.j2k"],

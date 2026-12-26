@@ -382,8 +382,8 @@ proc tilesWithoutParts() =
     let counted = only.counted
     only.change(0, kind)
     doAssert only.counted == counted
-    only.styles.main.cod.packets.progression = progRlcp
-    doAssert only.check == (j2UnsupportedFeature, j2fRlcp), "way " & $kind
+    only.styles.main.cod.packets.progression = progRpcl
+    doAssert only.check == (j2UnsupportedFeature, j2fRpcl), "way " & $kind
 
 proc spacedTiles() =
   ## Several tiles are accepted beside a channel of fewer samples than pixels too, and the rows of
@@ -413,8 +413,8 @@ proc spacedTiles() =
   row.planned(J2kOptions(region: J2kRect(x: 127, width: 2, height: 9)))
   doAssert row.check == (j2Ok, j2fUnspecified)
   doAssert [rowsOf(0), rowsOf(1)] == [2'i64 + 1, 2 + 1]
-  row.styles.main.cod.packets.progression = progRlcp
-  doAssert row.check == (j2UnsupportedFeature, j2fRlcp)
+  row.styles.main.cod.packets.progression = progRpcl
+  doAssert row.check == (j2UnsupportedFeature, j2fRpcl)
 
 proc tilesWithoutSamples() =
   ## Column 1 has no multiple of 2 or of 3. In a picture of that column alone all of the output is
@@ -550,9 +550,9 @@ proc stylesAreAsked() =
   var feature: J2kFeature
   doAssert checkStyle(Style(coding: ht), feature) == j2UnsupportedFeature
   doAssert feature == j2fHighThroughput
-  let both = Style(packets: PacketStyle(progression: progRlcp), coding: ht)
+  let both = Style(packets: PacketStyle(progression: progRpcl), coding: ht)
   doAssert checkStyle(both, feature) == j2UnsupportedFeature
-  doAssert feature == j2fRlcp
+  doAssert feature == j2fRpcl
 
 proc blockStyles() =
   ## All 64 values of the style byte. Only the bypass and TERMALL can give a block several lengths
@@ -687,9 +687,7 @@ proc sumOfSeveralLayers() =
       doAssert picture.counted == held + own + picture.orderTable, file
 
 proc refusals() =
-  for (order, name) in {
-    progRlcp: j2fRlcp, progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl
-  }:
+  for (order, name) in {progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl}:
     expectRefusal(name):
       picture.packets.progression = order
   expectRefusal(j2fSop):

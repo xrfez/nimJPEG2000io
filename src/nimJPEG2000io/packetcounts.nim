@@ -154,11 +154,17 @@ func levelsOf*(components: openArray[TileComponent]): int {.raises: [].} =
     result = max(result, int(tc.style.coding.levels))
 
 func highestWanted*(components: openArray[TileComponent]): int {.raises: [].} =
-  ## The highest resolution that any component wants. In LRCP, no packet that a request needs
-  ## comes after those of this resolution in the last layer.
+  ## The highest resolution that any component wants.
   result = 0
   for tc in components:
     result = max(result, tc.resolution)
+
+func packetLevels*(components: openArray[TileComponent]): int {.raises: [].} =
+  ## The highest row of the precinct count table for a tile with components.
+  if components[0].style.packets.progression == progRlcp:
+    result = highestWanted(components)
+  else:
+    result = levelsOf(components)
 
 func precinctCount*(
     tc: TileComponent, r: int, count: var int64
@@ -288,11 +294,11 @@ func checkStyle(style: Style, layers: uint16, feature: var J2kFeature): J2kStatu
     # What `split` refuses it refuses for any block, so that no packet has to be read first.
     result = split(style, 0, 1, runs, feature)
 
-func tableBytes(components: openArray[TileComponent]): int64 =
+func tableBytes(components, levels: int, layers: uint16): int64 =
   ## The table of precinct counts that the walk over the packets takes, and with several layers
   ## one as large that tells where the states of each resolution start.
-  let tables = if components[0].style.packets.layers > 1: 2 else: 1
-  int64(tables) * (levelsOf(components) + 1) * components.len * sizeof(int64)
+  let tables = if layers > 1: 2 else: 1
+  int64(tables) * (levels + 1) * components * sizeof(int64)
 
 func countPackets*(
     components: openArray[TileComponent],
@@ -311,11 +317,16 @@ func countPackets*(
         components[0].style.packets.layers
       else:
         0
+    levels =
+      if components.len > 0:
+        packetLevels(components)
+      else:
+        0
   result = if components.len == 0: j2InvalidRequest else: j2Ok
   for tc in components:
     if result == j2Ok:
       result = checkStyle(tc.style, layers, feature)
-    for r in 0 .. int(tc.style.coding.levels):
+    for r in 0 .. min(int(tc.style.coding.levels), levels):
       var bytes = 0'i64
       if result == j2Ok:
         if layers > 1:
@@ -330,7 +341,7 @@ func countPackets*(
     result = j2LimitReached
   if result == j2Ok:
     fresh.list = wanted * sizeof(TileBlock)
-    fresh.table = tableBytes(components)
+    fresh.table = tableBytes(components.len, levels, layers)
     counts = fresh
 
 func packetMemory*(
@@ -340,10 +351,10 @@ func packetMemory*(
   ## and block states of its precincts; the list, `sizeof(TileBlock)` for each block that the
   ## request wants; and the table of the packet order.
   ## With one layer the largest precinct counts, of the resolutions up to the highest that a
-  ## component wants: the first packet of a precinct is its last. With several layers every
-  ## precinct of the tile counts, also those of the resolutions that a reduced size leaves out:
-  ## what is known of a precinct is kept from its first layer to its last, and in LRCP order all
-  ## others come in between. Each has a `PrecinctState` then, and the table is twice as large.
+  ## component wants: the first packet of a precinct is its last. With several layers each
+  ## precinct the walk visits has a `PrecinctState`, and the table is twice as large. In LRCP
+  ## the walk visits every resolution between layers. In RLCP it ends after all layers of the
+  ## highest wanted resolution, and the table ends there too.
   ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
   ## the packets and are not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of

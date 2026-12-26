@@ -1,5 +1,5 @@
-## Checks the packet walk of T.800 B.12.1.1 against nested loops. Without order.nim it cannot
-## compile. It was seen to fail with each of these taken out of order.nim alone: the refusal of
+## Checks the packet walks of T.800 B.12.1.1 and B.12.1.2 against nested loops. Without
+## order.nim it cannot compile. It was seen to fail with each of these taken out alone: the refusal of
 ## orders, each check of the table's shape and level count, both work charges, both ends of the
 ## clipping of bounds, the case of bounds without an entry, the end after a layer without packets
 ## and its reset, the start and end of the component bounds, the links over empty entries, and
@@ -7,8 +7,13 @@
 ## own table, the block on that table fails, and with the progression reset in a refusal the
 ## block on refused starts. It also fails when `next` sets `done` only at the
 ## end, or writes `key` there.
+## The RLCP tests failed with RLCP refused or walked as LRCP, and with the row end, layer
+## wrap, empty-row skip or reset, link clipping, and either bound removed. They also failed
+## with an empty entry treated as populated, a precinct run stopped at its first packet,
+## an iteration continued after finding a packet, and an unpaid step allowed to advance,
+## change the outputs, or keep trying.
 
-import std/assertions
+import std/[assertions, random]
 import nimJPEG2000io/[budget, coding, order, types]
 
 const Ample = 1_000_000'i64
@@ -21,13 +26,14 @@ func key(layer, resolution, component, precinct: int64): PacketKey =
     layer: layer, resolution: resolution, component: component, precinct: precinct
   )
 
-proc start(precincts: openArray[int64], levels: int, layers: uint16): Progression =
+proc start(
+    precincts: openArray[int64], levels: int, layers: uint16, order = progLrcp
+): Progression =
   var
     budget = workBudget(Ample)
     feature: J2kFeature
-  doAssert initProgression(
-    progLrcp, @precincts, levels, layers, budget, result, feature
-  ) == j2Ok
+  doAssert initProgression(order, @precincts, levels, layers, budget, result, feature) ==
+    j2Ok, $order & ": progression must start"
 
 proc rest(progression: var Progression, work = Ample): seq[PacketKey] =
   ## Every packet still to come, found with at most `work` units.
@@ -61,6 +67,100 @@ const Everything = PacketBounds(
   resolutions: Extent(past: high(int64)),
   components: Extent(past: high(int64)),
 )
+
+func nestedRlcp(
+    precincts: openArray[int64], components, levels, layers: int, bounds: PacketBounds
+): seq[PacketKey] =
+  ## T.800 B.12.1.2, keeping only keys within the given bounds.
+  for r in 0 .. levels:
+    for l in 0 ..< layers:
+      for c in 0 ..< components:
+        for k in 0 ..< precincts[r * components + c]:
+          if r.inside(bounds.resolutions) and l.inside(bounds.layers) and
+              c.inside(bounds.components):
+            result.add key(l, r, c, k)
+
+block resolutionBeforeLayer:
+  var rlcp = start([1'i64, 1], 1, 2, progRlcp)
+  var lrcp = start([1'i64, 1], 1, 2)
+  doAssert rlcp.rest() ==
+    @[key(0, 0, 0, 0), key(1, 0, 0, 0), key(0, 1, 0, 0), key(1, 1, 0, 0)]
+  doAssert lrcp.rest() ==
+    @[key(0, 0, 0, 0), key(0, 1, 0, 0), key(1, 0, 0, 0), key(1, 1, 0, 0)]
+
+block rlcpEmptyRow:
+  const Layers = 65_535
+  var progression = start([1'i64, 0, 1], 2, Layers, progRlcp)
+  var budget = workBudget(2 * Layers + 1)
+  var packet: PacketKey
+  var done: bool
+  for r in [0, 2]:
+    for l in 0 ..< Layers:
+      doAssert progression.next(budget, packet, done) == j2Ok,
+        "one pass over an empty RLCP row"
+      doAssert not done and packet == key(l, r, 0, 0),
+        "RLCP row starts at the first layer"
+  doAssert progression.next(budget, packet, done) == j2Ok and done
+
+block rlcpInnerBounds:
+  let precincts = [1'i64, 1, 1, 1, 0, 0, 0, 2, 0, 1, 0, 0, 0, 2, 3, 0]
+  let bounds = PacketBounds(
+    layers: Extent(first: 1, past: 3),
+    resolutions: Extent(first: 1, past: 4),
+    components: Extent(first: 1, past: 3),
+  )
+  var progression = start(precincts, 3, 4, progRlcp)
+  progression.startWithin(bounds)
+  doAssert progression.rest() == nestedRlcp(precincts, 4, 3, 4, bounds),
+    "RLCP inner bounds"
+  progression.startWithin(Everything)
+  doAssert progression.rest() == nestedRlcp(precincts, 4, 3, 4, Everything)
+
+block rlcpEmptyBounds:
+  var progression = start([1'i64, 2], 1, 3, progRlcp)
+  var bounds = Everything
+  bounds.layers = Extent(first: 1, past: 1)
+  progression.startWithin(bounds)
+  doAssert progression.rest(work = 0).len == 0, "empty RLCP layer bounds"
+
+block rlcpRetry:
+  var progression = start([0'i64, 2], 1, 1, progRlcp)
+  var
+    none = workBudget(0)
+    one = workBudget(1)
+    packet = key(9, 9, 9, 9)
+    done = false
+  let untouched = packet
+  doAssert progression.next(none, packet, done) == j2LimitReached,
+    "RLCP charges before a run"
+  doAssert progression.next(one, packet, done) == j2LimitReached and packet == untouched and
+    not done, "an unpaid RLCP packet changes neither output"
+  doAssert progression.rest(work = 2) == @[key(0, 1, 0, 0), key(0, 1, 0, 1)],
+    "retrying an unpaid RLCP packet"
+
+block randomRlcpBounds:
+  var rng = initRand(2000123)
+  proc extent(size: int): Extent =
+    Extent(first: rng.rand(-1 .. size + 1), past: rng.rand(-1 .. size + 1))
+
+  for trial in 0 ..< 20_000:
+    let
+      components = rng.rand(1 .. 5)
+      levels = rng.rand(0 .. 4)
+      layers = rng.rand(1 .. 4)
+      bounds = PacketBounds(
+        layers: extent(layers),
+        resolutions: extent(levels + 1),
+        components: extent(components),
+      )
+    var precincts = newSeq[int64](components * (levels + 1))
+    for count in precincts.mitems:
+      count = rng.rand(0 .. 3)
+    var progression = start(precincts, levels, uint16(layers), progRlcp)
+    progression.startWithin(bounds)
+    doAssert progression.rest() ==
+      nestedRlcp(precincts, components, levels, layers, bounds),
+      "RLCP trial " & $trial & " at " & $bounds
 
 block callersTableKept:
   # What the walk does to its table never shows in the caller's: every count stays a count.
@@ -261,11 +361,10 @@ block refusedStart:
   doAssert refusal(@[]) == j2InvalidRequest
   doAssert refusal(@[1'i64, -3, 1, 1]) == j2InvalidRequest, "a negative count"
   doAssert feature == j2fSampleDepth, "only a refused order names a feature"
-  doAssert refusal(precincts, order = progRlcp) == j2UnsupportedFeature
+  doAssert refusal(precincts, order = progRpcl) == j2UnsupportedFeature
 
 block unsupportedOrders:
-  const Names =
-    [progRlcp: j2fRlcp, progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl]
+  const Names = [progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl]
   var refused: set[J2kFeature]
   for order, name in Names:
     var
@@ -282,8 +381,7 @@ block unsupportedOrders:
 block refusals:
   # The answer of `initProgression` about an order, without a table or a budget. Seen to fail
   # with `refusal` returning j2Ok for every order.
-  const Names =
-    [progRlcp: j2fRlcp, progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl]
+  const Names = [progRpcl: j2fRpcl, progPcrl: j2fPcrl, progCprl: j2fCprl]
   for order, name in Names:
     var feature: J2kFeature
     doAssert refusal(order, feature) == j2UnsupportedFeature, $order

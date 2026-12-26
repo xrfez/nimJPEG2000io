@@ -102,7 +102,8 @@ def main(out):
         save(f"rgb{kind}layers", rgb, (0, 1), quality_layers=[12, 4, 1], mct=1, **both)
         save(f"rgb{kind}cut", rgb, quality_layers=[8], mct=1, **both)
         for order in ("LRCP", "RLCP", "RPCL", "PCRL", "CPRL"):
-            save(f"rgb{kind}{order.lower()}", rgb, progression=order, quality_layers=[8, 1],
+            reductions = (0, 1, 2) if order == "RLCP" else (0,)
+            save(f"rgb{kind}{order.lower()}", rgb, reductions, progression=order, quality_layers=[8, 1],
                  precinct_size=(32, 32), codeblock_size=(16, 16), tile_size=(40, 40), mct=1, **small, **both)
     save("greyalpha53", picture(2))
     save("rgba53", picture(4), mct=0)

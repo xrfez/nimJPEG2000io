@@ -16,6 +16,8 @@
 ## With the block coder asked last, TERMALL in a high-throughput block was named j2fTermAll.
 ## `testExponentsPastTheirBound` was seen to fail with the check for too many planes taken out of
 ## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
+## The reduced RLCP tile failed with RLCP refused, with higher resolutions walked or counted,
+## and with the last layer split off as for LRCP.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io/[coding, grid, layout, packets, tables, types]
@@ -397,7 +399,7 @@ proc testRefusals() =
     result = got.feature
     var bytes = -1'i64
     var feature: J2kFeature
-    if result notin {j2fRlcp}:
+    if result != j2fRpcl:
       doAssert packetMemory(stream.components, bytes, feature) == j2UnsupportedFeature
       doAssert feature == result and bytes == -1
 
@@ -432,9 +434,38 @@ proc testRefusals() =
   # The order of the tile's packets is taken from the first component.
   doAssert refused(
     proc(s: var Style) =
-      s.packets.progression = progRlcp,
+      s.packets.progression = progRpcl,
     component = 0,
-  ) == j2fRlcp
+  ) == j2fRpcl
+
+proc testReducedRlcp() =
+  # One precinct per resolution, two layers. The two packets of resolution 0 are empty.
+  var stream = tile(@[0'u8, 0], levels = 1, options = J2kOptions(reduce: 1))
+  stream.components[0].style.packets.layers = 2
+  stream.components[0].style.packets.progression = progRlcp
+  let got = stream.read()
+  doAssert got.status == j2Ok and got.past == 2 and got.inSpan == 0,
+    "RLCP at the last wanted packet: " & $got.status & " at " & $got.past
+  stream.data.add @[0xFF'u8, 0xFF]
+  stream.span.len = stream.data.len
+  let beforeHigh = stream.read()
+  doAssert beforeHigh.status == j2Ok and beforeHigh.past == 2,
+    "RLCP stops before the next resolution"
+  stream.span.len = 1
+  let cut = stream.read()
+  doAssert cut.status == j2CutData and cut.past == 1, "RLCP needs both layers"
+  var rlcpBytes, lowBytes, lrcpBytes: int64
+  var feature: J2kFeature
+  doAssert packetMemory(stream.components, rlcpBytes, feature) == j2Ok
+  var low = tile(@[0'u8, 0], width = 4, height = 4)
+  low.components[0].style.packets.layers = 2
+  doAssert packetMemory(low.components, lowBytes, feature) == j2Ok
+  doAssert rlcpBytes == lowBytes,
+    "RLCP counts only the states and entries of the wanted row"
+  stream.components[0].style.packets.progression = progLrcp
+  doAssert packetMemory(stream.components, lrcpBytes, feature) == j2Ok
+  doAssert rlcpBytes < lrcpBytes,
+    "RLCP counts no states above the highest wanted resolution"
 
 proc testSeveralLengths() =
   # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
@@ -546,6 +577,7 @@ testPlannedBlocks()
 testCutInTheBody()
 testDamageKeepsWhatCame()
 testRefusals()
+testReducedRlcp()
 testSeveralLengths()
 testInvalidRequests()
 testExponentsPastTheirBound()

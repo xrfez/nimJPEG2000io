@@ -102,9 +102,8 @@ Outcome of a JPEG 2000 operation.
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
   j2fSampleDepth = "sample depths of more than 16 bits",
-  j2fRlcp = "RLCP packet order", j2fRpcl = "RPCL packet order",
-  j2fPcrl = "PCRL packet order", j2fCprl = "CPRL packet order",
-  j2fPoc = "packet order changes (POC)",
+  j2fRpcl = "RPCL packet order", j2fPcrl = "PCRL packet order",
+  j2fCprl = "CPRL packet order", j2fPoc = "packet order changes (POC)",
   j2fBypass = "selective arithmetic coding bypass (BYPASS)",
   j2fTermAll = "termination after every coding pass (TERMALL)",
   j2fCoc = "component-specific coding styles (COC)",

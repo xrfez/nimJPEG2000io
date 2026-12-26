@@ -573,7 +573,10 @@ block peeks:
   let tile = part(0, 0, 1, @[0'u8], own)
   let turns = part(0, 0, 2, header = own) & part(0, 1, 2, header = own)
   let plain = part(0, 0, 1, @[0'u8])
-  doAssert peekJ2k(picture(1, SmallCod, plain)).feature == j2fRlcp
+  doAssert peekJ2k(picture(1, SmallCod, plain)).ok
+  let rpcl = segment(0xFF52, @[0'u8, 2, 0, 1, 0, 1, 4, 4, 0, 1])
+  doAssert peekJ2k(picture(1, rpcl, plain)).feature == j2fRpcl
+  doAssert peekJ2k(picture(1, own & rpcl, plain)).feature == j2fPoc
   for data in [
     picture(1, own & SmallCod, plain),
     picture(1, SmallCod & own, plain),
