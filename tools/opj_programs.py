@@ -121,9 +121,8 @@ def manifest_line(name, reduction, width, height, layout, kind, origin):
 
 
 def reduced(out, folder, name, width, height, layout, kind, origin=(0, 0)):
-    """Writes the samples that opj_decompress gives of each component of `name` with 1 and 2
-    resolution levels left out, one component after the other, and returns their manifest
-    lines. `width` and `height` are those of the whole picture, which begins at `origin`."""
+    """Writes the samples of `name` with 1 and 2 resolution levels left out, and returns
+    their manifest lines. `width` and `height` are those of the whole picture at `origin`."""
     deepest = max(depth for depth, _, _, _ in layout)
     lines = []
     for reduction in (1, 2):
@@ -131,14 +130,18 @@ def reduced(out, folder, name, width, height, layout, kind, origin=(0, 0)):
         left, top = (-(-start >> reduction) for start in origin)
         across, down = (samples_between(start, length, 1 << reduction)
                         for start, length in zip(origin, (width, height)))
-        samples = []
+        planes = []
         for c, (depth, signed, dx, dy) in enumerate(layout):
             run(folder, "opj_decompress", "-i", name + ".j2k", "-r", str(reduction), "-c", str(c),
                 "-o", "only.pgx")
             got = pgx(folder, "only_0.pgx")
             size = samples_between(left, across, dx), samples_between(top, down, dy)
             assert got[:4] == (depth, signed, *size), (name, got[:4])
-            samples += got[4]
+            planes.append(got[4])
+        if all(dx == dy == 1 for _, _, dx, dy in layout):
+            samples = [value for pixel in zip(*planes) for value in pixel]
+        else:
+            samples = [value for plane in planes for value in plane]
         save(out, f"{name}.r{reduction}.raw", stored(samples, deepest))
         lines.append(manifest_line(name, reduction, across, down, layout, kind, (left, top)))
     return lines

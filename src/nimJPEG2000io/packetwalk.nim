@@ -5,7 +5,8 @@ import ./[budget, coding, layout, order, packetcounts, types]
 
 type Walk* = object ## The packets to read, in order.
   order: Progression
-  last: PacketBounds ## Those of the last layer. The walk ends with them.
+  last: PacketBounds
+    ## LRCP alone splits off the last layer, which ends at the highest wanted row.
   inLast: bool
   starts*: seq[int64]
     ## With several layers, for each resolution and component the place of its first precinct
@@ -19,9 +20,10 @@ proc startWalk*(
 ): J2kStatus {.raises: [].} =
   ## Starts the walk over the packets. In LRCP order those of all resolutions lie between a layer
   ## and the next, so only the last layer can end with the highest resolution that is wanted.
+  ## In RLCP the table ends at that resolution and the walk visits all layers of each row.
   ## The memory of the tables is charged by the caller.
   let
-    levels = levelsOf(components)
+    levels = packetLevels(components)
     packets = components[0].style.packets
     before = int64(packets.layers) - 1 # The layers before the last.
     all = Extent(past: components.len)
@@ -44,7 +46,7 @@ proc startWalk*(
     result = initProgression(
       packets.progression, table, levels, packets.layers, budget, walk.order, feature
     )
-  if result == j2Ok:
+  if result == j2Ok and packets.progression == progLrcp:
     walk.last = PacketBounds(
       layers: Extent(first: before, past: before + 1),
       resolutions: Extent(past: highestWanted(components) + 1),
@@ -63,11 +65,18 @@ proc startWalk*(
     )
 
 proc next*(
-    walk: var Walk, budget: var Budget, key: var PacketKey, done: var bool
+    walk: var Walk,
+    budget: var Budget,
+    key: var PacketKey,
+    done: var bool,
+    rlcp: static bool,
 ): J2kStatus {.raises: [].} =
-  ## Gives the next packet: all of the layers before the last, then what is needed of that one.
-  result = walk.order.next(budget, key, done)
-  if result == j2Ok and done and not walk.inLast:
-    walk.inLast = true
-    walk.order.startWithin(walk.last)
-    result = walk.order.next(budget, key, done)
+  ## Gives the next packet in the order selected for this tile.
+  when rlcp:
+    result = walk.order.nextRlcp(budget, key, done)
+  else:
+    result = walk.order.nextLrcp(budget, key, done)
+    if result == j2Ok and done and not walk.inLast:
+      walk.inLast = true
+      walk.order.startWithin(walk.last)
+      result = walk.order.nextLrcp(budget, key, done)

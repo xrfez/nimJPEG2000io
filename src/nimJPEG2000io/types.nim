@@ -27,7 +27,6 @@ type
     # Image geometry (T.800 A.5.1).
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fRlcp = "RLCP packet order"
     j2fRpcl = "RPCL packet order"
     j2fPcrl = "PCRL packet order"
     j2fCprl = "CPRL packet order"

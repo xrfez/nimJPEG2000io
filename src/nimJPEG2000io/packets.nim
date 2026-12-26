@@ -501,6 +501,7 @@ proc walkPackets(
     blocks: var TileBlocks,
     past: var PacketPlace,
     feature: var J2kFeature,
+    rlcp: static bool,
 ): J2kStatus =
   ## Reads one packet after the other. A question that is due, by work or by the packets read,
   ## is asked between two of them.
@@ -513,7 +514,7 @@ proc walkPackets(
     packets = 0'i64
   result = startWalk(components, budget, walk, feature)
   while result == j2Ok and not done:
-    result = walk.next(budget, key, done)
+    result = walk.next(budget, key, done, rlcp)
     if result == j2Ok and not done:
       if place.offset == limit:
         spans.moveOn(place, limit)
@@ -623,9 +624,8 @@ proc readPackets*(
   ## the next one starts where the next span does when that span is used up.
   ##
   ## A block gets what each layer brings of it: a span a layer, joined by `join`.
-  ## The last layer is read up to the highest resolution that a component wants. With one layer
-  ## a reduced size therefore costs what the smaller picture does. The layers before the last are
-  ## read whole, because in LRCP order the packets of all resolutions lie between two layers.
+  ## In LRCP order, the layers before the last are read whole, and the last stops at the highest
+  ## resolution a component wants. In RLCP order, all layers stop at that resolution.
   ##
   ## `stop` is asked, unless it is nil, each time that `WorkPerQuestion` more units of work are
   ## done, between two packets and inside one that has many blocks, and after each 65,536
@@ -701,7 +701,13 @@ proc readPackets*(
   if result == j2Ok:
     result = budget.charge(costMemory, counts.table)
     if result == j2Ok:
-      result =
-        walkPackets(data, spans, components, budget, scratch, blocks, past, feature)
+      if components[0].style.packets.progression == progRlcp:
+        result = walkPackets(
+          data, spans, components, budget, scratch, blocks, past, feature, true
+        )
+      else:
+        result = walkPackets(
+          data, spans, components, budget, scratch, blocks, past, feature, false
+        )
       discard budget.releaseMemory(counts.table) # Charged just above.
   scratch.hand.questions = Questions() # The callback is not kept beyond the call.

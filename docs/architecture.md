@@ -30,10 +30,18 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
 - `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
-- `order.nim` walks the packets of a tile lazily in layer, resolution, component, position order.
+- `order.nim` walks the precinct count table lazily in LRCP or RLCP order. Both use the same linked
+  runs of empty entries. In RLCP each resolution row repeats for every layer and an empty row is
+  passed once.
 - `packetcounts.nim` tells what the codestream's headers say of a tile's packets before one is read: the blocks and bit-planes of a precinct, the memory that reading takes, and what is refused. It also declares the records of what is known of a block, a band and a precinct, because it counts their sizes; `packets.nim` fills them. All of it follows from the headers alone, so it sees no byte of a packet, allocates nothing and never imports `packets.nim`.
-- `packetwalk.nim` chooses which packet to read next using `order.nim`, and maps each resolution and component to its first precinct in the state table for a tile with several layers.
-- `packets.nim` reads the packet headers of a tile, layer by layer and precinct by precinct, and keeps where the bytes of each needed code-block lie, a span for each layer that brings some. It takes the tile's packets as a list of spans of the file, one for each tile-part, and joins nothing. With several layers it keeps the tag trees and block states of every precinct to the end of the tile, with one layer those of the precinct at hand. `packetwalk.nim` tells it which packet is next. It takes the shape of each precinct and the sizes it charges from `packetcounts.nim`, and exports its `packetMemory`, `TileBlock` and `PacketsUnsupportedFeatures` again, so that a caller needs `packets.nim` alone.
+- `packetwalk.nim` uses `order.nim` to visit the packets the request needs and maps each resolution and
+  component to its first precinct state for a tile with several layers. An LRCP walk can stop early
+  in its last layer. An RLCP walk ends after all layers of the highest wanted resolution.
+- `packets.nim` selects the packet loop once per tile and keeps a span for each layer that brings bytes
+  for a needed code-block. It takes one span of packet data per tile-part. With several layers it keeps
+  the tag trees and block states of the precincts the walk visits. With one layer it keeps those of the
+  precinct at hand. It takes precinct shapes and memory charges from `packetcounts.nim` and re-exports
+  its `packetMemory`, `TileBlock` and `PacketsUnsupportedFeatures`.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,

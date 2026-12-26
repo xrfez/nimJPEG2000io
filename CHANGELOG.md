@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pictures with packets in RLCP order decode. At a reduced size all layers of the wanted resolutions
+  are read before any higher resolution. `j2fRlcp` is gone from `J2kFeature`.
+
 - `peekJ2k` and `decodeJ2k` report the number of palette entries used by the output channels in `info.paletteEntries`.
 - Pictures with a palette, with components mapped to channels, with colours in another order than R, G, B and
   with opacity decode. The channels come out in the file's order, nothing is moved, multiplied or divided, and

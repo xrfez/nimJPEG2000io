@@ -346,7 +346,7 @@ def arrangements(out, folder):
     layers = ["-r", "3,1"]
     # first resolution, first component, layers, end of resolutions and of components, order
     three_volumes = ["-POC", "T1=0,0,2,2,3,RLCP/T1=2,0,2,3,1,LRCP/T1=2,1,2,3,3,CPRL"]
-    return [
+    lines = [
         arranged(out, folder, "rgb53tpr", 3, *by_resolution),
         arranged(out, folder, "rgb53tpl", 3, *TILES, *layers, "-p", "LRCP", "-TP", "L"),
         arranged(out, folder, "rgb53tpc", 3, *TILES, "-p", "CPRL", "-TP", "C"),
@@ -365,6 +365,10 @@ def arrangements(out, folder):
         arranged(out, folder, "rgb53pocmain", 3, *layers, *three_volumes,
                  change=order_in_main_header),
     ]
+    for name in ("rgb53tpr", "rgb53tpturns"):
+        lines += reduced(out, folder, name, 61, 43, [(8, False, 1, 1)] * 3, "exact",
+                         origin=(5, 3))
+    return lines
 
 
 def packet_data(folder, file):

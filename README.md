@@ -54,8 +54,8 @@ checks, which are a second net for files you do not trust.
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
-- Pictures in one tile or in many, in any number of tile-parts, with packets in the order LRCP, as
-  `opj_compress` writes them without options. Any number of quality layers, precincts of any size.
+- Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP or RLCP order.
+  Any number of quality layers, precincts of any size.
 - Samples of 1 to 16 bits, signed or not, also of different depths in one picture.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
@@ -72,9 +72,9 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-The other packet orders and changes of the order; regions of interest; packed packet headers; SOP and EPH
-markers; the code-block styles BYPASS and TERMALL; samples of more than 16 bits; High-throughput (Part 15);
-the extensions of Part 2.
+The RPCL, PCRL and CPRL packet orders and changes of the order are refused, along with regions of interest,
+packed packet headers, SOP and EPH markers, the code-block styles BYPASS and TERMALL, samples of more
+than 16 bits, High-throughput (Part 15), and the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 

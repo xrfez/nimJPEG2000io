@@ -18,10 +18,14 @@
 ## `orderOfTheTiles` was seen to fail with a missing tile that ends the decode, and without the
 ## clearing of the output; `smallTiles` with each tile clearing it, and like `ownTiles` with the
 ## settings of the first tile taken for all.
+## With RLCP refused, four reference pictures and their eight reduced lines could not decode.
 
 import std/[algorithm, assertions, random, sequtils, strutils]
 import nimJPEG2000io
 import channelmodel, decoding, refpics
+
+const RlcpPictures =
+  ["rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k"]
 
 proc workedExample() =
   # T.800 J.10.5.
@@ -173,10 +177,11 @@ proc referencePictures() =
       doAssert verdict.same, verdict.why
       inc decoded
     else:
+      doAssert r.file notin RlcpPictures, r.file & ": " & peek.describe
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 149, $decoded
-  doAssert refused == 38, $refused
+  doAssert decoded == 161, $decoded
+  doAssert refused == 34, $refused
   doAssert spaced == 39, $spaced
 
 proc jpxFiles() =
@@ -231,7 +236,8 @@ proc regions() =
         data = r.fileBytes
         info = peekJ2k(data).info
       if peekJ2k(data).ok:
-        for reduce in 0 .. min(1, int(info.mainLevels)):
+        let last = if r.file in RlcpPictures: 2 else: 1
+        for reduce in 0 .. min(last, int(info.mainLevels)):
           let whole = decoder.decode(data, J2kOptions(reduce: reduce))
           for region in regionsOf(info.image.width, info.image.height, rng):
             let part = decoder.decode(data, J2kOptions(reduce: reduce, region: region))
@@ -241,7 +247,7 @@ proc regions() =
             inc compared
             if part.pixels.len == 0:
               inc empty
-  doAssert compared == 3400 + 9 * 2 * 20 + 6 * 2 * 20, $compared
+  doAssert compared == 3400 + 9 * 2 * 20 + 6 * 2 * 20 + 4 * 3 * 20, $compared
   doAssert empty in 1 .. compared div 10, $empty
 
 proc everySeam() =
@@ -393,6 +399,29 @@ proc orderOfTheTiles() =
         doAssert got.ofTile(tile).isBlack, "tile " & $tile
       else:
         doAssert got.ofTile(tile) == whole.ofTile(tile), "tile " & $tile
+
+proc tilePacketOrder() =
+  ## A tile's COD can select RLCP beside LRCP or LRCP beside RLCP.
+  let
+    lrcp = tiled("rgb53lrcp.jp2")
+    rlcp = tiled("rgb53rlcp.jp2")
+  for (main, own) in [(lrcp, rlcp), (rlcp, lrcp)]:
+    let
+      at = own.lead.find("\xFF\x52")
+      past = at + 2 + ord(own.lead[at + 2]) * 256 + ord(own.lead[at + 3])
+    var mixed = main
+    mixed.parts[0].header = own.lead[at ..< past]
+    mixed.parts[0].packets = own.parts[0].packets
+    let data = mixed.toBytes
+    for reduce in 0 .. 2:
+      let
+        options = J2kOptions(
+          reduce: reduce, region: J2kRect(x: 35, y: 33, width: 15, height: 12)
+        )
+        whole = main.toBytes.decode(options)
+        got = data.decode(options)
+      doAssert peekJ2k(data, options).ok, "a tile's own order in a peek"
+      doAssert got.r.ok and got.pixels == whole.pixels, "a tile's own order in a decode"
 
 proc spacedRegions() =
   ## A part of a picture with spaced channels is the same crop of the whole at every reduction,
@@ -588,6 +617,7 @@ proc main*() =
   everySeam()
   smallTiles()
   ownTiles()
+  tilePacketOrder()
   orderOfTheTiles()
   spacedRegions()
   ownSettings()

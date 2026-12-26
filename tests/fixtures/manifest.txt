@@ -1,5 +1,6 @@
 # The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0
-# (tools/fixtures_opj.py, the lines with a channel field). The fields of a line:
+# (tools/fixtures_opj.py, the lines with a channel field, and the reduced RLCP JP2 samples).
+# The fields of a line:
 # file, samples, width, height, channels, bits stored a sample (8 or 16), resolution
 # levels left out, exact or lossy, for some a channel field: the channels, separated
 # by ':', and for some of those the place x,y of the picture on the reference grid, at
@@ -44,6 +45,8 @@ rgb53layers.jp2 rgb53layers.r1.raw 31 22 3 8 1 exact
 rgb53cut.jp2 rgb53cut.r0.raw 61 43 3 8 0 lossy
 rgb53lrcp.jp2 rgb53lrcp.r0.raw 61 43 3 8 0 exact
 rgb53rlcp.jp2 rgb53rlcp.r0.raw 61 43 3 8 0 exact
+rgb53rlcp.jp2 rgb53rlcp.r1.raw 31 22 3 8 1 exact
+rgb53rlcp.jp2 rgb53rlcp.r2.raw 16 11 3 8 2 exact
 rgb53rpcl.jp2 rgb53rpcl.r0.raw 61 43 3 8 0 exact
 rgb53pcrl.jp2 rgb53pcrl.r0.raw 61 43 3 8 0 exact
 rgb53cprl.jp2 rgb53cprl.r0.raw 61 43 3 8 0 exact
@@ -73,6 +76,8 @@ rgb97layers.jp2 rgb97layers.r1.raw 31 22 3 8 1 lossy
 rgb97cut.jp2 rgb97cut.r0.raw 61 43 3 8 0 lossy
 rgb97lrcp.jp2 rgb97lrcp.r0.raw 61 43 3 8 0 lossy
 rgb97rlcp.jp2 rgb97rlcp.r0.raw 61 43 3 8 0 lossy
+rgb97rlcp.jp2 rgb97rlcp.r1.raw 31 22 3 8 1 lossy
+rgb97rlcp.jp2 rgb97rlcp.r2.raw 16 11 3 8 2 lossy
 rgb97rpcl.jp2 rgb97rpcl.r0.raw 61 43 3 8 0 lossy
 rgb97pcrl.jp2 rgb97pcrl.r0.raw 61 43 3 8 0 lossy
 rgb97cprl.jp2 rgb97cprl.r0.raw 61 43 3 8 0 lossy
@@ -160,6 +165,10 @@ grey53prectiny.j2k grey53prectiny.r0.raw 61 43 1 8 0 exact u8@1x1
 rgb53poc2.j2k rgb53poc2.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 rgb53poc3.j2k rgb53poc3.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 rgb53pocmain.j2k rgb53pocmain.r0.raw 61 43 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
+rgb53tpr.j2k rgb53tpr.r1.raw 30 21 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
+rgb53tpr.j2k rgb53tpr.r2.raw 15 11 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
+rgb53tpturns.j2k rgb53tpturns.r1.raw 30 21 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
+rgb53tpturns.j2k rgb53tpturns.r2.raw 15 11 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
 grey53bypass.j2k grey53bypass.r0.raw 31 40 1 16 0 exact u12@1x1
 grey53reset.j2k grey53reset.r0.raw 31 40 1 16 0 exact u12@1x1
 grey53termall.j2k grey53termall.r0.raw 31 40 1 16 0 exact u12@1x1

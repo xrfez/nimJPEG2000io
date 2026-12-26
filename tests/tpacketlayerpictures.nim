@@ -9,9 +9,15 @@ const Pictures = [
   ("rgb53layers.jp2", 0),
   ("rgb53layers.jp2", 1),
   ("rgb53lrcp.jp2", 0),
+  ("rgb53rlcp.jp2", 0),
+  ("rgb53rlcp.jp2", 1),
+  ("rgb53rlcp.jp2", 2),
   ("rgb97layers.jp2", 0),
   ("rgb97layers.jp2", 1),
   ("rgb97lrcp.jp2", 0),
+  ("rgb97rlcp.jp2", 0),
+  ("rgb97rlcp.jp2", 1),
+  ("rgb97rlcp.jp2", 2),
   ("mixed53.j2k", 0),
   ("mixed53sub.j2k", 0),
   ("rgb53tpl.j2k", 0),
@@ -40,12 +46,12 @@ proc testSamples() =
     let verdict = sameSamples(r.pictureOf(tiles), r)
     doAssert verdict.same, verdict.why
 
-proc testPrefixesOfAPicture() =
+proc testPrefixesOfAPicture(file: string, layers: uint16) =
   # Every span that starts before the end is there, with the bytes that are.
   let
-    whole = opened(reference("rgb53layers.jp2", 0).fileBytes)
+    whole = opened(reference(file, 0).fileBytes)
     all = whole.read().blocks.pieces
-  doAssert whole.components[0].style.packets.layers == 3
+  doAssert whole.components[0].style.packets.layers == layers, file
   var cut = whole
   for length in 0'i64 ..< whole.span.len:
     cut.span.len = length
@@ -112,5 +118,6 @@ proc testNearerWithEveryResolution() =
 
 testPicturesFound()
 testSamples()
-testPrefixesOfAPicture()
+testPrefixesOfAPicture("rgb53layers.jp2", 3)
+testPrefixesOfAPicture("rgb53rlcp.jp2", 2)
 testNearerWithEveryResolution()
