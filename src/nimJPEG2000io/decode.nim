@@ -10,8 +10,8 @@ import
 
 export StopAsked
 
-const TileFaults* = {j2CutData, j2BadPacket, j2DamagedData}
-  ## The faults of a tile that is written all the same, from what its bytes gave.
+const TileFaults* = {j2BadHeader, j2CutData, j2BadPacket, j2DamagedData}
+  ## Faults that allow decoding to continue with the next tile.
 
 type
   PartSpans = array[int(high(uint8)), Span]
@@ -234,9 +234,8 @@ proc decodeTile(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Decodes one tile as `decodeTiles` tells. Its pixels are written as the last step, `emitted`
-  ## going the way of `emit`, after `j2Ok` and after one of `TileFaults`: all of them, or else
-  ## `dst` is as it was. The first fault is the status. A tile without `usableParts` returns
-  ## `j2CutData`, and nothing is written.
+  ## going the way of `emit`: all of them, or else `dst` is as it was. The first fault is the
+  ## status. A tile without `usableParts` returns `j2CutData`.
   var packets: PartSpans
   let parts = index.findData(tile, packets)
   if parts > 0:
@@ -293,19 +292,20 @@ proc decodeTiles*(
     dst: var openArray[byte],
     emitted: var bool,
     feature: var J2kFeature,
+    badTiles: set[uint16] = {},
 ): J2kStatus {.raises: [].} =
   ## Decodes the tiles that the request touches, one after the other in raster order, and writes
   ## the pixels of each into `dst`, which holds the whole picture. `checkTiles` has accepted the
-  ## same arguments; `data` is what the headers were read from.
+  ## same arguments and found `badTiles`; `data` is what the headers were read from.
   ##
   ## `emitted` tells whether a tile was written: then all of the picture's bytes were set, and what
   ## no tile wrote is zero. Else `dst` is as it was. No tile is written in part.
   ##
-  ## The status is `j2Ok`, or the first of `TileFaults` that a tile had. Such a tile holds what
-  ## its bytes gave: a block that is missing has zero coefficients, and one that is damaged or
-  ## whose bytes end early has what `decodeBlock` says. A tile without `usableParts` is passed over
-  ## and counts as `j2CutData`. Any other failure ends the decode at once and is returned in
-  ## place of a fault, `emitted` or not.
+  ## The status is `j2Ok`, or the first of `TileFaults` that a tile had. A tile without
+  ## `usableParts` or with invalid settings is passed over and gives `j2CutData` or `j2BadHeader`,
+  ## respectively. Other tiles hold what their bytes gave: a missing block has zero coefficients,
+  ## and one whose bytes end early or are damaged has what `decodeBlock` says. Any failure outside
+  ## `TileFaults` ends the decode at once and is returned in place of a fault.
   ##
   ## `stop` is asked in each tile while its packets are read, as `readPackets` tells, before each
   ## code-block, before the wavelet of each component and before the pixels are written, and not
@@ -318,10 +318,15 @@ proc decodeTiles*(
   emitted = false
   result = j2Ok
   for tile in plan.touched:
-    result = fault.goOn work.decodeTile(
-      data, canvas, styles, index, plan, format, channels, tile, stop, budget, dst,
-      emitted, feature,
-    )
+    let status =
+      if uint16(tile) in badTiles:
+        j2BadHeader
+      else:
+        work.decodeTile(
+          data, canvas, styles, index, plan, format, channels, tile, stop, budget, dst,
+          emitted, feature,
+        )
+    result = fault.goOn(status)
     if result != j2Ok:
       return
   result = fault

@@ -48,8 +48,9 @@ type
     channels: Channels
     plan: Plan
     format: PixelFormat
+    tiles: TileJudgment
     decodable: bool
-      ## Nothing is in the way of a decode, though tile-parts may be cut or damaged.
+      ## Nothing is in the way of a decode, though some tiles may be skipped.
 
 func note(
     r: var J2kResult, status: J2kStatus, feature = j2fUnspecified, marker = 0'u16
@@ -206,7 +207,7 @@ proc planRequest(
   if r.ok:
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
-      standing, options.stop, made.budget, feature,
+      standing, options.stop, made.budget, feature, made.tiles,
     )
     r.note(tiles, feature)
     if tiles == j2InvalidRequest:
@@ -223,8 +224,8 @@ proc prepare(
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
   ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
   ## of the main header, the pixels, then what else is not built of the tiles, and their memory.
-  ## Only a cut or a fault among the tile-parts waits until the end: what stands before it can be
-  ## decoded, unless one of the others is in the way.
+  ## Recoverable tile and tile-part faults wait until the end. An invalid tile before the first
+  ## missing one takes precedence over a cut. The tile loop reports it in order during a decode.
   r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
@@ -243,9 +244,10 @@ proc prepare(
     r.note(parts, made.index.feature, made.index.marker)
   if made.canvas.components.len > 0:
     made.planRequest(data, options, r)
-  r.note(parts, marker = made.index.marker)
-  if made.wrapper.cut:
-    r.note j2CutData
+  if made.tiles.firstFault != j2BadHeader or parts == j2BadHeader:
+    r.note(parts, marker = made.index.marker)
+    if made.wrapper.cut:
+      r.note j2CutData
 
 proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises: [].} =
   ## Reads the headers in `data` and tells what the picture is and what `options` ask of it. No
@@ -255,13 +257,14 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
   ## a limit of `options`. `info` is filled in either case, as far as the headers could be read.
   ## `j2Stopped` says that `options.stop` returned true, before all tiles were checked.
-  ## `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or
-  ## damaged. They are told when nothing else is in the way.
+  ## `j2CutData` and `j2BadHeader` can also describe a missing tile, invalid tile settings, or a
+  ## fault in a later part of the file. Recoverable faults are told when nothing else is in the way.
   ##
   ## The lists in `info` are copies, and count towards `maxBytes`.
   var made: Prepared
   result = J2kResult()
   made.prepare(data, options, result)
+  result.note(made.tiles.firstFault)
 
 proc decodeJ2k*(
     decoder: var J2kDecoder,
@@ -285,7 +288,9 @@ proc decodeJ2k*(
   ##
   ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
   ## of the largest. Once one is written, `written` is the size of the output also after
-  ## `j2Stopped` and `j2LimitReached`, and every tile that is missing or was not reached is zero.
+  ## `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not
+  ## reached gives zero wherever its samples would appear. If every requested tile has invalid
+  ## settings, `written` is 0 and `dst` is untouched.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
   ## finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and
@@ -304,7 +309,7 @@ proc decodeJ2k*(
         feature = j2fUnspecified
       let status = decoder.work.decodeTiles(
         data, made.canvas, made.styles, made.index, made.plan, made.format,
-        made.channels, options.stop, made.budget, dst, emitted, feature,
+        made.channels, options.stop, made.budget, dst, emitted, feature, made.tiles.bad,
       )
       if status in TileFaults:
         # What the headers told comes first.

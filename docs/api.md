@@ -23,7 +23,7 @@ proc peekJ2k(data: openArray[byte]; options = J2kOptions()): J2kResult
 
 Reads the headers in `data` and tells what the picture is and what `options` ask of it. No sample is decoded, nothing is allocated for samples, and `data` is not kept.
 
-The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only a later part of the file is missing or damaged. They are told when nothing else is in the way.
+The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also describe a missing tile, invalid tile settings, or a fault in a later part of the file. Recoverable faults are told when nothing else is in the way.
 
 The lists in `info` are copies, and count towards `maxBytes`.
 
@@ -40,7 +40,7 @@ Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputS
 
 `written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`.
 
-Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`, and every tile that is missing or was not reached is zero.
+Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear. If every requested tile has invalid settings, `written` is 0 and `dst` is untouched.
 
 `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
 
@@ -80,7 +80,8 @@ J2kStatus = enum
   j2Ok,                     ## The operation succeeded.
   j2NotJpeg2000,            ## The bytes are not a JPEG 2000 image.
   j2BadBox,                 ## A box in the file's wrapper is present but not legal.
-  j2BadHeader,              ## A header field is present but not legal.
+  j2BadHeader, ## A header field is present but not legal. A tile with invalid settings is skipped, and
+                ## its samples are zero if the decoder wrote another tile.
   j2BadPacket,              ## A packet is present, but its header or body is not legal.
   j2CutData, ## The file ends before bytes a length or marker requires, a tile is missing, or a
               ## tile or one of its tile-parts ends before its packets are complete.

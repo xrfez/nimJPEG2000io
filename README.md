@@ -56,6 +56,8 @@ checks, which are a second net for files you do not trust.
   its own, shown as it is.
 - Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP or RLCP order.
   Any number of quality layers, precincts of any size.
+- When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
+  is zero wherever its samples would appear if another tile can be decoded.
 - Samples of 1 to 16 bits, signed or not, also of different depths in one picture.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.

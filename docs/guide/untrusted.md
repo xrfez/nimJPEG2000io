@@ -74,10 +74,12 @@ of the picture:
 - `written` is the full size of the output. No byte of it is older than the call.
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
 - A tile cut right behind its header gives one flat tone.
-- A tile that is missing, or whose header is damaged, is 0 in every channel: black in a grey or RGB picture,
-  see-through where there is opacity, another colour in sYCC. So is every tile not reached after a stop or a
-  limit, when one was decoded before. A header that can be read and asks for what cannot be refuses the whole
-  picture.
+- A missing tile or one with invalid coding settings gives zero wherever its samples would appear, when
+  another tile was written. The same holds for tiles left after a stop or a limit. Zero gives black in a grey
+  or RGB picture, transparency in an opacity channel, and a colour in sYCC.
+- Invalid tile settings give `j2BadHeader`. If every requested tile has invalid settings, `written` is 0
+  and the buffer keeps its previous contents. An unsupported feature refuses the whole picture and is
+  named in `feature`.
 
 The deadline holds for both calls. A peek decodes nothing, but it checks every tile that you ask for, and a
 file of 1 MB can claim 65,000 of them.
