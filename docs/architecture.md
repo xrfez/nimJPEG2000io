@@ -6,7 +6,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `src/nimJPEG2000io.nim`: the entry module: the public calls, and the one routine that runs the stages below in order.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
-- `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C).
+- `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C). It restores the interval with a counted shift and refills the code register at byte boundaries.
 - `rawbits.nim` reads the stuffed bits of one bounded raw segment, which bypasses the arithmetic coder (T.800 D.6).
 - `types.nim` defines the public options, image information, outcomes, and
   messages, plus byte spans.

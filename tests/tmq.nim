@@ -1,6 +1,6 @@
 ## Regression checks for Annex C. Removing start's span checks, BYTEIN's bounds
 ## or marker checks, either FF00 addition, or a DECODE or RENORMD condition
-## breaks these checks.
+## breaks these checks. With the refill loop disabled, the J.22 example fails at decision 14.
 
 import std/[assertions, random]
 import nimJPEG2000io/[mq, tables, types]
