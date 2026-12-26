@@ -29,6 +29,7 @@ const
   RightOfLine = 0b100'u32
   WindowMask = 0x1FF'u32
   Self = OwnInLine shl LineBits ## The coefficient itself in its window.
+  AllRowsSignificant = 0b010_010_010_010'u32 shl LineBits
   Around = WindowMask and not Self ## Its eight neighbours.
   MaxFlagWords = (MaxBlockSamples + 2) * 3
     ## A border of one word on every side saves each neighbour an edge check. It costs most for
@@ -174,7 +175,11 @@ proc propagateSignificance[C: Coder](
   ## Decodes the insignificant coefficients that have a significant neighbour (T.800 D.3.1).
   var bits = coder # A copy of its own costs a pass fewer loads and stores.
   for column in area.columns:
-    if (flags[column.word] and AnySignificant) != 0:
+    let word = flags[column.word]
+    # A fully significant column saves four row tests. Missing rows in the last stripe
+    # have no own significance bits, so a partial column keeps the normal scan.
+    if (word and AnySignificant) != 0 and
+        (word and AllRowsSignificant) != AllRowsSignificant:
       for row in 0 ..< column.rows:
         # Read again for each row: the one above may just have become significant.
         let window = flags[column.word].window(row)
