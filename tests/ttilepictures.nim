@@ -8,10 +8,11 @@
 ## `wrongSymbol` was seen to fail with a wrong symbol that ended the tile, with the planes above it
 ## not restored, and with the status not told.
 ## `onlyWhatFitsIsKept` was seen to fail with any one of what drops a plane, and
-## `onlyPlanesAreHeld` with the rows of the output kept.
+## `onlyPlanesAreHeld` with the rows of the output kept. `badTileStopsTheHelper` was seen to fail
+## with the assertion of `check` (plannedtiles.nim) taken out, and with the call of `check` here.
 
 import std/[assertions, importutils, math]
-import nimJPEG2000io/[budget, channels, packets, parts, segments, types]
+import nimJPEG2000io/[budget, channels, coding, packets, parts, segments, types]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 import refpics
 import plannedtiles
@@ -24,6 +25,7 @@ proc decoded(
     emitted: var bool,
 ): J2kStatus =
   var feature: J2kFeature
+  doAssert picture.check.isAccepted # And no tile is bad, which the `{}` below says.
   dst = newSeq[byte](picture.format.totalBytes)
   result = work.decodeTiles(
     picture.data,
@@ -212,6 +214,7 @@ proc onlyPlanesAreHeld() =
   ## rows of the output are as wide as the picture and the tile was cut.
   privateAccess(Workspace)
   let whole = opened("rgb53mct.jp2")
+  doAssert whole.check.isAccepted # As in `decoded`; `cut` has the same settings.
   var cut = whole
   cut.index.parts[0].data.len = cut.index.parts[0].data.len div 2
   var
@@ -248,7 +251,23 @@ proc onlyPlanesAreHeld() =
     doAssert getOccupiedMem() == before,
       $(getOccupiedMem() - before) & " bytes beside the planes"
 
+proc badTileStopsTheHelper() =
+  ## A picture with a tile that `decodeTiles` must be told to pass over is not decoded as if it
+  ## had none.
+  var picture = handMade(320, 128)
+  var own = picture.styles.main
+  own.cod.packets.transform = ctPart1 # One component cannot be transformed.
+  picture.styles.tiles = @[TileCoding(id: 1, header: own)]
+  var
+    work: Workspace
+    budget = budgetOf()
+    dst: seq[byte]
+    emitted: bool
+  doAssertRaises(AssertionDefect):
+    discard picture.decoded(work, budget, dst, emitted)
+
 proc main() =
+  badTileStopsTheHelper()
   tileToPixels()
   channelsOfTheRequest()
   wrongSymbol()

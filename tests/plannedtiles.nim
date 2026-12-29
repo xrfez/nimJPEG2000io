@@ -1,6 +1,6 @@
 ## The pictures that the tests of a tile work on, opened from a reference file or made by hand,
-## with a request planned, and what `checkTiles` of tile.nim says of one. `check`, `isAccepted`,
-## `counted` and `handMade` serve ttile.nim alone, and stand here because that file is full.
+## with a request planned, and what `checkTiles` of tile.nim says of one. `counted` serves ttile.nim
+## alone, and stands here because that file is full.
 
 import std/[assertions, math]
 import
@@ -78,12 +78,14 @@ proc check*(
     picture: Picture, budget: var Budget, standing = j2Ok
 ): tuple[status: J2kStatus, feature: J2kFeature] =
   ## What `checkTiles` says; `standing` is the fault found before it. Charges `budget` with
-  ## the work, and gives the memory back.
+  ## the work, and gives the memory back. Fails by assertion where `checkTiles` passes over a
+  ## tile for its settings.
   var badTiles: set[uint16]
   result.status = checkTiles(
     picture.canvas, picture.styles, picture.index, picture.plan, picture.format,
     picture.channels, standing, nil, budget, result.feature, badTiles,
   )
+  doAssert badTiles == {}, "tiles with invalid settings"
 
 proc check*(picture: Picture): tuple[status: J2kStatus, feature: J2kFeature] =
   ## The same, against a new budget of `Ample`.

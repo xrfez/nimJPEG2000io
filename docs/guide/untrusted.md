@@ -79,8 +79,9 @@ of the picture:
   unsigned grey or RGB picture, transparency in an opacity channel, and a colour in sYCC.
 - Invalid settings of a requested tile give `j2BadHeader`, whatever else is cut, missing or damaged. If no
   other requested tile can be read, `written` is 0 and the buffer keeps its previous contents.
-- An unsupported feature refuses the whole picture and is named in `feature`. It is told before invalid
-  settings, and so are a limit, a stop and a request that is not valid.
+- An unsupported feature refuses the whole picture and is named in `feature`. In a picture of
+  several tiles, it is told before invalid settings, and so are a limit, a stop and a request that is not
+  valid.
 
 The deadline holds for both calls. A peek decodes nothing, but it checks every tile that you ask for, and a
 file of 1 MB can claim 65,000 of them.

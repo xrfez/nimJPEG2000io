@@ -270,7 +270,9 @@ proc largestTile(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Judges the touched tiles in raster order, up to the first that refuses the picture, and
-  ## returns the memory of the largest.
+  ## returns the memory of the largest. In a picture of several tiles, those with invalid
+  ## settings go into `badTiles`. With `standing` not `j2Ok` only the components are asked, and
+  ## `largest` stays 0.
   var
     components: seq[TileComponent] = @[]
     anyUsable = false
@@ -359,7 +361,8 @@ proc checkTiles*(
   ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for
   ##   components of two wavelets, and for what the packets, their order and the coding passes
   ##   refuse;
-  ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded.
+  ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded, or the settings
+  ##   of the only tile are bad.
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without
