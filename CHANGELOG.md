@@ -6,7 +6,7 @@
   decode as eight. Signed samples are sign-extended and unsigned samples are zero-extended.
   `j2fSampleDepth` has been removed from `J2kFeature`.
 - Pictures with packets in CPRL order decode, including tiles split into parts by component.
-  A reduced read consumes all packets of each requested tile.
+  A reduced read consumes all packets of each requested tile. `j2fCprl` is gone from `J2kFeature`.
 - Pictures with packets in PCRL order decode. A reduced read consumes all packets of each requested
   tile. `j2fPcrl` is removed from `J2kFeature`.
 - Pictures with packets in RPCL order decode. A reduced read stops after the highest wanted

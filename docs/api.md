@@ -103,7 +103,7 @@ Outcome of a JPEG 2000 operation.
 ```nim fragment
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
-  j2fCprl = "CPRL packet order", j2fPoc = "packet order changes (POC)",
+  j2fPoc = "packet order changes (POC)",
   j2fBypass = "selective arithmetic coding bypass (BYPASS)",
   j2fTermAll = "termination after every coding pass (TERMALL)",
   j2fCoc = "component-specific coding styles (COC)",

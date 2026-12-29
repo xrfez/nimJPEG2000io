@@ -28,7 +28,6 @@ type
     ## Feature named when a decoder cannot handle it.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fCprl = "CPRL packet order" # Retained for callers that name the feature.
     j2fPoc = "packet order changes (POC)"
     j2fBypass = "selective arithmetic coding bypass (BYPASS)"
     j2fTermAll = "termination after every coding pass (TERMALL)"
