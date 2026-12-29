@@ -67,6 +67,7 @@ type
       ## Tag trees and block states of the largest visited precinct with one layer. With
       ## several layers, those of all visited precincts and a `PrecinctState` for each.
       ## In RLCP and RPCL the walk ends after all layers of the highest wanted resolution.
+      ## In PCRL it visits all resolutions, even for a reduced decode.
     precincts*: int64
       ## The precincts that have a state side by side. Zero with one layer: one state is used
       ## for all.
@@ -163,6 +164,7 @@ func highestWanted*(components: openArray[TileComponent]): int {.raises: [].} =
 
 func packetLevels*(components: openArray[TileComponent]): int {.raises: [].} =
   ## The highest row of the packet walk's tables for a tile with components.
+  ## PCRL needs all rows because the wanted resolutions occur throughout the walk.
   if components[0].style.packets.progression in {progRlcp, progRpcl}:
     result = highestWanted(components)
   else:
@@ -302,7 +304,7 @@ func tableBytes(
   ## The order's tables, plus the start of each resolution's states with several layers.
   let slots = int64(components) * (levels + 1)
   result =
-    if order == progRpcl:
+    if order in PositionOrders:
       positionBytes(slots)
     else:
       slots * sizeof(int64)
@@ -321,16 +323,19 @@ func countPackets*(
     wanted = 0'i64
   let
     highest = highestWanted(components)
-    layers =
+    packets =
       if components.len > 0:
-        components[0].style.packets.layers
+        components[0].style.packets
       else:
-        0
+        PacketStyle()
+    order = packets.progression
+    layers = packets.layers
     levels =
       if components.len > 0:
         packetLevels(components)
       else:
         0
+    stateLevels = if order == progPcrl: levels else: highest
   result = if components.len == 0: j2InvalidRequest else: j2Ok
   for tc in components:
     if result == j2Ok:
@@ -344,15 +349,13 @@ func countPackets*(
           result = tc.largestPrecinct(r, bytes, feature)
       if result == j2Ok:
         result = tc.addWanted(r, wanted)
-      if r <= highest:
+      if r <= stateLevels:
         fresh.states = max(fresh.states, bytes)
   if result == j2Ok and wanted > MaxListed:
     result = j2LimitReached
   if result == j2Ok:
     fresh.list = wanted * sizeof(TileBlock)
-    fresh.table = tableBytes(
-      components[0].style.packets.progression, components.len, levels, layers
-    )
+    fresh.table = tableBytes(order, components.len, levels, layers)
     counts = fresh
 
 func packetMemory*(
@@ -361,12 +364,12 @@ func packetMemory*(
   ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
   ## and block states of its precincts; the list, `sizeof(TileBlock)` for each block that the
   ## request wants; and the tables and any heap of the packet order.
-  ## With one layer the largest precinct counts, of the resolutions up to the highest that a
-  ## component wants: the first packet of a precinct is its last. With several layers each
-  ## precinct the walk visits has a `PrecinctState`, and each component-resolution slot has
+  ## With one layer the largest precinct visited counts, since the first packet of a precinct
+  ## is its last. With several layers each visited precinct has a `PrecinctState`, and each
+  ## component-resolution slot has
   ## an offset into those states. In LRCP the walk visits every resolution between layers.
   ## In RLCP and RPCL it ends after all layers of the highest wanted resolution, and the
-  ## tables end there too.
+  ## tables end there too. In PCRL the walk and tables cover all resolutions.
   ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
   ## the packets and are not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of

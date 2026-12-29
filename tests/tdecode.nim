@@ -26,7 +26,8 @@ import channelmodel, decoding, refpics
 
 const OrderedPictures = [
   "rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k", "rgb53rpcl.jp2",
-  "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k",
+  "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k", "rgb53pcrl.jp2",
+  "rgb97pcrl.jp2", "rgb53pcrlsubtiles.j2k",
 ]
 
 proc workedExample() =
@@ -37,7 +38,9 @@ proc workedExample() =
   let cod = rpcl.find("\xFF\x52")
   doAssert cod >= 0
   rpcl[cod + 5] = '\x02'
-  for data in [Example, file(Example), rpcl]:
+  var pcrl = rpcl
+  pcrl[cod + 5] = '\x03'
+  for data in [Example, file(Example), rpcl, pcrl]:
     let got = data.toBytes.decode
     doAssert got.r.ok and got.r.written == 9, got.r.describe
     doAssert got.pixels == Samples, $got.pixels
@@ -187,9 +190,9 @@ proc referencePictures() =
       doAssert r.file notin OrderedPictures, r.file & ": " & peek.describe
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 173, $decoded
-  doAssert refused == 32, $refused
-  doAssert spaced == 42, $spaced
+  doAssert decoded == 182, $decoded
+  doAssert refused == 30, $refused
+  doAssert spaced == 45, $spaced
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -414,7 +417,10 @@ proc tilePacketOrder() =
     lrcp = tiled("rgb53lrcp.jp2")
     rlcp = tiled("rgb53rlcp.jp2")
     rpcl = tiled("rgb53rpcl.jp2")
-  for (main, own) in [(lrcp, rlcp), (rlcp, lrcp), (lrcp, rpcl), (rpcl, lrcp)]:
+    pcrl = tiled("rgb53pcrl.jp2")
+  for (main, own) in [
+    (lrcp, rlcp), (rlcp, lrcp), (lrcp, rpcl), (rpcl, lrcp), (lrcp, pcrl), (pcrl, lrcp)
+  ]:
     let
       at = own.lead.find("\xFF\x52")
       past = at + 2 + ord(own.lead[at + 2]) * 256 + ord(own.lead[at + 3])

@@ -371,26 +371,28 @@ def arrangements(out, folder):
     return lines
 
 
-def rpcl_pictures(out, folder):
+def position_pictures(out, folder):
     """Offset tiles and three precinct sizes, including different component spacings."""
     origin = (5, 3)
     layout = [(8, False, 1, 1)] * 3
     options = ["-d", "5,3", "-T", "2,1", "-t", "47,39", "-b", "8,8",
-               "-c", "[32,16],[8,16],[4,4]", "-r", "4,1", "-p", "RPCL"]
+               "-c", "[32,16],[8,16],[4,4]", "-r", "4,1"]
     name = "rgb53rpclparts"
-    lines = [arranged(out, folder, name, 3, *options, "-TP", "R", size=(88, 64),
+    lines = [arranged(out, folder, name, 3, *options, "-p", "RPCL", "-TP", "R", size=(88, 64),
                       origin=origin)]
     lines += reduced(out, folder, name, 88, 64, layout, "exact", origin)
     lines += subsampled(out, folder, "rgb53rpclsubtiles", [(1, 1), (2, 2), (2, 1)],
-                        "53", (88, 64), *options, origin=origin)
+                        "53", (88, 64), *options, "-p", "RPCL", origin=origin)
+    lines += subsampled(out, folder, "rgb53pcrlsubtiles", [(1, 1), (2, 2), (2, 1)],
+                        "53", (88, 64), *options, "-p", "PCRL", origin=origin)
     return lines
 
 
-def reduced_rpcl_jp2(out, folder):
-    """Reduced samples of the RPCL JP2 pictures already made by tools/fixtures.py."""
+def reduced_position_jp2(out, folder, order):
+    """Reduced samples of the position-ordered JP2 pictures made by tools/fixtures.py."""
     lines = []
     for wavelet, kind in (("53", "exact"), ("97", "lossy")):
-        name = f"rgb{wavelet}rpcl"
+        name = f"rgb{wavelet}{order}"
         file = name + ".jp2"
         path = os.path.join(out, file)
         if not os.path.exists(path):
@@ -688,7 +690,7 @@ def write_manifest(out, lines, jp2_reductions):
                       l.split()[0] not in ours and l.split()[1] not in reduced_samples]
     head = [
         "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
-        "# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP and RPCL JP2 samples).",
+        "# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP, RPCL and PCRL JP2 samples).",
         "# The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
         "# levels left out, exact or lossy, for some a channel field: the channels, separated",
@@ -738,13 +740,14 @@ def main(out):
         lines += mixed(out, folder, "mixed53", [(1, 1), (1, 1), (1, 1)])
         lines += mixed(out, folder, "mixed53sub", [(1, 1), (2, 1), (2, 2)])
         lines += arrangements(out, folder)
-        lines += rpcl_pictures(out, folder)
+        lines += position_pictures(out, folder)
         lines += block_styles(out, folder)
         lines += resync_markers(out, folder)
         lines += packed_headers(out, folder)
         lines += regions(out, folder)
         lines += fixtures_jp2.pictures(out, folder)
-        jp2_reductions = reduced_rpcl_jp2(out, folder)
+        jp2_reductions = (reduced_position_jp2(out, folder, "rpcl") +
+                          reduced_position_jp2(out, folder, "pcrl"))
     write_manifest(out, lines, jp2_reductions)
     print(len(lines), "pictures")
 

@@ -30,7 +30,6 @@ type
     # Image geometry (T.800 A.5.1).
     j2fSampleDepth = "sample depths of more than 16 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fPcrl = "PCRL packet order"
     j2fCprl = "CPRL packet order"
     j2fPoc = "packet order changes (POC)"
     j2fBypass = "selective arithmetic coding bypass (BYPASS)"
@@ -79,6 +78,7 @@ type
       ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
       ## Zero keeps the full resolution. A negative value, or one above the bound, is an
       ## invalid request.
+      ## In PCRL order the decoder reads all packets of each requested tile at any reduction.
     region*: J2kRect
       ## Full-resolution rectangle relative to the image origin. All zero selects
       ## the whole picture. One that reaches past the right or lower edge is clipped to the
@@ -92,7 +92,7 @@ type
       ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
       ## decode call it while they check the tiles of the request: between two tiles, once for
       ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it during
-      ## RPCL setup and while reading packets, at least once for each 2^20 units or 65,536
+      ## RPCL and PCRL setup and while reading packets, at least once for each 2^20 units or 65,536
       ## packets, and then before each code-block, each component's wavelet transform and
       ## writing the tile's pixels. Once it returns true the call ends with
       ## `j2Stopped`, does no more and does not call it again; `info` holds what the headers told,

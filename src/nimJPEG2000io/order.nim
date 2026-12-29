@@ -28,11 +28,8 @@ type
     table: seq[int64]
       ## The caller's counts; an empty entry holds minus the length of the run it starts.
 
-const
-  OrderFeatures: array[ProgressionOrder, J2kFeature] =
-    [j2fUnspecified, j2fUnspecified, j2fUnspecified, j2fPcrl, j2fCprl]
-  OrderUnsupportedFeatures* = {j2fPcrl, j2fCprl}
-    ## The packet orders that are refused (T.800 B.12.1.4 and B.12.1.5).
+const OrderUnsupportedFeatures* = {j2fCprl}
+  ## The packet orders that are refused (T.800 B.12.1.5).
 
 func refusal*(
     order: ProgressionOrder, feature: var J2kFeature
@@ -40,9 +37,8 @@ func refusal*(
   ## Tells which packet orders are refused before looking at anything else. Returns
   ## `j2UnsupportedFeature` with the name in `feature` for one of `OrderUnsupportedFeatures`,
   ## and `j2Ok` for any other order, leaving `feature` as it is.
-  let name = OrderFeatures[order]
-  if name in OrderUnsupportedFeatures:
-    feature = name
+  if order == progCprl:
+    feature = j2fCprl
     result = j2UnsupportedFeature
   else:
     result = j2Ok

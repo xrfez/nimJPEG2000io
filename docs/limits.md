@@ -30,11 +30,12 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 - **Precinct**: a rectangle of one resolution level, whose packets are kept together. Any size is read.
 - **Packet order**: the order in which the packets follow each other in the file. This library reads
   LRCP (layer, resolution, component, precinct), RLCP (resolution, layer, component, precinct)
-  and RPCL (resolution, position, component, layer).
+  RPCL (resolution, position, component, layer), and PCRL (position, component, resolution, layer).
   At a reduced size an RLCP or RPCL tile reads packets through the highest wanted resolution.
-  RPCL needs 88 bytes of position tables and heap per component and visited resolution slot,
-  plus 8 bytes per slot for the precinct state offsets when there are several layers. Setup
-  and advancing the heap count toward `maxWork`.
+  PCRL reads to the end of each requested tile at every output size, since wanted packets can occur
+  at its last position. RPCL and PCRL need 88 bytes of position tables and heap per component and
+  visited resolution, plus 8 bytes for the precinct state offsets when there are several layers.
+  Setup and advancing the heap count toward `maxWork`.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
   1,024 samples per side and 4,096 samples in all.
 

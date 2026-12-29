@@ -375,34 +375,30 @@ block refusedStart:
   doAssert feature == j2fSampleDepth, "only a refused order names a feature"
   doAssert refusal(precincts, order = progRpcl) == j2InvalidRequest,
     "RPCL needs positions, not a precinct count table"
-  doAssert refusal(precincts, order = progPcrl) == j2UnsupportedFeature
+  doAssert refusal(precincts, order = progPcrl) == j2InvalidRequest,
+    "PCRL needs positions, not a precinct count table"
+  doAssert refusal(precincts, order = progCprl) == j2UnsupportedFeature
 
 block unsupportedOrders:
-  const Names = [progPcrl: j2fPcrl, progCprl: j2fCprl]
-  var refused: set[J2kFeature]
-  for order, name in Names:
-    var
-      precincts = @[1'i64]
-      budget = workBudget(Ample)
-      progression: Progression
-      feature: J2kFeature
-    doAssert openCounts(order, precincts, 0, 1, budget, progression, feature) ==
-      j2UnsupportedFeature
-    doAssert feature == name
-    refused.incl name
-  doAssert refused == OrderUnsupportedFeatures
+  var
+    budget = workBudget(Ample)
+    progression: Progression
+    feature: J2kFeature
+  doAssert openCounts(progCprl, @[1'i64], 0, 1, budget, progression, feature) ==
+    j2UnsupportedFeature
+  doAssert feature == j2fCprl
+  doAssert {feature} == OrderUnsupportedFeatures
 
 block refusals:
   # The answer about an order, without a table or a budget. Seen to fail
   # with `refusal` returning j2Ok for every order.
-  const Names = [progPcrl: j2fPcrl, progCprl: j2fCprl]
-  for order, name in Names:
-    var feature: J2kFeature
-    doAssert refusal(order, feature) == j2UnsupportedFeature, $order
-    doAssert feature == name, $order
+  var named: J2kFeature
+  doAssert refusal(progCprl, named) == j2UnsupportedFeature
+  doAssert named == j2fCprl
   var feature = j2fSampleDepth
   doAssert refusal(progLrcp, feature) == j2Ok
   doAssert refusal(progRpcl, feature) == j2Ok
+  doAssert refusal(progPcrl, feature) == j2Ok
   doAssert feature == j2fSampleDepth, "only a refused order names a feature"
 
 block unstarted:

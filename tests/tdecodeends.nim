@@ -522,7 +522,7 @@ proc prefixesOfTiles() =
       doAssert decoder.decode(data).pixels == whole.pixels, "after a cut at " & $length
   doAssert most == whole.tileCount
 
-proc resolutionOrderPrefixes(file: string) =
+proc orderedPrefixes(file: string) =
   let
     data = fixture(file)
     whole = data.decode
@@ -540,13 +540,15 @@ proc resolutionOrderPrefixes(file: string) =
         doAssert got.ofTile(i) == whole.ofTile(i),
           file & " tile " & $i & " at " & $length
 
+proc cutAfterWantedPackets(file: string) =
   # A cut inside the first tile-part is still told even if its wanted packets all arrived.
   let
+    data = fixture(file)
     options = J2kOptions(reduce: 1, region: J2kRect(x: 0, y: 0, width: 40, height: 40))
     first = tilesOf(data, options).tiles[0]
     read = first.read()
     reduced = data.decode(options)
-    cut = decoder.decode(data.toOpenArray(0, int(read.past) - 1), options)
+    cut = decode(data.toOpenArray(0, int(read.past) - 1), options)
   doAssert read.status == j2Ok and read.past < first.spans[0].offset + first.spans[0].len
   doAssert reduced.r.ok and cut.r.status == j2CutData and cut.pixels == reduced.pixels
 
@@ -709,8 +711,11 @@ proc main*() =
   missingSpacedTiles()
   firstFaultStays()
   prefixesOfTiles()
-  resolutionOrderPrefixes("rgb53rlcp.jp2")
-  resolutionOrderPrefixes("rgb53rpcl.jp2")
+  orderedPrefixes("rgb53rlcp.jp2")
+  orderedPrefixes("rgb53rpcl.jp2")
+  orderedPrefixes("rgb53pcrl.jp2")
+  cutAfterWantedPackets("rgb53rlcp.jp2")
+  cutAfterWantedPackets("rgb53rpcl.jp2")
   workLimits()
   memoryLimits()
   whatEndsItIsTold()

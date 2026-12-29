@@ -1,10 +1,12 @@
-## Checks the RPCL merge against the point-by-point walk of T.800 B.12.1.3.
+## Checks the RPCL and PCRL merges against the point-by-point walks of T.800 B.12.1.3–4.
 ## The walk failed to start before RPCL was supported. The comparison failed with the first
 ## clipped row skipped, the axes exchanged, coincident heads merged, missing or empty grids
 ## seeded, and the precinct-end or row-end checks removed.
 ## The setup and retry checks failed with the grid, seed, packet or advance charges reduced,
 ## the shape or sum check removed, or offsets kept for a single layer. The stop checks failed
 ## with either setup question skipped or the reader's callback omitted.
+## PCRL failed with its walk or next step disabled, either pair of comparison keys exchanged
+## (x with y, component with resolution), or a count order accepted by `startPositions`.
 
 import std/[assertions, random]
 import
@@ -25,7 +27,7 @@ func ceilDiv(n, d: int64): int64 =
   (n + d - 1) div d
 
 proc component(
-    tile: Rect, sampling: Sampling, layers: uint16, reduce: int
+    tile: Rect, sampling: Sampling, layers: uint16, reduce: int, order = progRpcl
 ): TileComponent =
   let
     canvas = Canvas(
@@ -46,9 +48,8 @@ proc component(
     styles = CodingSet(
       main: CodingHeader(
         hasCod: true,
-        cod: Cod(
-          coding: coding, packets: PacketStyle(progression: progRpcl, layers: layers)
-        ),
+        cod:
+          Cod(coding: coding, packets: PacketStyle(progression: order, layers: layers)),
         hasQuant: true,
         quant: Quantisation(kind: quantNone, count: 1 + 3 * sampling.levels),
       )
@@ -83,7 +84,11 @@ func raster(tile: Rect, s: Sampling, r: int): Raster =
       )
 
 proc check(
-    tile: Rect, samplings: openArray[Sampling], layers: uint16, reduce, trial: int
+    tile: Rect,
+    samplings: openArray[Sampling],
+    layers: uint16,
+    reduce, trial: int,
+    order: ProgressionOrder,
 ) =
   var
     components: seq[TileComponent]
@@ -95,56 +100,75 @@ proc check(
     questions: Questions
     got: PacketKey
     done: bool
+    rasters: array[33, array[4, Raster]]
   for sampling in samplings:
-    components.add component(tile, sampling, layers, reduce)
-    highest = max(highest, sampling.levels - reduce)
+    components.add component(tile, sampling, layers, reduce, order)
+    highest = max(highest, sampling.levels - (if order == progRpcl: reduce else: 0))
   doAssert initBudget(0, high(int64), 0, budget) == j2Ok
   doAssert startWalk(components, budget, questions, walk, feature) == j2Ok,
-    "start RPCL walk"
+    "start " & $order & " walk"
   if layers == 1:
-    doAssert walk.starts.len == 0, "RPCL uses one state at a time with one layer"
+    doAssert walk.starts.len == 0, "one layer uses one state at a time"
   else:
-    doAssert walk.starts.len == (highest + 1) * samplings.len
+    doAssert walk.starts.len == (highest + 1) * samplings.len, $order & " table rows"
   for r in 0 .. highest:
-    var rasters: array[4, Raster]
     for c, s in samplings:
-      rasters[c] = raster(tile, s, r)
+      rasters[r][c] = raster(tile, s, r)
       if layers > 1:
         doAssert walk.starts[r * samplings.len + c] == precincts,
-          "RPCL precinct state offset"
-        precincts += rasters[c].count
+          $order & " precinct state offset"
+        precincts += rasters[r][c].count
+  template atPoint(r, y, x, c: int64) =
+    template p(): untyped =
+      rasters[r][c]
+
+    if p.k < p.count and (y mod p.stepY == 0 or (y == tile.y0 and p.firstY)) and
+        (x mod p.stepX == 0 or (x == tile.x0 and p.firstX)):
+      for l in 0'i64 ..< int64(layers):
+        let expected = PacketKey(layer: l, resolution: r, component: c, precinct: p.k)
+        doAssert walk.next(budget, got, done) == j2Ok
+        doAssert not done and got == expected,
+          $order & " trial " & $trial & " at " & $(x, y) & ": " & $got & " expected " &
+            $expected
+      inc p.k
+
+  if order == progRpcl:
+    for r in 0 .. highest:
+      for y in tile.y0 ..< tile.y1:
+        for x in tile.x0 ..< tile.x1:
+          for c in 0 ..< samplings.len:
+            atPoint(r, y, x, c)
+  else:
     for y in tile.y0 ..< tile.y1:
       for x in tile.x0 ..< tile.x1:
         for c in 0 ..< samplings.len:
-          template p(): untyped =
-            rasters[c]
-
-          if p.k < p.count and (y mod p.stepY == 0 or (y == tile.y0 and p.firstY)) and
-              (x mod p.stepX == 0 or (x == tile.x0 and p.firstX)):
-            for l in 0'i64 ..< int64(layers):
-              let expected =
-                PacketKey(layer: l, resolution: r, component: c, precinct: p.k)
-              doAssert walk.next(budget, got, done) == j2Ok
-              doAssert not done and got == expected,
-                "RPCL trial " & $trial & " at " & $(x, y) & ": " & $got & " expected " &
-                  $expected
-            inc p.k
-    for p in rasters:
+          for r in 0 .. highest:
+            atPoint(r, y, x, c)
+  for row in rasters:
+    for p in row:
       doAssert p.k == p.count
   doAssert walk.next(budget, got, done) == j2Ok and done,
     "extra packet in trial " & $trial
+
+block coincidentResolutions:
+  var s = Sampling(dx: 1, dy: 1, levels: 1)
+  s.precincts[1] = Precinct(x: 1, y: 1)
+  check(Rect(x1: 1, y1: 1), [s, s], 1, 0, -3, progPcrl)
 
 block clippedAndCoincident:
   var clipped = Sampling(dx: 3, dy: 3)
   clipped.precincts[0] = Precinct(x: 1, y: 1)
   var other = Sampling(dx: 2, dy: 1)
   other.precincts[0] = Precinct(x: 1, y: 2)
-  check(Rect(x0: 5, y0: 7, x1: 18, y1: 18), [clipped, other, clipped], 2, 0, -1)
+  for order in [progRpcl, progPcrl]:
+    check(
+      Rect(x0: 5, y0: 7, x1: 18, y1: 18), [clipped, other, clipped], 2, 0, -1, order
+    )
 
 block withoutCoefficients:
   var s = Sampling(dx: 1, dy: 1, levels: 1)
   s.precincts[1] = Precinct(x: 1, y: 1)
-  check(Rect(x1: 1, y1: 1), [s], 1, 0, -2)
+  check(Rect(x1: 1, y1: 1), [s], 1, 0, -2, progRpcl)
 
 block randomTiles:
   var rng = initRand(2_000_123)
@@ -166,7 +190,8 @@ block randomTiles:
           x: uint8(rng.rand(int(r > 0) .. 3)), y: uint8(rng.rand(int(r > 0) .. 3))
         )
       samplings[c] = s
-    check(tile, samplings.toOpenArray(0, count - 1), layers, reduce, trial)
+    for order in [progRpcl, progPcrl]:
+      check(tile, samplings.toOpenArray(0, count - 1), layers, reduce, trial, order)
 
 proc workBudget(limit: int64): Budget =
   doAssert initBudget(0, limit, 0, result) == j2Ok
@@ -182,11 +207,11 @@ block workCharges:
     done = false
     budget = workBudget(40)
     questions = initQuestions(nil, budget)
-  doAssert startPositions([one], 0, 2, budget, questions, walk, starts) == j2Ok
+  doAssert startPositions(progRpcl, [one], 0, 2, budget, questions, walk, starts) == j2Ok
   doAssert starts == @[0'i64]
   for limit in [31'i64, 39]:
     budget = workBudget(limit)
-    doAssert startPositions([one], 0, 2, budget, questions, walk, starts) ==
+    doAssert startPositions(progRpcl, [one], 0, 2, budget, questions, walk, starts) ==
       j2LimitReached, "RPCL setup charges for grid collection and seeding"
   budget = workBudget(0)
   doAssert walk.next(budget, key, done) == j2LimitReached and key == sentinel and
@@ -210,14 +235,17 @@ block invalidSetup:
     questions = initQuestions(nil, budget)
     walk: PositionWalk
     starts = @[99'i64]
-  doAssert startPositions([], 0, 2, budget, questions, walk, starts) == j2InvalidRequest,
-    "RPCL requires at least one component"
-  doAssert startPositions([large], 33, 2, budget, questions, walk, starts) ==
+  doAssert startPositions(progLrcp, [large], 0, 2, budget, questions, walk, starts) ==
+    j2InvalidRequest, "a count order has no position walk"
+  doAssert startPositions(progRpcl, [], 0, 2, budget, questions, walk, starts) ==
+    j2InvalidRequest, "RPCL requires at least one component"
+  doAssert startPositions(progRpcl, [large], 33, 2, budget, questions, walk, starts) ==
     j2InvalidRequest, "RPCL levels fit the resolution table"
-  doAssert startPositions([large], 0, 0, budget, questions, walk, starts) ==
+  doAssert startPositions(progRpcl, [large], 0, 0, budget, questions, walk, starts) ==
     j2InvalidRequest, "RPCL requires a layer"
-  doAssert startPositions([large, large], 0, 2, budget, questions, walk, starts) ==
-    j2LimitReached, "RPCL checks the sum of precinct states"
+  doAssert startPositions(
+    progRpcl, [large, large], 0, 2, budget, questions, walk, starts
+  ) == j2LimitReached, "RPCL checks the sum of precinct states"
   doAssert starts == @[99'i64], "failed RPCL setup leaves the offsets alone"
 
 block largestTile:
@@ -238,7 +266,7 @@ block largestTile:
   for _ in 1 .. Components:
     components.add large
   doAssert positionBytes(Components * 33) == 47_579_136
-  doAssert startPositions(components, 32, 1, budget, questions, walk, starts) ==
+  doAssert startPositions(progRpcl, components, 32, 1, budget, questions, walk, starts) ==
     j2LimitReached, "RPCL seeding is bounded by work even at 540,672 slots"
   for stopAt in [1, int(GridWork div WorkPerQuestion) + 1]:
     var
@@ -252,13 +280,14 @@ block largestTile:
         result = true
     budget = workBudget(GridWork + 2 * WorkPerQuestion)
     questions = initQuestions(stop, budget)
-    doAssert startPositions(components, 32, 1, budget, questions, walk, starts) ==
-      j2Stopped, "RPCL asks while collecting grids and seeding"
+    doAssert startPositions(
+      progRpcl, components, 32, 1, budget, questions, walk, starts
+    ) == j2Stopped, "RPCL asks while collecting grids and seeding"
     doAssert asked == stopAt, "RPCL setup stops at the first true answer"
     doAssert beforeSeed == (stopAt == 1),
       "RPCL asks before seeding and again during seeding"
   components.add large
-  doAssert startPositions(components, 32, 1, budget, questions, walk, starts) ==
+  doAssert startPositions(progRpcl, components, 32, 1, budget, questions, walk, starts) ==
     j2InvalidRequest, "RPCL component count fits the heap"
 
 block stopBeforePackets:

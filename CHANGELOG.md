@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pictures with packets in PCRL order decode. A reduced read consumes all packets of each requested
+  tile. `j2fPcrl` is removed from `J2kFeature`.
 - Pictures with packets in RPCL order decode. A reduced read stops after the highest wanted
   resolution. `j2fRpcl` is gone from `J2kFeature`.
 - Pictures with packets in RLCP order decode. At a reduced size all layers of the wanted resolutions

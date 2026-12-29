@@ -14,13 +14,15 @@
 ## With RLCP refused, four fewer pictures were read to the end of their tiles. Selecting
 ## the LRCP loop for an RLCP tile made rgb53rlcp.jp2 end with j2BadPacket.
 ## Reversing order dispatch made rgb53layers.jp2 stop before the end of tile 0.
+## The PCRL pictures failed with PCRL refused. The reduced cut test failed with the walk
+## restricted to wanted resolutions.
 
-import std/assertions
+import std/[assertions, sequtils]
 import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, types]
-import packetstreams, refpics
+import decoding, packetstreams, refpics
 
 const
-  PicturesRead = 112
+  PicturesRead = 115
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
@@ -39,6 +41,9 @@ const
     "rgb97rpcl.jp2": 4,
     "rgb53rpclparts.j2k": 4,
     "rgb53rpclsubtiles.j2k": 4,
+    "rgb53pcrl.jp2": 4,
+    "rgb97pcrl.jp2": 4,
+    "rgb53pcrlsubtiles.j2k": 4,
     "rgb53tpr.j2k": 4,
     "rgb53tpturns.j2k": 4,
     "rgb53tpl.j2k": 4,
@@ -50,7 +55,6 @@ const
     "rgb97all2x2tiles.j2k": 9,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
-    j2fPcrl: @["rgb53pcrl.jp2", "rgb97pcrl.jp2"],
     j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2", "rgb53tpc.j2k"],
     j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
     j2fBypass: @[
@@ -125,6 +129,32 @@ proc testPictures() =
     doAssert file in seen, file & " is not in the manifest"
   doAssert pictures == PicturesRead, $pictures & " pictures read, not " & $PicturesRead
 
+proc testCutInUnwantedPacket() =
+  let
+    data = reference("rgb53pcrlsubtiles.j2k", 0).fileBytes
+    options = J2kOptions(reduce: 2, region: J2kRect(width: 44, height: 37))
+    full = opened(data).read()
+    reduced = opened(data, options)
+    complete = reduced.read()
+  doAssert full.status == j2Ok, "full PCRL tile: " & $full.status
+  doAssert complete.status == j2Ok and
+    complete.past == reduced.span.offset + reduced.span.len,
+    "reduced PCRL reads to the tile's end"
+  let higher = full.blocks.pieces.filterIt(
+    it.resolution > 0 and it.spans.len > 0 and it.spans[0].len > 1
+  )
+  doAssert higher.len > 0
+  let endOfData = higher[0].spans[0].offset + 1
+  doAssert complete.blocks.pieces.anyIt(
+    it.spans.len > 0 and it.spans[0].offset > endOfData
+  ), "a wanted packet follows the cut in the unwanted packet"
+  var cut = reduced
+  cut.span.len = endOfData - cut.span.offset
+  let got = cut.read()
+  doAssert got.status == j2CutData and got.past < endOfData,
+    "reduced PCRL reports an interior packet cut"
+  doAssert decode(data.toOpenArray(0, int(endOfData) - 1), options).r.status == j2CutData
+
 proc testComponentSettings() =
   # The components of mixed53.j2k have 8, 12 and 5 bits and steps of their own: the last two by
   # a QCC each.
@@ -190,6 +220,7 @@ proc testPrefixesOfAPicture() =
       doAssert piece == want, "Block " & $i & " of the first " & $length & " bytes"
 
 testPictures()
+testCutInUnwantedPacket()
 testComponentSettings()
 testPartsOfPictures()
 testPrefixesOfAPicture()

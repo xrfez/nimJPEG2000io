@@ -162,25 +162,28 @@ proc memoryOfASample() =
   let bytes = data.leastMemory
   doAssert bytes in 16 * 3_000_000'i64 .. 19 * 3_000_000'i64, $bytes
 
-proc reducedOrderMemory(order: ProgressionOrder) =
-  # Two layers and one level, with empty packets. Only the two low-resolution packets fit
-  # in the tile-part. There are no packet spans or joined bytes for the peek to omit.
-  const
-    Cod = "\xFF\x52\x00\x0C\x00\x01\x00\x02\x00\x01\x04\x04\x00\x01"
-    Part = "\xFF\x90\x00\x0A\x00\x00\x00\x00\x00\x10\x00\x01\xFF\x93\x00\x00"
+proc reducedOrderMemory(order: ProgressionOrder, layers = 2) =
+  # Empty packets leave no spans or joined bytes for the peek to omit. PCRL needs two
+  # resolutions of packets at either output size. RLCP and RPCL only need the lowest here.
+  const Cod = "\xFF\x52\x00\x0C\x00\x01\x00\x02\x00\x01\x04\x04\x00\x01"
   var cod = Cod
   cod[5] = char(ord(order))
-  let data = siz(8, 8, @[Grey8]) & Quant & cod & Part & "\xFF\xD9"
-  var options = J2kOptions(reduce: 1)
-  options.maxBytes = least(
-    proc(memory: int64): bool =
-      data.peek(J2kOptions(reduce: 1, maxBytes: memory)).ok
-  )
-  doAssert data.peek(options).ok and data.toBytes.decode(options).r.ok,
-    $order & ": the reduced peek's least memory is enough"
-  dec options.maxBytes
-  doAssert data.peek(options).status == j2LimitReached
-  doAssert data.toBytes.decode(options).r.status == j2LimitReached
+  cod[7] = char(layers)
+  let
+    firstReduce = if order == progPcrl: 0 else: 1
+    part = TilePart(count: 1, packets: repeat('\0', layers * (2 - firstReduce)))
+    data = siz(8, 8, @[Grey8]) & Quant & cod & part.segment & "\xFF\xD9"
+  for reduce in firstReduce .. 1:
+    var options = J2kOptions(reduce: reduce)
+    options.maxBytes = least(
+      proc(memory: int64): bool =
+        data.peek(J2kOptions(reduce: reduce, maxBytes: memory)).ok
+    )
+    doAssert data.peek(options).ok and data.toBytes.decode(options).r.ok,
+      $order & ": the peek's least memory is enough at reduction " & $reduce
+    dec options.maxBytes
+    doAssert data.peek(options).status == j2LimitReached
+    doAssert data.toBytes.decode(options).r.status == j2LimitReached
 
 proc limits() =
   for options in [
@@ -296,6 +299,8 @@ proc main*() =
   memoryOfASample()
   reducedOrderMemory(progRlcp)
   reducedOrderMemory(progRpcl)
+  reducedOrderMemory(progPcrl, 1)
+  reducedOrderMemory(progPcrl, 2)
   limits()
   noStrideWithoutChannels()
   workOfManyTiles()

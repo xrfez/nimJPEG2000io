@@ -19,6 +19,8 @@
 ## The reduced RLCP tile failed with RLCP refused, with higher resolutions walked or counted,
 ## and with the last layer split off as for LRCP.
 ## RPCL failed with higher resolutions walked or with the heap omitted from the memory count.
+## Reduced PCRL failed with its order refused, the heap left out, or the higher-resolution
+## states omitted from the single-layer memory count.
 ## One byte too few was accepted after removing the packet tables' charge.
 
 import std/[assertions, sequtils, strutils]
@@ -401,7 +403,7 @@ proc testRefusals() =
     result = got.feature
     var bytes = -1'i64
     var feature: J2kFeature
-    if result != j2fPcrl:
+    if result != j2fCprl:
       doAssert packetMemory(stream.components, bytes, feature) == j2UnsupportedFeature
       doAssert feature == result and bytes == -1
 
@@ -436,9 +438,9 @@ proc testRefusals() =
   # The order of the tile's packets is taken from the first component.
   doAssert refused(
     proc(s: var Style) =
-      s.packets.progression = progPcrl,
+      s.packets.progression = progCprl,
     component = 0,
-  ) == j2fPcrl
+  ) == j2fCprl
 
 proc testReducedResolutionOrder(order: ProgressionOrder) =
   # One precinct per resolution, two layers. The two packets of resolution 0 are empty.
@@ -470,29 +472,52 @@ proc testReducedResolutionOrder(order: ProgressionOrder) =
   doAssert reducedBytes - tableExtra < lrcpBytes,
     $order & " counts no states above the highest wanted resolution"
 
-proc testRpclMemory() =
+proc testPositionMemory(order: ProgressionOrder) =
   var stream = tile(@[0'u8, 0])
-  stream.components[0].style.packets = PacketStyle(progression: progRpcl, layers: 2)
+  stream.components[0].style.packets = PacketStyle(progression: order, layers: 2)
   var
     counts: PacketCounts
     feature: J2kFeature
   doAssert countPackets(stream.components, counts, feature) == j2Ok
   doAssert counts.table == 96 and counts.precincts == 1,
-    "RPCL counts a grid, head and offset"
+    $order & " counts a grid, head and offset"
   let memory = counts.list + sizeof(PrecinctState) + 96
   var short = budgetOf(memory = memory - 1)
   doAssert stream.read(short).status == j2LimitReached,
-    "RPCL needs every byte of its tables"
+    $order & " needs every byte of its tables"
   var enough = budgetOf(memory = memory)
   doAssert stream.read(enough).status == j2Ok,
-    "RPCL succeeds at the exact packet memory limit"
+    $order & " succeeds at the exact packet memory limit"
   var
     shortWork = budgetOf(work = 52)
     enoughWork = budgetOf(work = 53)
   doAssert stream.read(shortWork).status == j2LimitReached,
-    "RPCL needs every unit of packet work"
+    $order & " needs every unit of packet work"
   doAssert stream.read(enoughWork).status == j2Ok,
-    "RPCL succeeds at the exact packet work limit"
+    $order & " succeeds at the exact packet work limit"
+
+proc testReducedPcrl() =
+  for layers in [1'u16, 2]:
+    let packets = newSeq[byte](2 * int(layers))
+    var
+      full = tile(packets, levels = 1)
+      reduced = tile(packets, levels = 1, options = J2kOptions(reduce: 1))
+      fullCounts, reducedCounts: PacketCounts
+      feature: J2kFeature
+    let style = PacketStyle(progression: progPcrl, layers: layers)
+    full.components[0].style.packets = style
+    reduced.components[0].style.packets = style
+    let got = reduced.read()
+    doAssert got.status == j2Ok and got.past == packets.len,
+      "reduced PCRL reads both resolutions at layer count " & $layers
+    doAssert countPackets(full.components, fullCounts, feature) == j2Ok
+    doAssert countPackets(reduced.components, reducedCounts, feature) == j2Ok
+    doAssert reducedCounts.states == fullCounts.states,
+      "PCRL counts higher-resolution states"
+    doAssert reducedCounts.precincts == fullCounts.precincts
+    doAssert reducedCounts.list < fullCounts.list, "PCRL lists only wanted blocks"
+    let table = if layers == 1: 176 else: 192
+    doAssert reducedCounts.table == table, "PCRL tables include all resolutions"
 
 proc testSeveralLengths() =
   # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
@@ -562,13 +587,15 @@ proc testExponentsPastTheirBound() =
     let got = read(exponent)
     doAssert got.status == j2BadPacket and got.blocks.list.len == 0, $exponent
 
-proc testTileInTwoParts() =
+proc testTileInTwoParts(order: ProgressionOrder) =
   # The worked example cut in two between its packets, which T.800 B.11 allows, and inside the
   # first one, which it does not. More of this is in tpacketparts.nim.
   let
     whole = opened(Example)
     first = int(whole.span.offset)
     packets = whole.data[first ..< first + int(whole.span.len)]
+  var lead = Example[0 ..< first - 14]
+  lead[59] = byte(ord(order)) # The progression byte of COD (T.800 A.6.1).
   proc part(number: uint8, data: seq[byte]): seq[byte] =
     # T.800 A.4.2: SOT with the length of the part and two parts in all, then SOD.
     @[0xFF'u8, 0x90, 0, 10, 0, 0, 0, 0, 0, byte(14 + data.len), number, 2, 0xFF, 0x93] &
@@ -577,12 +604,13 @@ proc testTileInTwoParts() =
   for (cut, status, blocks) in [(9, j2Ok, 2), (5, j2CutData, 1)]:
     let
       file =
-        Example[0 ..< first - 14] & part(0, packets[0 ..< cut]) &
-        part(1, packets[cut .. ^1]) & @[0xFF'u8, 0xD9]
+        lead & part(0, packets[0 ..< cut]) & part(1, packets[cut .. ^1]) &
+        @[0xFF'u8, 0xD9]
       stream = opened(file)
       got = stream.read()
     doAssert stream.spans.mapIt(it.len) == @[int64(cut), packets.len - cut]
-    doAssert got.status == status and got.blocks.list.len == blocks, $cut
+    doAssert got.status == status and got.blocks.list.len == blocks,
+      $order & " at " & $cut
     if status == j2Ok:
       doAssert got.past == stream.spans[1].offset + stream.spans[1].len
       doAssert got.inSpan == 1
@@ -606,8 +634,11 @@ testDamageKeepsWhatCame()
 testRefusals()
 testReducedResolutionOrder(progRlcp)
 testReducedResolutionOrder(progRpcl)
-testRpclMemory()
+testReducedPcrl()
+testPositionMemory(progRpcl)
+testPositionMemory(progPcrl)
 testSeveralLengths()
 testInvalidRequests()
 testExponentsPastTheirBound()
-testTileInTwoParts()
+testTileInTwoParts(progLrcp)
+testTileInTwoParts(progPcrl)

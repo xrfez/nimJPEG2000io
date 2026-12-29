@@ -576,7 +576,9 @@ block peeks:
   let rpcl = segment(0xFF52, @[0'u8, 2, 0, 1, 0, 1, 4, 4, 0, 1])
   let pcrl = segment(0xFF52, @[0'u8, 3, 0, 1, 0, 1, 4, 4, 0, 1])
   doAssert peekJ2k(picture(1, rpcl, plain)).ok
-  doAssert peekJ2k(picture(1, pcrl, plain)).feature == j2fPcrl
+  let cprl = segment(0xFF52, @[0'u8, 4, 0, 1, 0, 1, 4, 4, 0, 1])
+  doAssert peekJ2k(picture(1, pcrl, plain)).ok
+  doAssert peekJ2k(picture(1, cprl, plain)).feature == j2fCprl
   doAssert peekJ2k(picture(1, own & rpcl, plain)).feature == j2fPoc
   for data in [
     picture(1, own & SmallCod, plain),
