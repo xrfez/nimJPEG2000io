@@ -1,7 +1,8 @@
-## Walks the packets of a tile in the order they are coded in (T.800 B.12), one at a time.
+## Walks the packets of a tile in LRCP or RLCP order (T.800 B.12.1.1 and B.12.1.2).
 ## The caller says what there is to walk with a table of precinct counts, which the walk takes.
-## It has a row for each resolution from 0 to the tile's largest level count, and in each row
-## an entry for each component: `precincts[resolution * components + component]`.
+## It has one row per resolution through the tile's largest level count in LRCP, or through
+## the highest wanted resolution in RLCP. Each row has one entry per component, indexed by
+## `resolution * components + component`.
 ## An entry is zero where a component has no such resolution or the resolution is empty.
 
 import ./[budget, coding, grid, types]
@@ -29,15 +30,14 @@ type
 
 const
   OrderFeatures: array[ProgressionOrder, J2kFeature] =
-    [j2fUnspecified, j2fUnspecified, j2fRpcl, j2fPcrl, j2fCprl]
-  OrderUnsupportedFeatures* = {j2fRpcl, j2fPcrl, j2fCprl}
-    ## The packet orders that `initProgression` refuses. RPCL, PCRL and CPRL walk positions
-    ## (T.800 B.12.1.3 to B.12.1.5), so they will need the tile's geometry at the start.
+    [j2fUnspecified, j2fUnspecified, j2fUnspecified, j2fPcrl, j2fCprl]
+  OrderUnsupportedFeatures* = {j2fPcrl, j2fCprl}
+    ## The packet orders that are refused (T.800 B.12.1.4 and B.12.1.5).
 
 func refusal*(
     order: ProgressionOrder, feature: var J2kFeature
 ): J2kStatus {.raises: [].} =
-  ## Tells what `initProgression` refuses by name, before it looks at anything else: it returns
+  ## Tells which packet orders are refused before looking at anything else. Returns
   ## `j2UnsupportedFeature` with the name in `feature` for one of `OrderUnsupportedFeatures`,
   ## and `j2Ok` for any other order, leaving `feature` as it is.
   let name = OrderFeatures[order]
@@ -84,6 +84,30 @@ func linkEmpty(precincts: var openArray[int64]) =
       dec run
       precincts[i] = run
 
+proc startCounted*(
+    order: ProgressionOrder,
+    precincts: sink seq[int64],
+    rows: int,
+    layers: uint16,
+    progression: var Progression,
+) {.raises: [].} =
+  ## Takes a complete, charged LRCP or RLCP table of nonnegative counts.
+  linkEmpty(precincts)
+  progression = Progression(
+    components: precincts.len div rows,
+    rows: rows,
+    table: precincts,
+    order: order,
+    layers: int64(layers),
+  )
+  progression.startWithin(
+    PacketBounds(
+      layers: Extent(past: progression.layers),
+      resolutions: Extent(past: progression.rows),
+      components: Extent(past: progression.components),
+    )
+  )
+
 proc initProgression*(
     order: ProgressionOrder,
     precincts: sink seq[int64],
@@ -101,36 +125,20 @@ proc initProgression*(
   ## progression is started again or destroyed.
   ## Charges one work unit for each entry.
   ## Returns what `refusal` does for an order it refuses, and `j2InvalidRequest` when `levels` is
-  ## not in 0..32, the table is empty or not a whole number of rows, or a count is negative. On
-  ## failure `progression` is unchanged. A negative count is found after the work is charged.
+  ## not in 0..32, the table is empty or not a whole number of rows, or a count is negative.
+  ## RPCL requires positions and also returns `j2InvalidRequest` here. On failure
+  ## `progression` is unchanged. A negative count is found after the work is charged.
   result = refusal(order, feature)
   if result == j2Ok:
-    if levels notin 0 .. MaxDecompositionLevels or precincts.len == 0 or
-        precincts.len mod (levels + 1) != 0:
+    if order == progRpcl or levels notin 0 .. MaxDecompositionLevels or
+        precincts.len == 0 or precincts.len mod (levels + 1) != 0:
       result = j2InvalidRequest
     else:
       result = budget.charge(costWork, precincts.len)
     if result == j2Ok and min(precincts) < 0:
       result = j2InvalidRequest
     if result == j2Ok:
-      linkEmpty(precincts)
-      let
-        rows = levels + 1
-        components = precincts.len div rows
-      progression = Progression(
-        components: components,
-        rows: rows,
-        layers: int64(layers),
-        table: precincts,
-        order: order,
-      )
-      progression.startWithin(
-        PacketBounds(
-          layers: Extent(past: progression.layers),
-          resolutions: Extent(past: progression.rows),
-          components: Extent(past: progression.components),
-        )
-      )
+      startCounted(order, precincts, levels + 1, layers, progression)
 
 func moveTo(progression: var Progression, entry: int64) =
   # Goes to a later entry of the table, or to the first one within the bounds after it.
@@ -154,7 +162,7 @@ func moveTo(progression: var Progression, entry: int64) =
         bounds.layers.past
   progression.at = at
 
-proc nextLrcp*(
+proc nextLrcp(
     progression: var Progression, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Advances an LRCP walk, with the results and charges of `next`.
@@ -193,7 +201,7 @@ func moveWithinRow(progression: var Progression, component: int64) =
       progression.at.layer = bounds.layers.first
       progression.populated = false
 
-proc nextRlcp*(
+proc nextRlcp(
     progression: var Progression, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Advances an RLCP walk, with the results and charges of `next`.

@@ -12,6 +12,7 @@
 ## `referencePictures` was also seen to fail, with the name of the file, with a readable picture
 ## refused by hand in markers.nim or parts.nim, by a name of the set, by another or by none
 ## (j2fUnspecified). A picture taken from the manifest is missed by the count.
+## The count also caught the two additional RPCL codestreams in the manifest.
 ## `ownSettings`, `ownSettingsInMemory` and `secondSetting` were seen to fail with COC and QCC
 ## refused, with the settings of a dropped header left charged, with those of a kept one not
 ## counted, and without `finish`.
@@ -25,7 +26,7 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 142
+  PicturesRead = 144
     ## All of them. No marker segment here refuses those of several layers, of SOP and EPH, with
     ## packet headers that stand apart and of the styles of code-blocks: the plan, the packets and
     ## the coding passes do. Those with a palette, channel definitions or opacity are told by the

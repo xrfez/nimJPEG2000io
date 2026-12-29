@@ -39,11 +39,13 @@ const
   ]
     ## The pictures of several precincts in a resolution that are read, all of one tile, with
     ## PPx and PPy, the lowest resolution first.
-  LayeredPictures = ["rgb53lrcp.jp2", "rgb97lrcp.jp2", "rgb53rlcp.jp2", "rgb97rlcp.jp2"]
+  LayeredPictures = [
+    "rgb53lrcp.jp2", "rgb97lrcp.jp2", "rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53rpcl.jp2",
+    "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k",
+  ]
     ## Those that have several layers too. tpacketpictures.nim reads each to the end of its
     ## tiles, and tpacketlayerpictures.nim compares their samples.
   RefusedPictures = {
-    j2fRpcl: @["rgb53rpcl.jp2", "rgb97rpcl.jp2"],
     j2fPcrl: @["rgb53pcrl.jp2", "rgb97pcrl.jp2"],
     j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2"],
   } ## Those that are not read yet, by the feature that refuses them.

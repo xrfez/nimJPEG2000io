@@ -159,20 +159,22 @@ proc memoryOfASample() =
   let bytes = data.leastMemory
   doAssert bytes in 16 * 3_000_000'i64 .. 19 * 3_000_000'i64, $bytes
 
-proc reducedRlcpMemory() =
+proc reducedOrderMemory(order: ProgressionOrder) =
   # Two layers and one level, with empty packets. Only the two low-resolution packets fit
   # in the tile-part. There are no packet spans or joined bytes for the peek to omit.
   const
     Cod = "\xFF\x52\x00\x0C\x00\x01\x00\x02\x00\x01\x04\x04\x00\x01"
     Part = "\xFF\x90\x00\x0A\x00\x00\x00\x00\x00\x10\x00\x01\xFF\x93\x00\x00"
-  let data = siz(8, 8, @[Grey8]) & Quant & Cod & Part & "\xFF\xD9"
+  var cod = Cod
+  cod[5] = char(ord(order))
+  let data = siz(8, 8, @[Grey8]) & Quant & cod & Part & "\xFF\xD9"
   var options = J2kOptions(reduce: 1)
   options.maxBytes = least(
     proc(memory: int64): bool =
       data.peek(J2kOptions(reduce: 1, maxBytes: memory)).ok
   )
   doAssert data.peek(options).ok and data.toBytes.decode(options).r.ok,
-    "the reduced RLCP peek's least memory is enough"
+    $order & ": the reduced peek's least memory is enough"
   dec options.maxBytes
   doAssert data.peek(options).status == j2LimitReached
   doAssert data.toBytes.decode(options).r.status == j2LimitReached
@@ -285,7 +287,8 @@ proc main*() =
   tileIsAddedToTheLists()
   memoryOfOtherChannels()
   memoryOfASample()
-  reducedRlcpMemory()
+  reducedOrderMemory(progRlcp)
+  reducedOrderMemory(progRpcl)
   limits()
   noStrideWithoutChannels()
   workOfManyTiles()

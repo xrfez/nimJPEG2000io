@@ -3,7 +3,8 @@
 ## Nothing here sees a byte of a packet or allocates. The records of a block are declared here
 ## because their sizes are counted; packets.nim fills them, and charges by these counts.
 
-import ./[budget, coding, grid, layout, packetbits, segments, tables, types]
+import
+  ./[budget, coding, grid, layout, packetbits, positionorder, segments, tables, types]
 
 const PacketsUnsupportedFeatures* =
   {j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll, j2fBypass, j2fHighThroughput}
@@ -63,13 +64,14 @@ type
   PacketCounts* = object
     ## The memory of a tile's packets that its headers give, in bytes, but for `precincts`.
     states*: int64
-      ## Tag trees and block states: of the largest precinct with one layer, with several of all
-      ## precincts, and a `PrecinctState` for each.
+      ## Tag trees and block states of the largest visited precinct with one layer. With
+      ## several layers, those of all visited precincts and a `PrecinctState` for each.
+      ## In RLCP and RPCL the walk ends after all layers of the highest wanted resolution.
     precincts*: int64
       ## The precincts that have a state side by side. Zero with one layer: one state is used
       ## for all.
     list*: int64 ## The list of the blocks that are wanted.
-    table*: int64 ## The precinct counts that the packet order takes.
+    table*: int64 ## The tables and any heap that the packet order takes.
 
 const
   MaxListed = min(int64(high(int)) div (2 * sizeof(TileBlock)), int64(high(uint32)))
@@ -160,8 +162,8 @@ func highestWanted*(components: openArray[TileComponent]): int {.raises: [].} =
     result = max(result, tc.resolution)
 
 func packetLevels*(components: openArray[TileComponent]): int {.raises: [].} =
-  ## The highest row of the precinct count table for a tile with components.
-  if components[0].style.packets.progression == progRlcp:
+  ## The highest row of the packet walk's tables for a tile with components.
+  if components[0].style.packets.progression in {progRlcp, progRpcl}:
     result = highestWanted(components)
   else:
     result = levelsOf(components)
@@ -294,11 +296,18 @@ func checkStyle(style: Style, layers: uint16, feature: var J2kFeature): J2kStatu
     # What `split` refuses it refuses for any block, so that no packet has to be read first.
     result = split(style, 0, 1, runs, feature)
 
-func tableBytes(components, levels: int, layers: uint16): int64 =
-  ## The table of precinct counts that the walk over the packets takes, and with several layers
-  ## one as large that tells where the states of each resolution start.
-  let tables = if layers > 1: 2 else: 1
-  int64(tables) * (levels + 1) * components * sizeof(int64)
+func tableBytes(
+    order: ProgressionOrder, components, levels: int, layers: uint16
+): int64 =
+  ## The order's tables, plus the start of each resolution's states with several layers.
+  let slots = int64(components) * (levels + 1)
+  result =
+    if order == progRpcl:
+      positionBytes(slots)
+    else:
+      slots * sizeof(int64)
+  if layers > 1:
+    result += slots * sizeof(int64)
 
 func countPackets*(
     components: openArray[TileComponent],
@@ -341,7 +350,9 @@ func countPackets*(
     result = j2LimitReached
   if result == j2Ok:
     fresh.list = wanted * sizeof(TileBlock)
-    fresh.table = tableBytes(components.len, levels, layers)
+    fresh.table = tableBytes(
+      components[0].style.packets.progression, components.len, levels, layers
+    )
     counts = fresh
 
 func packetMemory*(
@@ -349,12 +360,13 @@ func packetMemory*(
 ): J2kStatus {.raises: [].} =
   ## Counts the memory `readPackets` takes for a tile whatever its packets say: the tag trees
   ## and block states of its precincts; the list, `sizeof(TileBlock)` for each block that the
-  ## request wants; and the table of the packet order.
+  ## request wants; and the tables and any heap of the packet order.
   ## With one layer the largest precinct counts, of the resolutions up to the highest that a
   ## component wants: the first packet of a precinct is its last. With several layers each
-  ## precinct the walk visits has a `PrecinctState`, and the table is twice as large. In LRCP
-  ## the walk visits every resolution between layers. In RLCP it ends after all layers of the
-  ## highest wanted resolution, and the table ends there too.
+  ## precinct the walk visits has a `PrecinctState`, and each component-resolution slot has
+  ## an offset into those states. In LRCP the walk visits every resolution between layers.
+  ## In RLCP and RPCL it ends after all layers of the highest wanted resolution, and the
+  ## tables end there too.
   ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
   ## the packets and are not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
