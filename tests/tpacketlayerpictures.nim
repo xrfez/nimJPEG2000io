@@ -3,7 +3,7 @@
 
 import std/[assertions, math, sequtils]
 import nimJPEG2000io/[coding, layout, types]
-import packetstreams, refpics, tiledecoder
+import packetstreams, refpics, decodedtiles
 
 const Pictures = [
   ("rgb53layers.jp2", 0),

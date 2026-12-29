@@ -26,7 +26,8 @@ proc budgetOf*(memory = Ample, work = Ample): Budget =
   doAssert initBudget(memory, work, Ample, result) == j2Ok
 
 proc freeMemory*(budget: Budget): int64 =
-  ## The most memory that `budget` still takes, found on copies: `budget` is not charged.
+  ## The most memory that `budget` still takes, found on copies: `budget` is not charged. Bits 40
+  ## through 0 are probed, so the ceiling is `2 * Ample - 1`.
   for shift in countdown(40, 0):
     var probe = budget
     if probe.charge(costMemory, result + (1'i64 shl shift)) == j2Ok:

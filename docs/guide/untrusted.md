@@ -80,8 +80,9 @@ of the picture:
 - Invalid settings of a requested tile give `j2BadHeader`, whatever else is cut, missing or damaged. If no
   other requested tile can be read, `written` is 0 and the buffer keeps its previous contents.
 - An unsupported feature refuses the whole picture and is named in `feature`. In a picture of
-  several tiles, it is told before invalid settings, and so are a limit, a stop and a request that is not
-  valid.
+  several tiles, one on a tile that is still checked is told before invalid settings of another tile,
+  and so are a limit, a stop and a request that is not valid. A tile skipped for invalid settings
+  can leave an unsupported feature of that tile untold.
 
 The deadline holds for both calls. A peek decodes nothing, but it checks every tile that you ask for, and a
 file of 1 MB can claim 65,000 of them.

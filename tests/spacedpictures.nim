@@ -208,8 +208,9 @@ proc run*[T](
     dst: var openArray[byte],
     written: var bool,
 ): J2kStatus =
-  ## Releases `scratch`, then writes one tile with `emitAccepted`, which leaves it charged to
-  ## `budget`. A scratch that holds a charge needs the budget of the run before.
+  ## Releases `scratch`, then writes one tile with `emitAccepted`. The new charge stays only when
+  ## the reservation was accepted; a refused work charge returns before it. A scratch that holds
+  ## a charge needs the budget of the run before.
   doAssert scratch.release(budget) == j2Ok
   scratch.emitAccepted(
     planes,

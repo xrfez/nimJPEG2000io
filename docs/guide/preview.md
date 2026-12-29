@@ -50,7 +50,8 @@ yourself.
 
 ## What it costs
 
-A call for a region decodes only the tiles it touches or whose samples it shows. With spaced channels, a pixel
+A call for a region decodes the tiles whose samples it shows, and every tile inside the rectangle that
+encloses those tiles, a corner included even when it supplies no sample. With spaced channels, a pixel
 beside a tile edge can show a sample from the neighbouring tile. A missing tile outside those needed by
 the region leaves its pixels intact and still gives `j2CutData`. If a tile needed by the region is missing,
 its samples appear as zero once another tile is written. If none can be read, `written` is 0.

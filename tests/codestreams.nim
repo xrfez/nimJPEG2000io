@@ -19,7 +19,7 @@ proc number*(data: openArray[byte], at, count: int): int =
 
 proc segments*(data: openArray[byte], start, last: int): seq[Segment] =
   ## The marker segments from `start` up to, not with, the marker `last`. The header must be
-  ## sound: one that ends early raises `IndexDefect`.
+  ## sound: one that ends early raises `IndexDefect` only when bounds checks are on.
   result = @[]
   var at = start
   while data.number(at, 2) != last:
