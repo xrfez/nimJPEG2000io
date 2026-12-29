@@ -54,8 +54,8 @@ checks, which are a second net for files you do not trust.
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
-- Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP, RLCP, RPCL or
-  PCRL order. Any number of quality layers, precincts of any size.
+- Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP, RLCP, RPCL,
+  PCRL or CPRL order. Any number of quality layers, precincts of any size.
 - When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
   is zero wherever its samples would appear if another tile can be decoded.
 - Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
@@ -75,7 +75,7 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-CPRL packet order and changes of packet order are refused, along with regions of interest,
+Changes of packet order (POC) are refused, along with regions of interest,
 packed packet headers, SOP and EPH markers, the code-block styles BYPASS and TERMALL,
 High-throughput (Part 15), and the extensions of Part 2.
 

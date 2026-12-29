@@ -20,10 +20,9 @@ proc openCounts(
     layers: uint16,
     budget: var Budget,
     walk: var Walk,
-    feature: var J2kFeature,
 ): J2kStatus =
   let slots = (levels + 1) * components.len
-  result = prepareCounts(walk.kind, slots, levels, budget, feature)
+  result = prepareCounts(walk.kind, slots, levels, budget)
   if result == j2Ok:
     var
       table = newSeqOfCap[int64](slots)
@@ -70,19 +69,18 @@ proc startWalk*(
     budget: var Budget,
     questions: var Questions,
     walk: var Walk,
-    feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Starts the walk over the packets of a tile checked by `countPackets`. In LRCP only the
   ## last layer can end at the highest wanted resolution. RLCP and RPCL end after all layers
-  ## of that resolution. PCRL reads through the end of the tile. The caller charges the
-  ## memory of the tables and any heap.
+  ## of that resolution. PCRL and CPRL read through the end of the tile. The caller charges
+  ## the memory of the tables and any heap.
   let
     packets = components[0].style.packets
     levels = packetLevels(components)
   var fresh = Walk(kind: packets.progression)
   case packets.progression
   of progLrcp, progRlcp:
-    result = openCounts(components, levels, packets.layers, budget, fresh, feature)
+    result = openCounts(components, levels, packets.layers, budget, fresh)
     if result == j2Ok and packets.progression == progLrcp:
       fresh.splitLastLayer(components, levels, packets.layers)
   of PositionOrders:
@@ -90,8 +88,6 @@ proc startWalk*(
       packets.progression, components, levels, packets.layers, budget, questions,
       fresh.positions, fresh.starts,
     )
-  of progCprl:
-    result = refusal(packets.progression, feature)
   if result == j2Ok:
     walk = fresh
 

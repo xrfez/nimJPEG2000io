@@ -21,6 +21,8 @@
 ## RPCL failed with higher resolutions walked or with the heap omitted from the memory count.
 ## Reduced PCRL failed with its order refused, the heap left out, or the higher-resolution
 ## states omitted from the single-layer memory count.
+## Reduced CPRL failed with the higher resolutions left out of the walk, the heap omitted
+## from the table count, or the higher-resolution states left out with one layer.
 ## One byte too few was accepted after removing the packet tables' charge.
 
 import std/[assertions, sequtils, strutils]
@@ -403,9 +405,8 @@ proc testRefusals() =
     result = got.feature
     var bytes = -1'i64
     var feature: J2kFeature
-    if result != j2fCprl:
-      doAssert packetMemory(stream.components, bytes, feature) == j2UnsupportedFeature
-      doAssert feature == result and bytes == -1
+    doAssert packetMemory(stream.components, bytes, feature) == j2UnsupportedFeature
+    doAssert feature == result and bytes == -1
 
   var names: set[J2kFeature]
   names.incl refused(
@@ -435,12 +436,12 @@ proc testRefusals() =
   )
   doAssert names == PacketsUnsupportedFeatures, $names
 
-  # The order of the tile's packets is taken from the first component.
+  # The tile-wide SOP setting also refuses from the first component.
   doAssert refused(
     proc(s: var Style) =
-      s.packets.progression = progCprl,
+      s.packets.sop = true,
     component = 0,
-  ) == j2fCprl
+  ) == j2fSop
 
 proc testReducedResolutionOrder(order: ProgressionOrder) =
   # One precinct per resolution, two layers. The two packets of resolution 0 are empty.
@@ -496,7 +497,7 @@ proc testPositionMemory(order: ProgressionOrder) =
   doAssert stream.read(enoughWork).status == j2Ok,
     $order & " succeeds at the exact packet work limit"
 
-proc testReducedPcrl() =
+proc testReducedPositionOrder(order: ProgressionOrder) =
   for layers in [1'u16, 2]:
     let packets = newSeq[byte](2 * int(layers))
     var
@@ -504,20 +505,20 @@ proc testReducedPcrl() =
       reduced = tile(packets, levels = 1, options = J2kOptions(reduce: 1))
       fullCounts, reducedCounts: PacketCounts
       feature: J2kFeature
-    let style = PacketStyle(progression: progPcrl, layers: layers)
+    let style = PacketStyle(progression: order, layers: layers)
     full.components[0].style.packets = style
     reduced.components[0].style.packets = style
     let got = reduced.read()
     doAssert got.status == j2Ok and got.past == packets.len,
-      "reduced PCRL reads both resolutions at layer count " & $layers
+      $order & " reads both resolutions at layer count " & $layers
     doAssert countPackets(full.components, fullCounts, feature) == j2Ok
     doAssert countPackets(reduced.components, reducedCounts, feature) == j2Ok
     doAssert reducedCounts.states == fullCounts.states,
-      "PCRL counts higher-resolution states"
+      $order & " counts higher-resolution states"
     doAssert reducedCounts.precincts == fullCounts.precincts
-    doAssert reducedCounts.list < fullCounts.list, "PCRL lists only wanted blocks"
+    doAssert reducedCounts.list < fullCounts.list, $order & " lists only wanted blocks"
     let table = if layers == 1: 176 else: 192
-    doAssert reducedCounts.table == table, "PCRL tables include all resolutions"
+    doAssert reducedCounts.table == table, $order & " tables include all resolutions"
 
 proc testSeveralLengths() =
   # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
@@ -634,11 +635,14 @@ testDamageKeepsWhatCame()
 testRefusals()
 testReducedResolutionOrder(progRlcp)
 testReducedResolutionOrder(progRpcl)
-testReducedPcrl()
+testReducedPositionOrder(progPcrl)
+testReducedPositionOrder(progCprl)
 testPositionMemory(progRpcl)
 testPositionMemory(progPcrl)
+testPositionMemory(progCprl)
 testSeveralLengths()
 testInvalidRequests()
 testExponentsPastTheirBound()
 testTileInTwoParts(progLrcp)
 testTileInTwoParts(progPcrl)
+testTileInTwoParts(progCprl)

@@ -28,21 +28,6 @@ type
     table: seq[int64]
       ## The caller's counts; an empty entry holds minus the length of the run it starts.
 
-const OrderUnsupportedFeatures* = {j2fCprl}
-  ## The packet orders that are refused (T.800 B.12.1.5).
-
-func refusal*(
-    order: ProgressionOrder, feature: var J2kFeature
-): J2kStatus {.raises: [].} =
-  ## Tells which packet orders are refused before looking at anything else. Returns
-  ## `j2UnsupportedFeature` with the name in `feature` for one of `OrderUnsupportedFeatures`,
-  ## and `j2Ok` for any other order, leaving `feature` as it is.
-  if order == progCprl:
-    feature = j2fCprl
-    result = j2UnsupportedFeature
-  else:
-    result = j2Ok
-
 func clip(extent: Extent, size: int64): Extent =
   let first = clamp(extent.first, 0, size)
   Extent(first: first, past: clamp(extent.past, first, size))
@@ -70,22 +55,17 @@ func startWithin*(progression: var Progression, bounds: PacketBounds) {.raises: 
   progression.populated = false
 
 proc prepareCounts*(
-    order: ProgressionOrder,
-    slots, levels: int,
-    budget: var Budget,
-    feature: var J2kFeature,
+    order: ProgressionOrder, slots, levels: int, budget: var Budget
 ): J2kStatus {.raises: [].} =
   ## Checks the shape of an LRCP or RLCP table and charges one work unit per slot before
   ## the counts are collected. `levels` is the highest resolution in the table.
-  ## Returns what `refusal` does for a refused order, or `j2InvalidRequest` for a
-  ## position order, an out-of-range level, an empty table or a partial row.
-  result = refusal(order, feature)
-  if result == j2Ok:
-    if order notin {progLrcp, progRlcp} or levels notin 0 .. MaxDecompositionLevels or
-        slots == 0 or slots mod (levels + 1) != 0:
-      result = j2InvalidRequest
-    else:
-      result = budget.charge(costWork, slots)
+  ## Returns `j2InvalidRequest` for a position order, an out-of-range level, an empty
+  ## table or a partial row.
+  if order notin {progLrcp, progRlcp} or levels notin 0 .. MaxDecompositionLevels or
+      slots == 0 or slots mod (levels + 1) != 0:
+    result = j2InvalidRequest
+  else:
+    result = budget.charge(costWork, slots)
 
 func linkEmpty(precincts: var openArray[int64]): J2kStatus =
   # Every layer passes the same empty entries. Each gets minus the number of entries to the end

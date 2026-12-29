@@ -182,7 +182,7 @@ J2kOptions = object
                ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
                ## Zero keeps the full resolution. A negative value, or one above the bound, is an
                ## invalid request.
-               ## In PCRL order the decoder reads all packets of each requested tile at any reduction.
+               ## In PCRL and CPRL order the decoder reads all packets of each requested tile at any reduction.
   region*: J2kRect ## Full-resolution rectangle relative to the image origin. All zero selects
                    ## the whole picture. One that reaches past the right or lower edge is clipped to the
                    ## image. A negative position, one outside the image, and a width or height that is
@@ -194,9 +194,9 @@ J2kOptions = object
   stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
                                               ## decode call it while they check the tiles of the request: between two tiles, once for
                                               ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it during
-                                              ## RPCL and PCRL setup and while reading packets, at least once for each 2^20 units or 65,536
-                                              ## packets, and then before each code-block, each component's wavelet transform and
-                                              ## writing the tile's pixels. Once it returns true the call ends with
+                                              ## setup of any position order and while reading packets, at least once for each 2^20
+                                              ## units or 65,536 packets. Then it calls before each code-block, each component's wavelet
+                                              ## transform and writing the tile's pixels. Once it returns true the call ends with
                                               ## `j2Stopped`, does no more and does not call it again; `info` holds what the headers told,
                                               ## and `J2kResult.written` whether a tile was written before. It is not called after the last
                                               ## tile is written, so a decode that did all its work is never `j2Stopped`.

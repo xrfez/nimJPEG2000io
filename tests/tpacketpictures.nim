@@ -18,11 +18,11 @@
 ## restricted to wanted resolutions.
 
 import std/[assertions, sequtils]
-import nimJPEG2000io/[coding, grid, layout, order, packets, segments, tables, types]
+import nimJPEG2000io/[coding, grid, layout, packets, segments, tables, types]
 import decoding, packetstreams, refpics
 
 const
-  PicturesRead = 115
+  PicturesRead = 119
     ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
     ## nothing in a packet, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
@@ -44,6 +44,10 @@ const
     "rgb53pcrl.jp2": 4,
     "rgb97pcrl.jp2": 4,
     "rgb53pcrlsubtiles.j2k": 4,
+    "rgb53cprl.jp2": 4,
+    "rgb97cprl.jp2": 4,
+    "rgb53tpc.j2k": 4,
+    "rgb53cprlsubparts.j2k": 4,
     "rgb53tpr.j2k": 4,
     "rgb53tpturns.j2k": 4,
     "rgb53tpl.j2k": 4,
@@ -55,7 +59,6 @@ const
     "rgb97all2x2tiles.j2k": 9,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
-    j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2", "rgb53tpc.j2k"],
     j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
     j2fBypass: @[
       "grey53bypass.j2k", "grey53bypass64.j2k", "grey53bypasstermall.j2k",
@@ -90,8 +93,7 @@ func refusals(file: string): set[J2kFeature] =
 proc testPictures() =
   # Each tile ends with its last packet, so one wrong length anywhere misses the end. A
   # picture that needs a feature not built yet is refused by the name of that feature.
-  const Refusable =
-    PacketsUnsupportedFeatures + OrderUnsupportedFeatures + SegmentsUnsupportedFeatures
+  const Refusable = PacketsUnsupportedFeatures + SegmentsUnsupportedFeatures
   var
     seen: seq[string]
     pictures = 0

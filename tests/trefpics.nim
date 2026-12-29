@@ -179,19 +179,27 @@ block tiles_of_spaced_channels:
       doAssert header.bodies(Cod)[0][9].int == ord(wavelet == "53"), name
       doAssert r.tileParts.mapIt(it.tile) == toSeq(0 .. 8), name
 
-block pcrl_with_offset_tiles:
-  let
-    r = reference("rgb53pcrlsubtiles.j2k", 0)
-    header = r.mainHeader
-    siz = header.bodies(Siz)[0]
-    cod = header.bodies(Cod)[0]
-  doAssert (r.x, r.y) == (5, 3)
-  doAssert (siz.number(18, 4), siz.number(22, 4)) == (47, 39)
-  doAssert (siz.number(26, 4), siz.number(30, 4)) == (2, 1)
-  doAssert r.layout.mapIt((it.dx, it.dy)) == @[(1, 1), (2, 2), (2, 1)]
-  doAssert (cod[0].int, cod[1].int, cod.number(2, 2), cod[9].int) == (1, 3, 2, 1)
-  doAssert cod[10 .. ^1] == @[0x22'u8, 0x43, 0x45]
-  doAssert r.tileParts.mapIt(it.tile) == @[0, 1, 2, 3]
+block position_orders_with_offset_tiles:
+  for (name, order, parts) in [
+    ("rgb53pcrlsubtiles.j2k", 3, 1), ("rgb53cprlsubparts.j2k", 4, 3)
+  ]:
+    let
+      r = reference(name, 0)
+      header = r.mainHeader
+      siz = header.bodies(Siz)[0]
+      cod = header.bodies(Cod)[0]
+      found = r.tileParts
+    doAssert (r.x, r.y) == (5, 3), name
+    doAssert (siz.number(18, 4), siz.number(22, 4)) == (47, 39), name
+    doAssert (siz.number(26, 4), siz.number(30, 4)) == (2, 1), name
+    doAssert r.layout.mapIt((it.dx, it.dy)) == @[(1, 1), (2, 2), (2, 1)], name
+    doAssert (cod[0].int, cod[1].int, cod.number(2, 2), cod[9].int) == (1, order, 2, 1),
+      name
+    doAssert cod[10 .. ^1] == @[0x22'u8, 0x43, 0x45], name
+    doAssert found.len == 4 * parts, name
+    for i, part in found:
+      doAssert (part.tile, part.part, part.parts) == (i div parts, i mod parts, parts),
+        name
 
 block mixed_depths_and_signs:
   for (name, spacings) in [

@@ -12,7 +12,8 @@
 ## with the answer passed over. `limits` was seen to fail with twice as many words of flags for a
 ## block, and with the flags left out of what a peek counts.
 ## `noStrideWithoutChannels` was seen to fail when `layOutPixels` reported the stride despite
-## the memory limit on the output-channel list.
+## the memory limit on the output-channel list. CPRL could not decode at the peek's least
+## memory while that order was refused.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -206,14 +207,14 @@ proc memoryOfASample() =
   doAssert bytes in 16 * 3_000_000'i64 .. 19 * 3_000_000'i64, $bytes
 
 proc reducedOrderMemory(order: ProgressionOrder, layers = 2) =
-  # Empty packets leave no spans or joined bytes for the peek to omit. PCRL needs two
-  # resolutions of packets at either output size. RLCP and RPCL only need the lowest here.
+  # Empty packets leave no spans or joined bytes for the peek to omit. PCRL and CPRL need
+  # both resolutions at either output size. RLCP and RPCL only need the lowest here.
   const Cod = "\xFF\x52\x00\x0C\x00\x01\x00\x02\x00\x01\x04\x04\x00\x01"
   var cod = Cod
   cod[5] = char(ord(order))
   cod[7] = char(layers)
   let
-    firstReduce = if order == progPcrl: 0 else: 1
+    firstReduce = if order in {progPcrl, progCprl}: 0 else: 1
     part = TilePart(count: 1, packets: repeat('\0', layers * (2 - firstReduce)))
     data = siz(8, 8, @[Grey8]) & Quant & cod & part.segment & "\xFF\xD9"
   for reduce in firstReduce .. 1:
@@ -346,6 +347,8 @@ proc main*() =
   reducedOrderMemory(progRpcl)
   reducedOrderMemory(progPcrl, 1)
   reducedOrderMemory(progPcrl, 2)
+  reducedOrderMemory(progCprl, 1)
+  reducedOrderMemory(progCprl, 2)
   limits()
   noStrideWithoutChannels()
   workOfManyTiles()

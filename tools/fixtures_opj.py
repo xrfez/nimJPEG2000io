@@ -365,7 +365,7 @@ def arrangements(out, folder):
         arranged(out, folder, "rgb53pocmain", 3, *layers, *three_volumes,
                  change=order_in_main_header),
     ]
-    for name in ("rgb53tpr", "rgb53tpturns"):
+    for name in ("rgb53tpr", "rgb53tpturns", "rgb53tpc"):
         lines += reduced(out, folder, name, 61, 43, [(8, False, 1, 1)] * 3, "exact",
                          origin=(5, 3))
     return lines
@@ -385,6 +385,8 @@ def position_pictures(out, folder):
                         "53", (88, 64), *options, "-p", "RPCL", origin=origin)
     lines += subsampled(out, folder, "rgb53pcrlsubtiles", [(1, 1), (2, 2), (2, 1)],
                         "53", (88, 64), *options, "-p", "PCRL", origin=origin)
+    lines += subsampled(out, folder, "rgb53cprlsubparts", [(1, 1), (2, 2), (2, 1)],
+                        "53", (88, 64), *options, "-p", "CPRL", "-TP", "C", origin=origin)
     return lines
 
 
@@ -690,7 +692,7 @@ def write_manifest(out, lines, jp2_reductions):
                       l.split()[0] not in ours and l.split()[1] not in reduced_samples]
     head = [
         "# The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0",
-        "# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP, RPCL and PCRL JP2 samples).",
+        "# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP, RPCL, PCRL and CPRL JP2 samples).",
         "# The fields of a line:",
         "# file, samples, width, height, channels, bits stored a sample (8 or 16), resolution",
         "# levels left out, exact or lossy, for some a channel field: the channels, separated",
@@ -747,7 +749,8 @@ def main(out):
         lines += regions(out, folder)
         lines += fixtures_jp2.pictures(out, folder)
         jp2_reductions = (reduced_position_jp2(out, folder, "rpcl") +
-                          reduced_position_jp2(out, folder, "pcrl"))
+                          reduced_position_jp2(out, folder, "pcrl") +
+                          reduced_position_jp2(out, folder, "cprl"))
     write_manifest(out, lines, jp2_reductions)
     print(len(lines), "pictures")
 

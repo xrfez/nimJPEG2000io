@@ -1,4 +1,4 @@
-## Checks the RPCL and PCRL merges against the point-by-point walks of T.800 B.12.1.3–4.
+## Checks the RPCL, PCRL and CPRL merges against the point-by-point walks of T.800 B.12.1.3–5.
 ## The walk failed to start before RPCL was supported. The comparison failed with the first
 ## clipped row skipped, the axes exchanged, coincident heads merged, missing or empty grids
 ## seeded, and the precinct-end or row-end checks removed.
@@ -7,6 +7,8 @@
 ## with either setup question skipped or the reader's callback omitted.
 ## PCRL failed with its walk or next step disabled, either pair of comparison keys exchanged
 ## (x with y, component with resolution), or a count order accepted by `startPositions`.
+## CPRL failed with its order refused, with positions compared before components, or with
+## the next step using the count walk. Its stop check failed when it was given no callback.
 
 import std/[assertions, random]
 import
@@ -83,41 +85,19 @@ func raster(tile: Rect, s: Sampling, r: int): Raster =
         firstY: y0 mod qy != 0,
       )
 
-proc check(
+proc checkPoints(
     tile: Rect,
-    samplings: openArray[Sampling],
     layers: uint16,
-    reduce, trial: int,
+    trial: int,
     order: ProgressionOrder,
+    components, highest: int,
+    rasters: var array[33, array[4, Raster]],
+    walk: var Walk,
+    budget: var Budget,
 ) =
   var
-    components: seq[TileComponent]
-    highest = 0
-    precincts = 0'i64
-    walk: Walk
-    budget: Budget
-    feature: J2kFeature
-    questions: Questions
     got: PacketKey
     done: bool
-    rasters: array[33, array[4, Raster]]
-  for sampling in samplings:
-    components.add component(tile, sampling, layers, reduce, order)
-    highest = max(highest, sampling.levels - (if order == progRpcl: reduce else: 0))
-  doAssert initBudget(0, high(int64), 0, budget) == j2Ok
-  doAssert startWalk(components, budget, questions, walk, feature) == j2Ok,
-    "start " & $order & " walk"
-  if layers == 1:
-    doAssert walk.starts.len == 0, "one layer uses one state at a time"
-  else:
-    doAssert walk.starts.len == (highest + 1) * samplings.len, $order & " table rows"
-  for r in 0 .. highest:
-    for c, s in samplings:
-      rasters[r][c] = raster(tile, s, r)
-      if layers > 1:
-        doAssert walk.starts[r * samplings.len + c] == precincts,
-          $order & " precinct state offset"
-        precincts += rasters[r][c].count
   template atPoint(r, y, x, c: int64) =
     template p(): untyped =
       rasters[r][c]
@@ -136,12 +116,18 @@ proc check(
     for r in 0 .. highest:
       for y in tile.y0 ..< tile.y1:
         for x in tile.x0 ..< tile.x1:
-          for c in 0 ..< samplings.len:
+          for c in 0 ..< components:
+            atPoint(r, y, x, c)
+  elif order == progCprl:
+    for c in 0 ..< components:
+      for y in tile.y0 ..< tile.y1:
+        for x in tile.x0 ..< tile.x1:
+          for r in 0 .. highest:
             atPoint(r, y, x, c)
   else:
     for y in tile.y0 ..< tile.y1:
       for x in tile.x0 ..< tile.x1:
-        for c in 0 ..< samplings.len:
+        for c in 0 ..< components:
           for r in 0 .. highest:
             atPoint(r, y, x, c)
   for row in rasters:
@@ -149,6 +135,40 @@ proc check(
       doAssert p.k == p.count
   doAssert walk.next(budget, got, done) == j2Ok and done,
     "extra packet in trial " & $trial
+
+proc check(
+    tile: Rect,
+    samplings: openArray[Sampling],
+    layers: uint16,
+    reduce, trial: int,
+    order: ProgressionOrder,
+) =
+  var
+    components: seq[TileComponent]
+    highest = 0
+    precincts = 0'i64
+    walk: Walk
+    budget: Budget
+    questions: Questions
+    rasters: array[33, array[4, Raster]]
+  for sampling in samplings:
+    components.add component(tile, sampling, layers, reduce, order)
+    highest = max(highest, sampling.levels - (if order == progRpcl: reduce else: 0))
+  doAssert initBudget(0, high(int64), 0, budget) == j2Ok
+  doAssert startWalk(components, budget, questions, walk) == j2Ok,
+    "start " & $order & " walk"
+  if layers == 1:
+    doAssert walk.starts.len == 0, "one layer uses one state at a time"
+  else:
+    doAssert walk.starts.len == (highest + 1) * samplings.len, $order & " table rows"
+  for r in 0 .. highest:
+    for c, s in samplings:
+      rasters[r][c] = raster(tile, s, r)
+      if layers > 1:
+        doAssert walk.starts[r * samplings.len + c] == precincts,
+          $order & " precinct state offset"
+        precincts += rasters[r][c].count
+  checkPoints(tile, layers, trial, order, samplings.len, highest, rasters, walk, budget)
 
 block coincidentResolutions:
   var s = Sampling(dx: 1, dy: 1, levels: 1)
@@ -160,7 +180,7 @@ block clippedAndCoincident:
   clipped.precincts[0] = Precinct(x: 1, y: 1)
   var other = Sampling(dx: 2, dy: 1)
   other.precincts[0] = Precinct(x: 1, y: 2)
-  for order in [progRpcl, progPcrl]:
+  for order in [progRpcl, progPcrl, progCprl]:
     check(
       Rect(x0: 5, y0: 7, x1: 18, y1: 18), [clipped, other, clipped], 2, 0, -1, order
     )
@@ -190,7 +210,7 @@ block randomTiles:
           x: uint8(rng.rand(int(r > 0) .. 3)), y: uint8(rng.rand(int(r > 0) .. 3))
         )
       samplings[c] = s
-    for order in [progRpcl, progPcrl]:
+    for order in [progRpcl, progPcrl, progCprl]:
       check(tile, samplings.toOpenArray(0, count - 1), layers, reduce, trial, order)
 
 proc workBudget(limit: int64): Budget =
@@ -290,11 +310,11 @@ block largestTile:
   doAssert startPositions(progRpcl, components, 32, 1, budget, questions, walk, starts) ==
     j2InvalidRequest, "RPCL component count fits the heap"
 
-block stopBeforePackets:
+proc testStopBeforePackets(order: ProgressionOrder) =
   var sampling = Sampling(dx: 1, dy: 1, levels: 32)
   for r in 1 .. 32:
     sampling.precincts[r] = Precinct(x: 1, y: 1)
-  let one = component(Rect(x1: 1, y1: 1), sampling, 1, 0)
+  let one = component(Rect(x1: 1, y1: 1), sampling, 1, 0, order)
   var
     components = newSeq[TileComponent](1024)
     budget: Budget
@@ -310,5 +330,8 @@ block stopBeforePackets:
     inc asked
     true
   doAssert readPackets([], [], components, stop, budget, scratch, blocks, past, feature) ==
-    j2Stopped, "readPackets passes its stop callback to RPCL setup"
+    j2Stopped, "readPackets passes its stop callback to " & $order & " setup"
   doAssert asked == 1 and past.offset == 0 and blocks.list.len == 0
+
+testStopBeforePackets(progRpcl)
+testStopBeforePackets(progCprl)

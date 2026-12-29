@@ -206,10 +206,9 @@ block withinTheTile:
     doAssert initBudget(Ample, Ample, 0, budget) == j2Ok
     var
       progression: Progression
-      feature: J2kFeature
       key: PacketKey
       done = false
-    doAssert prepareCounts(progLrcp, 6, 1, budget, feature) == j2Ok
+    doAssert prepareCounts(progLrcp, 6, 1, budget) == j2Ok
     doAssert startCounted(progLrcp, newSeqWith(6, 1'i64), 2, 2, progression) == j2Ok
     progression.startWithin(change(v).bounds)
     while not done:
@@ -578,8 +577,11 @@ block peeks:
   doAssert peekJ2k(picture(1, rpcl, plain)).ok
   let cprl = segment(0xFF52, @[0'u8, 4, 0, 1, 0, 1, 4, 4, 0, 1])
   doAssert peekJ2k(picture(1, pcrl, plain)).ok
-  doAssert peekJ2k(picture(1, cprl, plain)).feature == j2fCprl
-  doAssert peekJ2k(picture(1, own & rpcl, plain)).feature == j2fPoc
+  doAssert peekJ2k(picture(1, cprl, plain)).ok
+  let unknown = segment(0xFF52, @[0'u8, 5, 0, 1, 0, 1, 4, 4, 0, 1])
+  doAssert peekJ2k(picture(1, unknown, plain)).status == j2BadHeader
+  for cod in [rpcl, cprl]:
+    doAssert peekJ2k(picture(1, own & cod, plain)).feature == j2fPoc
   for data in [
     picture(1, own & SmallCod, plain),
     picture(1, SmallCod & own, plain),

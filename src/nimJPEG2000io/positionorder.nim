@@ -1,4 +1,4 @@
-## Merges the precinct positions of a tile in RPCL or PCRL order (T.800 B.12.1.3–4).
+## Merges the precinct positions of a tile in RPCL, PCRL or CPRL order (T.800 B.12.1.3–5).
 
 from std/bitops import fastLog2
 import ./[budget, coding, grid, layout, order, types]
@@ -19,7 +19,8 @@ type
     components, layers, layer: int64
     order: ProgressionOrder
 
-const PositionOrders* = {progRpcl, progPcrl} ## Orders that merge precinct positions.
+const PositionOrders* = {progRpcl, progPcrl, progCprl}
+  ## Orders that merge precinct positions.
 
 # Covers deriving the reference-grid lattice and recording it, even for an empty slot.
 const GridWork = 32'i64
@@ -32,6 +33,9 @@ func before(a, b: Head, order: ProgressionOrder): bool {.inline.} =
   if order == progRpcl:
     result =
       (a.resolution, a.y, a.x, a.component) < (b.resolution, b.y, b.x, b.component)
+  elif order == progCprl:
+    result =
+      (a.component, a.y, a.x, a.resolution) < (b.component, b.y, b.x, b.resolution)
   else:
     result =
       (a.y, a.x, a.component, a.resolution) < (b.y, b.x, b.component, b.resolution)
@@ -134,7 +138,7 @@ proc startPositions*(
     walk: var PositionWalk,
     starts: var seq[int64],
 ): J2kStatus {.raises: [].} =
-  ## Sets up an RPCL or PCRL walk from tile-components through resolution `highest` inclusive.
+  ## Sets up an RPCL, PCRL or CPRL walk from tile-components through resolution `highest` inclusive.
   ## The caller charges the memory of its grids and heap, and of `starts` with several layers.
   ## Charges work for each slot and for seeding the heap. Asks `questions` as work comes due.
   ## An order outside `PositionOrders` returns `j2InvalidRequest`.
