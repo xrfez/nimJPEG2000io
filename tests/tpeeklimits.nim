@@ -4,7 +4,9 @@
 ## Seen to fail with each of these taken out of the entry module alone: each charge of a list, and
 ## the sample limit of `outputSize`. Also with the channels' list charged twice by the entry module.
 ## `memoryOfOtherChannels` was seen to fail with the copy of the output's channels in `J2kInfo`
-## charged by the number of components.
+## charged by the number of components. `listsAreCharged` was seen to fail with the charge of
+## either list of output channels taken out: the one in `layOutPixels` (entry module) and the one
+## in `layOut` (pixels.nim).
 ## `workOfManyTiles` was seen to fail without the charge of `tileComponent`. `stopInAPeek` was seen to
 ## fail with nothing asked, with a question before every tile, with one after the last tile, and
 ## with the answer passed over. `limits` was seen to fail with twice as many words of flags for a
@@ -118,7 +120,8 @@ proc wideOutput() =
     doAssert outputSize(info, options) == 0
 
 proc listsAreCharged() =
-  ## A request with too many skipped resolutions still describes the channels.
+  ## The lists of the channels are charged: a peek that describes all of them needs this much
+  ## memory, and a request with too many skipped resolutions is refused at the same memory.
   const Count = 2000
   var components: seq[string]
   for _ in 0 ..< Count:
@@ -126,14 +129,15 @@ proc listsAreCharged() =
   let data = siz(1, 9, components).stream
   let enough = least(
     proc(memory: int64): bool =
-      data.peek(J2kOptions(maxBytes: memory, reduce: 2)).status != j2LimitReached
+      data.peek(J2kOptions(maxBytes: memory)).info.outputChannels.len == Count
   )
   data.expect(j2InvalidRequest, options = J2kOptions(maxBytes: enough, reduce: 2))
-  # The canvas and source lists, plus the components and channels returned to the caller.
+  # The canvas and source lists, the components and channels returned to the caller, and the
+  # two lists of output channels: the one of the layout and the one in `info`.
   let lists =
     Count * (
       sizeof(Component) + sizeof(ChannelSource) + sizeof(J2kComponent) +
-      sizeof(J2kChannel)
+      sizeof(J2kChannel) + 2 * sizeof(J2kOutputChannel)
     )
   doAssert enough in lists .. lists + 1000, $enough & " instead of " & $lists
 

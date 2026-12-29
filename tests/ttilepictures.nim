@@ -347,9 +347,11 @@ proc noisyWavelet() =
   ## '0', 0))).randint(0, 2**24 - 1), reusing the generator for all samples.
   ## Encode with opj_compress -I -n 3 -b 32,32. For the 30-bit stream set Ssiz at
   ## offset 42 to 29, which scales the dequantization step and level shift by 64.
-  ## The raw references are the independent T.800 refdec.py decode(data) samples
-  ## packed as little-endian uint32. Substituting OpenJPEG's high-band scale for
-  ## 1/K in the library's inverse lifting made both comparisons fail.
+  ## The raw references are the samples of a decoder written from T.800 apart from this
+  ## library, in double precision, packed as little-endian uint32; it gave the same samples
+  ## in every case. That decoder is not kept in the repository, so only the .j2k files can be
+  ## made again. Substituting OpenJPEG's high-band scale for 1/K in the library's inverse
+  ## lifting made both comparisons fail.
   const Pictures = [
     (
       staticRead("widefixtures/noise97u24.j2k"),

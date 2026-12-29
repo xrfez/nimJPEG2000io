@@ -85,7 +85,7 @@ func storedValue[T: Sample](
     # The bias contributes no low 32 bits. Eight-byte output also needs the high bits.
     result = cast[int64](clipped + clip.bias)
     when Stored is uint64:
-      result -= cast[int64](RoundingBias)
+      result = result -% cast[int64](RoundingBias)
   else:
     result = clipped +% clip.bias
 
