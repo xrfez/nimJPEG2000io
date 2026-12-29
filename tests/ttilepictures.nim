@@ -280,10 +280,12 @@ func number32(data: openArray[byte], at: int): int64 =
     result = result shl 8 or int64(data[at + i])
 
 proc wideOpenJpeg() =
-  ## OpenJPEG PGX inputs, 16 by 8, two resolutions. The 24-bit picture has two 8 by 8 tiles.
-  ## Reversible pixels are checked against their source. The raw files are little-endian
-  ## OpenJPEG output, using -r 1 for the reduced 24-bit fixture. For 9/7 the PGX source
-  ## is (16*y + x)*1040 at 17 bits and (64000 + 137*x + 23*y + 5*x*y)*128 at 24 bits.
+  ## Encode 16 by 8 PGX inputs with opj_compress -n 2, adding -t 8,8 for the tiled
+  ## case and -I for 9/7. Decode the raw references with opj_decompress, using -r 1
+  ## for the reduced tiled picture, and store them as little-endian uint32.
+  ## The 9/7 PGX sources are min(131071, (16*y + x)*1040) at 17 bits and
+  ## (64000 + 137*x + 23*y + 5*x*y)*128 at 24 bits. The 5/3 sources are below.
+  ## These files use four-byte samples, beyond the reference manifest's 8 and 16.
   const Pictures = [
     (17, staticRead("widefixtures/grey53u17.j2k")),
     (24, staticRead("widefixtures/grey53u24tiles.j2k")),
@@ -338,6 +340,31 @@ proc wideOpenJpeg() =
     let mse = squared / float64(wanted.len div 4)
     echo depth, "-bit 9/7, max error ", largest, ", MSE ", mse
     doAssert largest <= 2 and mse <= 0.30
+
+proc noisyWavelet() =
+  ## Generate a PGX headed "PG ML + 24 16 12" followed by a newline and 192
+  ## big-endian uint32 samples. Draw them with Python's Random(str(('noise', 24,
+  ## '0', 0))).randint(0, 2**24 - 1), reusing the generator for all samples.
+  ## Encode with opj_compress -I -n 3 -b 32,32. For the 30-bit stream set Ssiz at
+  ## offset 42 to 29, which scales the dequantization step and level shift by 64.
+  ## The raw references are the independent T.800 refdec.py decode(data) samples
+  ## packed as little-endian uint32. Substituting OpenJPEG's high-band scale for
+  ## 1/K in the library's inverse lifting made both comparisons fail.
+  const Pictures = [
+    (
+      staticRead("widefixtures/noise97u24.j2k"),
+      staticRead("widefixtures/noise97u24.r0.raw"),
+    ),
+    (
+      staticRead("widefixtures/noise97u30.j2k"),
+      staticRead("widefixtures/noise97u30.r0.raw"),
+    ),
+  ]
+  for (data, expected) in Pictures:
+    let got = decode(data.toBytes)
+    doAssert got.r.ok, got.r.describe
+    doAssert got.pixels == expected.toBytes,
+      $got.r.info.outputChannels[0].depth & "-bit 9/7"
 
 proc widePacket(samples: seq[int64], bandPlanes: int): string =
   ## One block in one LL packet, with up to 37 magnitude planes.
@@ -474,6 +501,7 @@ proc deepChannels() =
 
 proc main() =
   wideOpenJpeg()
+  noisyWavelet()
   deepSamples()
   deepClipping()
   deepChannels()

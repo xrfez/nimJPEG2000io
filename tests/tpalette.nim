@@ -267,8 +267,8 @@ proc testColumns() =
       check(paletted(component(8), 256, columns, [0]), 256)
       check(paletted(component(8), 256, columns, [0, 1, 2]), 256)
       check(paletted(component(8), 200, columns, [2, 0, 0, 1, 2]), 200)
-  # Three and four columns of one width.
-  for depth in [8'i64, 12, 25, 31]:
+  # Moving either edge of the three-byte range inward made these checks fail.
+  for depth in [8'i64, 12, 17, 24, 25, 31]:
     let columns = [column(depth), column(depth), column(depth), column(depth)]
     check(paletted(component(8), 100, columns, [0, 1, 2]), 100)
     check(paletted(component(8), 100, columns, [3, 1, 2, 0]), 100)

@@ -83,7 +83,7 @@ proc lookUpRow*(
     step: int,
 ) {.raises: [].} =
   ## Writes the value that each of `indices` selects from the column of `source`, one every
-  ## `step` bytes from the start of `bytes`: little-endian, in one byte for a depth up to 8
+  ## `step` bytes from the start of `bytes`: little-endian, in one byte for a depth up to 8,
   ## in two up to 16, and in four up to 31, extended by its sign or by zeros.
   ## `values` are those of the palette.
   ##

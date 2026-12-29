@@ -135,9 +135,8 @@ template sample(
   ## OpenJPEG does the same: its block decoder carries one bit below plane 0 and sets the bit
   ## under the lowest decoded plane. It drops the extra bit for the reversible wavelet, so that
   ## a fully decoded coefficient is exact (E-7), and otherwise multiplies by half the step.
-  ## What differs is that it computes in float32, and applies the gain of the band in the
-  ## wavelet. Both leave errors far below one grey level. The limits of the comparison in
-  ## tests/refpics.nim judge this library's decoder, not any other.
+  ## OpenJPEG 2.5.0 synthesis behaves as if the 9/7 high bands were scaled by
+  ## 1.625732422/2 in place of 1/K. The error grows with sample size.
   when T is int64:
     signed(magnitude, negative, unit shr 1)
   else:

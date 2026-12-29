@@ -357,8 +357,8 @@ proc emit*[T: Sample](
   ## first: the standard gives no rule for either. The palette is read from `data`, the bytes
   ## that `readChannels` had.
   ##
-  ## A channel is stored in one byte up to 8 bits and in two up to 16, the low one first,
-  ## extended by its sign or by zeros.
+  ## A channel is stored in one byte up to 8 bits, two up to 16 and four up to 31.
+  ## Multi-byte samples are little-endian, extended by their sign or by zeros.
   ##
   ## A component that no channel needs may have a plane of any sort. The first three are needed
   ## together when there is a transform.

@@ -333,7 +333,7 @@ J2kOutputChannel = object
   offset*: int64             ## Byte offset of this channel within one pixel.
   depth*: int64              ## Bits in the sample, including the sign bit when signed.
   signed*: bool              ## True when the sample is two's complement; otherwise it is zero-extended.
-  bytes*: int64 ## Stored width in bytes: 1 through 8 bits, 2 through 16, and 4 through 31.
+  bytes*: int64 ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, and 4 for up to 31.
                 ## Multi-byte samples are little-endian. A peek also describes the layout for refused
                 ## depths: 4 bytes for 32 bits and 8 bytes for 33 through 38.
   xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down: the spacing of its
