@@ -103,7 +103,6 @@ Outcome of a JPEG 2000 operation.
 ```nim fragment
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
-  j2fSampleDepth = "sample depths of more than 31 bits",
   j2fCprl = "CPRL packet order", j2fPoc = "packet order changes (POC)",
   j2fBypass = "selective arithmetic coding bypass (BYPASS)",
   j2fTermAll = "termination after every coding pass (TERMALL)",
@@ -333,9 +332,8 @@ J2kOutputChannel = object
   offset*: int64             ## Byte offset of this channel within one pixel.
   depth*: int64              ## Bits in the sample, including the sign bit when signed.
   signed*: bool              ## True when the sample is two's complement; otherwise it is zero-extended.
-  bytes*: int64 ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, and 4 for up to 31.
-                ## Multi-byte samples are little-endian. A peek also describes the layout for refused
-                ## depths: 4 bytes for 32 bits and 8 bytes for 33 through 38.
+  bytes*: int64 ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, 4 for up to 32,
+                ## and 8 for up to 38. Multi-byte samples are little-endian.
   xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down: the spacing of its
                             ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
                             ## its own; else each sample is written unchanged to all its pixels. A sample stands

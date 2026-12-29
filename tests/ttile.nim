@@ -278,12 +278,8 @@ proc hostileSources() =
       var sources = sound
       sources[at].component = component
       doAssert told(sources) == (j2InvalidRequest, j2fUnspecified), $component
-  for depth in [32'i64, high(int64)]:
-    var sources = sound
-    sources[1].depth = depth
-    doAssert told(sources) == (j2UnsupportedFeature, j2fSampleDepth), $depth
-  # Depths below 1 are for `pixelFormat` to refuse, and palette columns for `emit`.
-  for depth in [0'i64, low(int64)]:
+  # Depths are checked by `pixelFormat` and palette offsets by `emit`.
+  for depth in [0'i64, low(int64), 32, 38, high(int64)]:
     var sources = sound
     sources[1].depth = depth
     sources[2].column = high(int)

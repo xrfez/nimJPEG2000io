@@ -556,8 +556,13 @@ proc leftOutComponents() =
   for other in ["\x25\x01\x01", "\xA5\x01\x01", "\x10\x01\x01", "\x07\x01\x01"]:
     let got = file(stream([other, Grey8], packets), mapping([(1, -1)])).toBytes.decode
     doAssert got.r.ok and got.pixels == plain, got.r.describe
-  doAssert file(stream([Grey8, "\x1F\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode.r.feature ==
-    j2fSampleDepth
+  let deep =
+    file(stream([Grey8, "\x1F\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode
+  doAssert deep.r.ok and deep.r.info.pixelStride == 4, deep.r.describe
+  for i, value in plain:
+    let sample = (1'i64 shl 31) + int64(value) - 128
+    for b in 0 ..< 4:
+      doAssert deep.pixels[4 * i + b] == byte((sample shr (8 * b)) and 0xFF)
 
 proc manyChannels() =
   ## A small file with the most components a codestream may have as channels, all from its one

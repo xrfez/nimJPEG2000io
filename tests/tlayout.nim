@@ -4,11 +4,10 @@
 ## at a time, except four status checks whose failure the next step finds again. Also seen to fail
 ## with the reaches of the two wavelets swapped, with the memory of a tile charged by `plan`, with
 ## the precinct exponents of another resolution or axis, with the block's sides swapped, with a
-## region's height clipped by the image's spare width, with the side limits checked before the
-## region, with the side limits held against the region instead of the image, with the plan left unfilled on a side limit, with components of any spacing refused,
-## with the output's pixels taken for a component's samples, with its spacings swapped, with the
-## window left unclipped to the tile, and with a bad spacing let through by `tileComponent`. The test of spacings across `plan` and `pixels.refusal` was seen to
-## fail with the refusal of a spacing put back into `pixels.refusal`.
+## region's height clipped by the image's spare width, with side limits checked first or held
+## against the region, with the plan unfilled on a side limit, with a component taking the
+## output's pixels or swapped spacings, and with an unclipped window or bad spacing in `tileComponent`.
+## The spacing test fails if either `plan` or the writer's `refusal` rejects a spaced component.
 ## `testAllSpaced` and `testPixels` were seen to fail with the output left on the reference grid,
 ## and `testPixels` also with its reduction left out.
 ## The test of regions of interest was seen to fail without the refusal of a shift, without that of
@@ -26,6 +25,7 @@
 
 import std/[assertions, random]
 import nimJPEG2000io/[budget, channels, coding, grid, layout, pixels, tables, types]
+from nimJPEG2000io/output import refusal
 from nimJPEG2000io/tile import tileComponents
 from packetstreams import limitsOf
 
@@ -609,7 +609,7 @@ proc testSpacingsLetThrough() =
     var sources: seq[ChannelSource] = @[] # Every component is a channel.
     for i in 0 ..< canvas.components.len:
       sources.add ChannelSource(component: i, column: NoColumn)
-    let writeStatus = refusal(canvas.components, sources, named)
+    let writeStatus = refusal(canvas.components, sources, ctNone, named)
     doAssert planStatus == j2Ok and writeStatus == j2Ok, "Refused: " & $spacings
 
 proc testWidestSpacing() =

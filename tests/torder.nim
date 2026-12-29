@@ -353,7 +353,7 @@ block refusedStart:
     budget = workBudget(Ample)
     packet: PacketKey
     done: bool
-    feature = j2fSampleDepth
+    feature = j2fJpx
   doAssert next(progression, budget, packet, done) == j2Ok
   let before = progression
 
@@ -372,7 +372,7 @@ block refusedStart:
     "more levels than a tile-component can have"
   doAssert refusal(@[]) == j2InvalidRequest
   doAssert refusal(@[1'i64, -3, 1, 1]) == j2InvalidRequest, "a negative count"
-  doAssert feature == j2fSampleDepth, "only a refused order names a feature"
+  doAssert feature == j2fJpx, "only a refused order names a feature"
   doAssert refusal(precincts, order = progRpcl) == j2InvalidRequest,
     "RPCL needs positions, not a precinct count table"
   doAssert refusal(precincts, order = progPcrl) == j2InvalidRequest,
@@ -395,11 +395,11 @@ block refusals:
   var named: J2kFeature
   doAssert refusal(progCprl, named) == j2UnsupportedFeature
   doAssert named == j2fCprl
-  var feature = j2fSampleDepth
+  var feature = j2fJpx
   doAssert refusal(progLrcp, feature) == j2Ok
   doAssert refusal(progRpcl, feature) == j2Ok
   doAssert refusal(progPcrl, feature) == j2Ok
-  doAssert feature == j2fSampleDepth, "only a refused order names a feature"
+  doAssert feature == j2fJpx, "only a refused order names a feature"
 
 block unstarted:
   var progression: Progression

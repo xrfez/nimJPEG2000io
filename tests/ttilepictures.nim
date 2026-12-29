@@ -11,13 +11,13 @@
 ## `onlyPlanesAreHeld` with the rows of the output kept. `badTileStopsTheHelper` was seen to fail
 ## with the assertion of `check` (plannedtiles.nim) taken out, and with the call of `check` here.
 
-import std/[algorithm, assertions, importutils, math, strutils]
+import std/[algorithm, assertions, importutils, math, sequtils, strutils]
 import nimJPEG2000io
-import nimJPEG2000io/[budget, channels, coding, packets, parts, segments, types]
+import nimJPEG2000io/[budget, channels, coding, packets, parts, segments, tables, types]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 import refpics
 import plannedtiles
-from blockencoder import Source, encode, bytes
+from blockencoder import Source, WrongSymbol, encode, bytes
 from decoding import be, box, decode, segment, TilePart, toBytes
 from packetwriter import FirstLengthBits, lengthCode, packed, passCode
 from peeking import file, siz
@@ -366,7 +366,9 @@ proc noisyWavelet() =
     doAssert got.pixels == expected.toBytes,
       $got.r.info.outputChannels[0].depth & "-bit 9/7"
 
-proc widePacket(samples: seq[int64], bandPlanes: int): string =
+proc widePacket(
+    samples: seq[int64], bandPlanes: int, band = LL, wrong = WrongSymbol()
+): string =
   ## One block in one LL packet, with up to 37 magnitude planes.
   var magnitude = 0'i64
   for value in samples:
@@ -378,8 +380,13 @@ proc widePacket(samples: seq[int64], bandPlanes: int): string =
     while magnitude != 0:
       inc planes
       magnitude = magnitude shr 1
-    let blockData =
-      encode(Source(width: samples.len, height: 1, values: samples), planes).bytes
+    let source = Source(width: samples.len, height: 1, band: band, values: samples)
+    let style =
+      if wrong.plane == 0:
+        Style()
+      else:
+        Style(coding: CodingParams(blockFlags: {flagSegmentation}))
+    let blockData = encode(source, planes, style, wrong).bytes
     let passes = 3 * planes - 2
     var lengthBits = FirstLengthBits
     let bits =
@@ -390,6 +397,23 @@ proc widePacket(samples: seq[int64], bandPlanes: int): string =
     for b in blockData:
       result.add char(b)
 
+func wideHeader(
+    width: int,
+    components: seq[string],
+    exponent: int,
+    lossy, transformed: bool,
+    levels = 0,
+    tileWidth = width,
+): string =
+  let styles = if lossy: 2 else: 1
+  let bands = 1 + 3 * levels
+  let quant = "\xFF\x5C" & be(3 + bands * styles, 2) & (if lossy: "\xE2" else: "\xE0")
+  let step = be(exponent shl (if lossy: 11 else: 3), styles)
+  let coding =
+    "\xFF\x52\0\x0C\0\0\0\1" & be(ord(transformed), 1) & be(levels, 1) & "\4\4\0" &
+    be(ord(not lossy), 1)
+  siz(width, 1, components, tileWidth = tileWidth) & quant & repeat(step, bands) & coding
+
 proc wideStream(
     components: seq[string],
     samples: openArray[seq[int64]],
@@ -399,16 +423,10 @@ proc wideStream(
 ): string =
   ## Without wavelet levels the planes are the samples. 9/7 uses a step of 1 when the
   ## exponent equals the precision, and restores the midpoint before rounding.
-  let quant = if lossy: "\xFF\x5C\0\5\xE2" else: "\xFF\x5C\0\4\xE0"
-  let step = be(exponent shl (if lossy: 11 else: 3), if lossy: 2 else: 1)
-  let coding =
-    "\xFF\x52\0\x0C\0\0\0\1" & be(ord(transformed), 1) & "\0\4\4\0" &
-    be(ord(not lossy), 1)
   var tile = TilePart(count: 1)
   for values in samples:
     tile.packets.add widePacket(values, exponent + 6)
-  result =
-    siz(samples[0].len, 1, components) & quant & step & coding & tile.segment &
+  wideHeader(samples[0].len, components, exponent, lossy, transformed) & tile.segment &
     "\xFF\xD9"
 
 proc deepSamples() =
@@ -462,12 +480,12 @@ proc deepClipping() =
 
 proc deepChannels() =
   let stream = wideStream(
-    @["\7\1\1", "\x97\2\1", "\x17\2\1", "\x17\1\1"],
+    @["\7\1\1", "\x8F\2\1", "\x1F\2\1", "\x25\1\1"],
     [
       @[-127'i64, -25, 0, 127],
-      @[-500_000'i64, 700_000],
+      @[-32_000'i64, 32_000],
       @[0'i64, 0x765432],
-      @[-0x800000'i64, -1, 0, 0x7FFFFF],
+      @[-0x1FFFFFFFFF'i64, -1, 0, 0x1FFFFFFFFF],
     ],
   )
   let header = box("ihdr", be(1, 4) & be(4, 4) & "\0\4\xFF\7\0\0")
@@ -477,27 +495,214 @@ proc deepChannels() =
   )
   let wrapped = file(colour & definitions, stream, header = header).toBytes
   let got = decode(wrapped)
-  doAssert got.r.ok and got.r.info.pixelStride == 13, got.r.describe
+  doAssert got.r.ok and got.r.info.pixelStride == 15, got.r.describe
   doAssert got.r.info.colourSpaces[0].kind == j2cSycc
   doAssert got.r.info.channels[^1] == J2kChannel(index: 3, kind: j2chOpacity)
   var want: string
   for i, luma in [1'i64, 103, 128, 255]:
     want.add littleBytes(luma, 1)
-    want.add littleBytes([-500_000'i64, 700_000][i div 2])
-    want.add littleBytes([0x800000'i64, 0xF65432][i div 2])
-    want.add littleBytes([0'i64, 0x7FFFFF, 0x800000, 0xFFFFFF][i])
+    want.add littleBytes([-32_000'i64, 32_000][i div 2], 2)
+    want.add littleBytes([0x80000000'i64, 0x80765432][i div 2])
+    want.add littleBytes([1'i64, 0x1FFFFFFFFF, 0x2000000000, 0x3FFFFFFFFF][i], 8)
   doAssert got.pixels == want.toBytes
   let region = J2kOptions(region: J2kRect(x: 1, width: 2, height: 1))
   let part = decode(wrapped, region)
-  doAssert part.r.ok and part.pixels == want[13 ..< 39].toBytes
+  doAssert part.r.ok and part.pixels == want[15 ..< 45].toBytes
 
-  for depth in [32, 38]:
-    let over = wideStream(@[be(depth - 1, 1) & "\1\1"], [@[1'i64]])
-    let refused = decode(over.toBytes)
-    doAssert refused.r.status == j2UnsupportedFeature and
-      refused.r.feature == j2fSampleDepth
-    doAssert refused.r.written == 0
-    doAssert outputSize(refused.r.info) == (if depth == 32: 4 else: 8)
+proc forward53(row: array[8, int64]): tuple[low, high: seq[int64]] =
+  ## T.800 F-3 and F-4 on a row starting at an even position.
+  result.high = newSeq[int64](4)
+  result.low = newSeq[int64](4)
+  for i in 0 ..< 4:
+    result.high[i] = row[2 * i + 1] - ((row[2 * i] + row[min(2 * i + 2, 6)]) shr 1)
+  for i in 0 ..< 4:
+    result.low[i] =
+      row[2 * i] + ((result.high[max(i - 1, 0)] + result.high[i] + 2) shr 2)
+
+func constant97(low, high: float64): array[2, float64] =
+  ## F-7 through F-11. Equal coefficients in each half give two equal neighbours
+  ## at every lift, also where the boundary reflects them.
+  var
+    even = low * 1.230174104914001
+    odd = high / 1.230174104914001
+  even -= 0.443506852043971 * (2 * odd)
+  odd -= 0.882911075530934 * (2 * even)
+  even += 0.052980118572961 * (2 * odd)
+  odd += 1.586134342059924 * (2 * even)
+  [even, odd]
+
+func stored(sample: float64, depth: int, signed: bool): int64 =
+  let half = 1'i64 shl (depth - 1)
+  let rounded = int64(round(sample))
+  clamp(rounded, -half, half - 1) + (if signed: 0'i64 else: half)
+
+proc checkDepthStream(data, full, low: string, width, size, channels: int) =
+  let stride = size * channels
+  for reduce in 0 .. ord(low.len != 0):
+    let pixels = if reduce == 0: full else: low
+    for region in [J2kRect(), J2kRect(x: width div 2 - 2, width: 4, height: 1)]:
+      let options = J2kOptions(reduce: reduce, region: region)
+      let got = decode(data.toBytes, options)
+      doAssert got.r.ok, got.r.describe
+      let outRect = got.r.info.output
+      let start = int(outRect.x) * stride
+      let stop = start + int(outRect.width) * stride
+      doAssert got.r.info.pixelStride == stride and
+        outputSize(got.r.info, options) == stop - start
+      doAssert got.pixels == pixels[start ..< stop].toBytes
+
+proc reversibleDepth(depth: int, signed, rgb: bool, tiles: int) =
+  let
+    spread = 1'i64 shl (depth - 3)
+    size = if depth == 32: 4 else: 8
+    shift =
+      if signed:
+        0'i64
+      else:
+        4 * spread
+    component = char(depth - 1 + 128 * ord(signed)) & "\1\1"
+    channels = if rgb: 3 else: 1
+    source = [-spread, 7'i64, spread - 1, -23, spread div 2, -spread div 3, 1, 95]
+  var
+    data =
+      wideHeader(tiles * 8, sequtils.repeat(component, channels), 31, false, rgb, 1, 8)
+    full, reduced: string
+  for t in 0 ..< tiles:
+    var coded, low: array[3, array[8, int64]]
+    var base = source
+    if t == 1:
+      base.reverse()
+    for x, sample in base:
+      let r = sample
+      let g = base[7 - x]
+      let b = base[(x + 2) mod 8]
+      coded[0][x] =
+        if rgb:
+          (r + 2 * g + b) shr 2
+        else:
+          r
+      coded[1][x] = b - g
+      coded[2][x] = r - g
+      for v in (if rgb: @[r, g, b] else: @[r]):
+        full.add littleBytes(v + shift, size)
+    var ll, hl: string
+    for c in 0 ..< channels:
+      let bands = forward53(coded[c])
+      ll.add widePacket(bands.low, 37)
+      hl.add widePacket(bands.high, 37, HL)
+      for x, sample in bands.low:
+        low[c][x] = sample
+    for x in 0 ..< 4:
+      if rgb:
+        let g = low[0][x] - ((low[1][x] + low[2][x]) shr 2)
+        for sample in [g + low[2][x], g, g + low[1][x]]:
+          let centered = clamp(sample, -4 * spread, 4 * spread - 1)
+          reduced.add littleBytes(centered + shift, size)
+      else:
+        reduced.add littleBytes(low[0][x] + shift, size)
+    data.add TilePart(tile: t, count: 1, packets: ll & hl).segment
+  checkDepthStream(data & "\xFF\xD9", full, reduced, tiles * 8, size, channels)
+
+proc irreversibleDepth(depth: int, signed, rgb, leveled: bool) =
+  let
+    width = if leveled: 8 else: 4
+    size = if depth == 32: 4 else: 8
+    delta = float64(1'i64 shl (depth - 31))
+    component = char(depth - 1 + 128 * ord(signed)) & "\1\1"
+    channels = if rgb: 3 else: 1
+  var data = wideHeader(
+    2 * width, sequtils.repeat(component, channels), 31, true, rgb, ord(leveled), width
+  )
+  var full, reduced: string
+  for t in 0 .. 1:
+    let sign = if t == 0: 1'i64 else: -1'i64
+    var ll, hl: string
+    var low: array[3, float64]
+    var row: array[3, array[2, float64]]
+    for c, coeff in [311_256_021'i64, 48_191_331, -68_251_932]:
+      if c < channels:
+        let l = sign * coeff
+        let h = sign * (coeff div 5)
+        ll.add widePacket(repeat(l, 4), 37)
+        if leveled:
+          hl.add widePacket(repeat(h, 4), 37, HL)
+        low[c] =
+          (float64(coeff) + (if coeff < 0: -0.5 else: 0.5)) * float64(sign) * delta
+        let high = (float64(h) + (if h < 0: -0.5 else: 0.5)) * (2 * delta)
+        row[c] =
+          if leveled:
+            constant97(low[c], high)
+          else:
+            [low[c], low[c]]
+    template addPixel(dst: var string, y, cb, cr: float64) =
+      if rgb:
+        for value in [y + 1.402 * cr, y - 0.34413 * cb - 0.71414 * cr, y + 1.772 * cb]:
+          dst.add littleBytes(stored(value, depth, signed), size)
+      else:
+        dst.add littleBytes(stored(y, depth, signed), size)
+
+    for x in 0 ..< width:
+      let k = x mod 2
+      addPixel(full, row[0][k], row[1][k], row[2][k])
+    if leveled:
+      for _ in 0 ..< 4:
+        addPixel(reduced, low[0], low[1], low[2])
+    data.add TilePart(tile: t, count: 1, packets: ll & hl).segment
+  checkDepthStream(data & "\xFF\xD9", full, reduced, 2 * width, size, channels)
+
+proc lastDepths() =
+  ## The old depth refusal stopped these streams before their tiles.
+  for depth in [32, 33, 37, 38]:
+    for signed in [false, true]:
+      for rgb in [false, true]:
+        for tiles in [1, 2]:
+          reversibleDepth(depth, signed, rgb, tiles)
+        for leveled in [false, true]:
+          irreversibleDepth(depth, signed, rgb, leveled)
+
+proc minimum38() =
+  ## E-2 limits Mb to 37. A single reversible coefficient stops one short of
+  ## -2^37, but the RCT can reconstruct it, or go below it and trigger clipping.
+  const
+    Least = -(1'i64 shl 37)
+    Most = -Least - 1
+  for signed in [false, true]:
+    let component = char(37 + 128 * ord(signed)) & "\1\1"
+    let shift =
+      if signed:
+        0'i64
+      else:
+        -Least
+    let grey = wideStream(@[component], [@[Least + 1, Most]])
+    let got = decode(grey.toBytes)
+    doAssert got.r.ok, got.r.describe
+    doAssert got.pixels ==
+      (littleBytes(Least + 1 + shift, 8) & littleBytes(Most + shift, 8)).toBytes
+    let rgb = wideStream(
+      sequtils.repeat(component, 3),
+      [@[Least + 1, Least + 1], @[2'i64, 4], @[2'i64, 4]],
+      transformed = true,
+    )
+    let transformed = decode(rgb.toBytes)
+    doAssert transformed.r.ok, transformed.r.describe
+    var expected: string
+    for value in [Least + 2, Least, Least + 2, Least + 3, Least, Least + 3]:
+      expected.add littleBytes(value + shift, 8)
+    doAssert transformed.pixels == expected.toBytes
+
+proc damaged38() =
+  for lossy in [false, true]:
+    let header = wideHeader(2, @["\xA5\1\1"], 31, lossy, false)
+    let samples = @[711_643_019'i64, -327_821_311]
+    let plain = decode(wideStream(@["\xA5\1\1"], [samples], lossy = lossy).toBytes)
+    doAssert plain.r.ok, plain.r.describe
+    let broken = widePacket(samples, 37, wrong = WrongSymbol(plane: 3, symbol: 0))
+    let tile = TilePart(count: 1, packets: broken).segment
+    let data = header[0 .. ^3] & "\x20" & header[^1] & tile & "\xFF\xD9"
+    let partial = decode(data.toBytes)
+    doAssert partial.r.status == j2DamagedData and partial.r.written == 16,
+      partial.r.describe
+    doAssert partial.pixels != plain.pixels and partial.pixels != newSeq[byte](16)
 
 proc main() =
   wideOpenJpeg()
@@ -505,6 +710,9 @@ proc main() =
   deepSamples()
   deepClipping()
   deepChannels()
+  lastDepths()
+  minimum38()
+  damaged38()
   badTileStopsTheHelper()
   tileToPixels()
   channelsOfTheRequest()

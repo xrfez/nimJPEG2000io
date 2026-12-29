@@ -187,13 +187,7 @@ proc plainBytes*[T](picture: Picture, output: Rect, sample: typedesc[T]): seq[by
               stored(sampleAt(T, sx, sy, c, component), component)
           if source.column != NoColumn:
             value = picture.column(source, value)
-        let size =
-          if source.depth <= 8:
-            1
-          elif source.depth <= 16:
-            2
-          else:
-            4
+        let size = [1, 2, 4, 4, 8][(source.depth - 1) div 8]
         for i in 0 ..< size:
           result.add byte((value shr (8 * i)) and 0xFF)
 

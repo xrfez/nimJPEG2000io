@@ -162,9 +162,7 @@ proc tellChannels(
       info.paletteEntries = made.channels.palette.entries
       break
 
-proc layOutPixels(
-    made: var Prepared, info: var J2kInfo, feature: var J2kFeature
-): J2kStatus =
+proc layOutPixels(made: var Prepared, info: var J2kInfo): J2kStatus =
   ## Works out where the channels lie in the caller's buffer, also for a picture that was
   ## refused or a request that was not valid: that has an output of no pixels.
   # `pixelFormat` charges the list the layout keeps. This is the one the caller gets.
@@ -176,8 +174,6 @@ proc layOutPixels(
     )
     if result == j2Ok and made.format.totalBytes > int64(high(int)):
       result = j2LimitReached # On a 32-bit computer no buffer is that long.
-    if result == j2Ok:
-      result = refusal(made.canvas.components, made.channels.sources, feature)
   if made.format.channels.len > 0:
     info.outputChannels = made.format.channels
     info.pixelStride = made.format.pixelStride
@@ -202,7 +198,7 @@ proc planRequest(
     # The main header ended early, which has been noted: nothing says how the tiles are coded.
     made.plan = Plan()
   r.info.output = made.plan.output.rect
-  let pixels = made.layOutPixels(r.info, feature)
+  let pixels = made.layOutPixels(r.info)
   if standing == j2Ok:
     standing = pixels
   if r.ok:

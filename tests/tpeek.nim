@@ -174,7 +174,7 @@ proc paletteColumns() =
   doAssert wideInfo.outputChannels[1].bytes == 4 and
     wideInfo.outputChannels[2].offset == 5
   let deep = box("pclr", "\x00\x01\x03\x07\x1F\x07" & "\1\2\3\4\5\6")
-  file(GreyColour & deep & mapping).expect(j2UnsupportedFeature, j2fSampleDepth)
+  file(GreyColour & deep & mapping).expect(j2Ok)
   # A mapping without a palette: the one component for two channels.
   let twice = box("cmap", "\0\0\0\0" & "\0\0\0\0")
   let mapped = file(GreyColour & twice).expect(j2Ok).info
@@ -295,13 +295,11 @@ proc orderOfFaults() =
   )
   # Pixels, output, tiles, and last that there are several.
   let two = siz(2, 9, @[Deep], tileWidth = 1).stream
-  file(opacity, two).expect(j2UnsupportedFeature, j2fSampleDepth)
+  file(opacity, two).expect(j2CutData)
   let deep = siz(1, 9, @[Deep]).stream
-  file(opacity, deep).expect(j2UnsupportedFeature, j2fSampleDepth)
+  file(opacity, deep).expect(j2Ok)
   let transformed = Coding[0 .. 7] & "\x01" & Coding[9 .. ^1]
-  (siz(1, 9, @[Deep]) & Quant & transformed & Tile).expect(
-    j2UnsupportedFeature, j2fSampleDepth
-  )
+  (siz(1, 9, @[Deep]) & Quant & transformed & Tile).expect(j2BadHeader)
   let layered = Coding[0 .. 6] & "\x02" & transformed[8 .. ^1]
   (siz(1, 9, @[Grey8]) & Quant & layered & Tile).expect(j2BadHeader)
   let onlyLayers = Coding[0 .. 6] & "\x02" & Coding[8 .. ^1]
@@ -314,11 +312,11 @@ proc orderOfFaults() =
   let cut = Example[0 .. ^9]
   let half = cut.expect(j2CutData)
   doAssert outputSize(half.info) == 9 and half.info.output.height == 9
-  deep[0 .. ^9].expect(j2UnsupportedFeature, j2fSampleDepth)
+  deep[0 .. ^9].expect(j2CutData)
   cut.expect(j2InvalidRequest, options = J2kOptions(reduce: 2))
   let junk = (Example[0 .. ^3] & "junk").expect(j2BadHeader)
   doAssert outputSize(junk.info) == 9
-  (deep[0 .. ^3] & "junk").expect(j2UnsupportedFeature, j2fSampleDepth)
+  (deep[0 .. ^3] & "junk").expect(j2BadHeader)
   # The second tile is not there. That comes last too, also beside a spaced channel.
   tiled.stream.expect(j2CutData)
   siz(2, 9, @[Grey8, "\x07\x02\x01"], tileWidth = 1).stream.expect(j2CutData)

@@ -6,13 +6,13 @@ is `tests/fixtures/rgb53.jp2`.
 ```nim
 import nimJPEG2000io
 
-proc sample(pixels: openArray[byte], at: int, channel: J2kOutputChannel): int =
+proc sample(pixels: openArray[byte], at: int, channel: J2kOutputChannel): int64 =
   ## The sample that starts at byte `at`: low byte first, two's complement when signed.
-  for i in 0 ..< int(channel.bytes):
-    result = result or (int(pixels[at + i]) shl (8 * i))
-  let bits = 8 * int(channel.bytes)
-  if channel.signed and (result and (1 shl (bits - 1))) != 0:
-    result -= 1 shl bits
+  let last = int(channel.bytes) - 1
+  if channel.signed and pixels[at + last] >= 128:
+    result = -1
+  for i in countdown(last, 0):
+    result = (result shl 8) or int64(pixels[at + i])
 
 let data = readFile("photo.jp2")
 let peek = peekJ2k(data.toOpenArrayByte(0, data.high))
@@ -42,7 +42,7 @@ for channel in info.outputChannels:
 `pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
 `info.outputChannels`: for the file above R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,
 whether it is `signed`, and how many `bytes` it takes. Samples through 8 bits take one byte, those through
-16 bits take two, and those through 31 bits take four. Multi-byte samples are little-endian. Signed
+16 bits take two, those through 32 bits take four, and those through 38 bits take eight. Multi-byte samples are little-endian. Signed
 samples are sign-extended and unsigned samples are zero-extended. An unsigned 12-bit sample runs
 from 0 to 4095.
 

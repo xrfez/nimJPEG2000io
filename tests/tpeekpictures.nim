@@ -230,7 +230,11 @@ proc paletteHeaders() =
     TwoEntries = box("pclr", "\0\2\1\7ab")
     ThreeEntries = box("pclr", "\0\3\1\7xyz")
     WideEntry = box("pclr", "\0\1\1\x93\xFA\xBC\xDE")
-    DeepEntry = box("pclr", "\0\1\1\x1Fabcd")
+    DeepEntry = box(
+      "pclr",
+      "\0\1\3\x1F\xA0\x25" & "\xFE\xDC\xBA\x98" & "\xFF\0\0\0\1" & "\xDF\xFD\xFC\xFB\xFA",
+    )
+    DeepMapping = box("cmap", "\0\0\0\0" & "\0\0\1\0" & "\0\0\1\1" & "\0\0\1\2")
     Direct = box("cmap", "\0\0\0\0")
     Mixed = box("cmap", "\0\0\0\0\0\0\1\0")
     Common = GreyColour & TwoEntries & Mixed
@@ -249,24 +253,33 @@ proc paletteHeaders() =
     ("JPX replacement", Jpx & box("jpch", ThreeEntries), 3'i64, j2Ok),
     ("20-bit column", file(GreyColour & WideEntry & Mixed), 1'i64, j2Ok),
     (
-      "unsupported depth",
-      file(GreyColour & DeepEntry & Mixed),
+      "32-, 33- and 38-bit columns",
+      file(GreyColour & DeepEntry & DeepMapping),
       1'i64,
-      j2UnsupportedFeature,
+      j2Ok,
     ),
   ]:
-    let feature = if status == j2UnsupportedFeature: j2fSampleDepth else: j2fUnspecified
-    let peek = data.expect(status, feature)
+    let peek = data.expect(status)
     doAssert peek.info.paletteEntries == count, label & " peek palette entries"
     var pixels = newSeq[byte](outputSize(peek.info))
     let decoded = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
-    doAssert decoded.status == status and decoded.feature == feature,
+    doAssert decoded.status == status and decoded.feature == j2fUnspecified,
       label & ": " & decoded.describe
     doAssert decoded.info.paletteEntries == count, label & " decode palette entries"
     if label == "20-bit column":
       doAssert peek.info.pixelStride == 5 and decoded.written == 45
       for at in countup(1, pixels.high, 5):
         doAssert pixels[at .. at + 3] == @[0xDE'u8, 0xBC, 0xFA, 0xFF]
+
+    if label == "32-, 33- and 38-bit columns":
+      # An incorrect four-byte load for the five-byte file values changes these bytes.
+      const expected = [
+        0x98'u8, 0xBA, 0xDC, 0xFE, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFA, 0xFB, 0xFC,
+        0xFD, 0x1F, 0, 0, 0,
+      ]
+      doAssert peek.info.pixelStride == 21 and decoded.written == 189
+      for at in countup(1, pixels.high, 21):
+        doAssert pixels[at .. at + 19] == @expected
 
   let invalid = J2kOptions(reduce: 2)
   let refused = Jpx.expect(j2InvalidRequest, options = invalid)

@@ -27,8 +27,6 @@ type
   J2kFeature* = enum
     ## Feature named when a decoder cannot handle it.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
-    # Image geometry (T.800 A.5.1).
-    j2fSampleDepth = "sample depths of more than 31 bits"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fCprl = "CPRL packet order"
     j2fPoc = "packet order changes (POC)"
@@ -208,9 +206,8 @@ type
     signed*: bool
       ## True when the sample is two's complement; otherwise it is zero-extended.
     bytes*: int64
-      ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, and 4 for up to 31.
-      ## Multi-byte samples are little-endian. A peek also describes the layout for refused
-      ## depths: 4 bytes for 32 bits and 8 bytes for 33 through 38.
+      ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, 4 for up to 32,
+      ## and 8 for up to 38. Multi-byte samples are little-endian.
     xRepeat*, yRepeat*: int64
       ## Pixels that one sample of this channel covers, across and down: the spacing of its
       ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of

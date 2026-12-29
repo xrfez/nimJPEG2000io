@@ -1071,11 +1071,11 @@ block refusals:
     doAssert refusal(CodingParams(blockCoder: coder), feature) == j2UnsupportedFeature,
       $coder
     doAssert feature == j2fHighThroughput, $coder
-  var feature = j2fSampleDepth
+  var feature = j2fJpx
   doAssert refusal(
     CodingParams(blockFlags: {low(BlockFlag) .. high(BlockFlag)}), feature
   ) == j2Ok
-  doAssert feature == j2fSampleDepth, "only a refused style names a feature"
+  doAssert feature == j2fJpx, "only a refused style names a feature"
 
 block predictable_termination:
   # It binds the encoder's last bytes only (T.800 D.4.2): the block decodes as any other.

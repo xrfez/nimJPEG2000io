@@ -20,7 +20,7 @@ func siz*(
     be(components.len, 2) & components.join
 
 const
-  Deep* = "\x1F\x01\x01" ## 32 bits, which are refused.
+  Deep* = "\x1F\x01\x01" ## An unsigned component of 32 bits.
   Header* = box("ihdr", be(9, 4) & be(1, 4) & "\x00\x01\x07\x07\x00\x00")
     ## The ihdr box of a JP2 file around `Example`.
   GreyColour* = box("colr", "\x01\x00\x00" & be(17, 4))

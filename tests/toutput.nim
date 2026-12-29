@@ -192,13 +192,7 @@ func plainValue(sample: float64, c: Component): int64 =
 func addPlain[T](bytes: var seq[byte], sample: T, c: Component) =
   ## The plain writer that `emit` is compared with: one sample, the low byte first.
   let value = plainValue(sample, c)
-  let size =
-    if c.precision <= 8:
-      1
-    elif c.precision <= 16:
-      2
-    else:
-      4
+  let size = [1, 2, 4, 4, 8][(c.precision - 1) div 8]
   for i in 0 ..< size:
     bytes.add byte((value shr (8 * i)) and 0xFF)
 
@@ -332,7 +326,8 @@ proc checkDepth(T: typedesc, c: Component) =
       $T & " in " & $count & " channels of " & $c
 
 proc testDepths() =
-  for depth in 1'i64 .. 31:
+  # Four-byte stores and a retained float bias both failed at eight-byte depths.
+  for depth in 1'i64 .. 38:
     for signed in [false, true]:
       checkDepth(int64, component(depth, signed))
       checkDepth(float64, component(depth, signed))
@@ -379,15 +374,16 @@ proc testSideBySide() =
   let whole =
     [@[0'i64, 999, -999, 1], @[-2'i64, 9999, -9999, 0x123], @[0'i64, 99, -99, -15]]
   doAssert rowOf(whole, components) == @expected
-  let wide = [component(8), component(24, signed = true), component(5)]
-  doAssert rowOf(whole, wide) == plainRow(whole, wide)
   var real: seq[seq[float64]] = @[]
   for samples in whole:
     real.add @[]
     for sample in samples:
       real[^1].add float64(sample)
   doAssert rowOf(real, components) == @expected
-  doAssert rowOf(real, wide) == plainRow(real, wide)
+  for (middle, last) in [(24, 5), (38, 32)]:
+    let wide = [component(8), component(middle, signed = true), component(last)]
+    doAssert rowOf(whole, wide) == plainRow(whole, wide)
+    doAssert rowOf(real, wide) == plainRow(real, wide)
 
 func sampleAt(x, y: int64, channel: int): int64 =
   ## Different for neighbours in every direction, and never `Canary` once shifted.
@@ -728,8 +724,6 @@ proc refused(
 
 proc testRefusals() =
   let
-    deep = component(32)
-    deepest = component(38, signed = true)
     twelve = component(12)
     signed = component(8, signed = true)
     wide = Component(dx: 2, dy: 1, precision: 8)
@@ -737,12 +731,7 @@ proc testRefusals() =
     g = grey()
   # Legal, and named.
   for (components, transform, name) in [
-    (@[deep], ctNone, j2fSampleDepth),
-    (@[deep, deep, deep], ctReversible, j2fSampleDepth),
-    (@[g, g, g, deepest], ctReversible, j2fSampleDepth),
-    (@[g, deep, g], ctNone, j2fSampleDepth),
-    (@[g, g, g], ctPart1, j2fPart2AnnexA),
-    (@[g, g, g], ctPart2, j2fPart2AnnexJ),
+    (@[g, g, g], ctPart1, j2fPart2AnnexA), (@[g, g, g], ctPart2, j2fPart2AnnexJ)
   ]:
     doAssert refused(components, transform, j2UnsupportedFeature) == name
     doAssert name in OutputUnsupportedFeatures

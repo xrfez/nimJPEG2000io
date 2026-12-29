@@ -74,7 +74,7 @@ proc testWidest() =
     widest.check(output, scratch)
 
 proc testDepths() =
-  ## Channels of one, two and four bytes and of either sign, spaced in turn.
+  ## Using four-byte placement, packing or repetition for eight-byte samples failed here.
   var scratch: RowScratch
   let whole = rect(1, 0, 40, 5)
   for components in [
@@ -84,6 +84,13 @@ proc testDepths() =
     @[component(1, 1, 1), component(2, 2, 5, true), component(3, 3, 8)], # All in one.
     @[component(1, 1, 8), component(2, 2, 24, true)],
     @[component(1, 1, 17), component(2, 2, 24, true), component(3, 1, 31)],
+    @[
+      component(1, 1, 8),
+      component(2, 2, 16),
+      component(3, 1, 32),
+      component(2, 1, 38, true),
+    ],
+    @[component(1, 1, 33), component(2, 2, 37, true), component(3, 1, 38)],
     @[
       component(1, 1),
       component(2, 2),

@@ -4,9 +4,8 @@
 import std/endians
 import ./[channels, types]
 
-const
-  IndexBytes* = sizeof(uint16) ## Bytes of an index in a row of them, the low one first.
-  MaxLookedUp = 31 ## Bits of the deepest column that `lookUpRow` reads.
+const IndexBytes* = sizeof(uint16)
+  ## Bytes of an index in a row of them, the low one first.
 
 func valueBytes(source: ChannelSource): int64 =
   ## The whole bytes that a value of a column takes. Only for a depth of 1 to 38.
@@ -23,9 +22,9 @@ func fits*(palette: Palette, dataLen: int): bool {.raises: [].} =
       palette.entries <= values.len div palette.entryBytes
 
 func fits*(source: ChannelSource, palette: Palette): bool {.raises: [].} =
-  ## Tells whether `lookUpRow` can read the column that `source` names: a depth of 1 to 31,
+  ## Tells whether `lookUpRow` can read the column that `source` names: a depth of 1 to 38,
   ## and all its bytes inside each entry. Any numbers can be asked about.
-  if source.depth < 1 or source.depth > MaxLookedUp or palette.entryBytes < 0:
+  if source.depth notin 1 .. 38 or palette.entryBytes < 0:
     result = false
   else:
     result =
@@ -45,7 +44,7 @@ proc lookUp(
   let mask = high(Stored) shr (8 * sizeof(Stored) - int(source.depth))
   let sign = Stored(
     if source.signed:
-      1 shl (source.depth - 1)
+      1'u64 shl (source.depth - 1)
     else:
       0
   )
@@ -63,16 +62,22 @@ proc lookUp(
       padded =
         uint32(values[at]) shl 16 or uint32(values[at + 1]) shl 8 or
         uint32(values[at + 2])
-    else:
+    elif inputBytes == 4:
       bigEndian32(addr padded, addr values[at])
+    else:
+      var lowBytes: uint32
+      bigEndian32(addr lowBytes, addr values[at + 1])
+      padded = uint64(values[at]) shl 32 or uint64(lowBytes)
     # The value lies in the low bits. Taking the sign bit away twice extends it.
     let value = ((padded and mask) xor sign) - sign
     when Stored is byte:
       bytes[i * step] = value
     elif Stored is uint16:
       littleEndian16(addr bytes[i * step], addr value)
-    else:
+    elif Stored is uint32:
       littleEndian32(addr bytes[i * step], addr value)
+    else:
+      littleEndian64(addr bytes[i * step], addr value)
   {.pop.}
 
 proc lookUpRow*(
@@ -83,8 +88,9 @@ proc lookUpRow*(
     step: int,
 ) {.raises: [].} =
   ## Writes the value that each of `indices` selects from the column of `source`, one every
-  ## `step` bytes from the start of `bytes`: little-endian, in one byte for a depth up to 8,
-  ## in two up to 16, and in four up to 31, extended by its sign or by zeros.
+  ## `step` bytes from the start of `bytes`. A value takes one byte up to 8 bits,
+  ## two up to 16, four up to 32 and eight up to 38. Multi-byte values are little-endian,
+  ## extended by their sign or by zeros.
   ## `values` are those of the palette.
   ##
   ## The second half of a pair, and it checks nothing itself. Call it only when both `fits`
@@ -96,5 +102,7 @@ proc lookUpRow*(
     lookUp(uint16, 2, indices, values, entryBytes, source, bytes, step)
   elif source.depth <= 24:
     lookUp(uint32, 3, indices, values, entryBytes, source, bytes, step)
-  else:
+  elif source.depth <= 32:
     lookUp(uint32, 4, indices, values, entryBytes, source, bytes, step)
+  else:
+    lookUp(uint64, 5, indices, values, entryBytes, source, bytes, step)

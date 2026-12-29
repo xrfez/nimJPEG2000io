@@ -92,50 +92,48 @@ proc hugeClaims() =
     header = box("ihdr", be(side, 4) & be(side, 4) & "\x40\x00\x07\x07\x00\x00"),
   )
     .expect(j2CutData, options = little)
-  # All there, they are told and refused.
+  # All there, all channel widths are told.
   var components: seq[string]
   for _ in 0 ..< 16384:
     components.add Deep
   let whole = siz(1, 9, components).stream
-  doAssert whole.expect(j2UnsupportedFeature, j2fSampleDepth).info.pixelStride ==
-    4 * 16384
+  doAssert whole.expect(j2Ok).info.pixelStride == 4 * 16384
   whole.expect(j2LimitReached, options = little)
 
 proc wideOutput() =
-  # Four bytes per sample can exceed int32 without allocating the caller's buffer.
+  # Eight bytes per sample can exceed int32 without allocating the caller's buffer.
   const Width = 32768'i64
   const Height = 16385'i64
-  let data = siz(Width, Height, @["\x17\x01\x01"]).stream
+  let data = siz(Width, Height, @["\x25\x01\x01"]).stream
   let options = J2kOptions(maxSamples: Width * Height, maxBytes: 20_000)
   let info = data.expect(j2LimitReached, options = options).info
   var empty: array[0, byte]
   let decoded = decodeJ2k(data.toOpenArrayByte(0, data.high), empty, options)
   doAssert decoded.status == j2LimitReached and decoded.written == 0 and
     decoded.info == info
-  doAssert info.pixelStride == 4
+  doAssert info.pixelStride == 8
   when sizeof(int) >= 8:
-    doAssert outputSize(info, options) == Width * Height * 4
+    doAssert outputSize(info, options) == Width * Height * 8
   else:
     doAssert outputSize(info, options) == 0
 
 proc listsAreCharged() =
-  ## The least memory for a peek at many components is what its lists take, where a refusal
-  ## keeps the memory of a decode out of it.
+  ## A request with too many skipped resolutions still describes the channels.
   const Count = 2000
   var components: seq[string]
   for _ in 0 ..< Count:
     components.add Deep
   let data = siz(1, 9, components).stream
-  let enough = data.leastMemory
-  data.expect(
-    j2UnsupportedFeature, j2fSampleDepth, options = J2kOptions(maxBytes: enough)
+  let enough = least(
+    proc(memory: int64): bool =
+      data.peek(J2kOptions(maxBytes: memory, reduce: 2)).status != j2LimitReached
   )
-  # Kept: the canvas, the sources and the layout. Copied for the caller: the components, the
-  # channels and the output's channels.
+  data.expect(j2InvalidRequest, options = J2kOptions(maxBytes: enough, reduce: 2))
+  # The canvas and source lists, plus the components and channels returned to the caller.
   let lists =
     Count * (
       sizeof(Component) + sizeof(ChannelSource) + sizeof(J2kComponent) +
-      sizeof(J2kChannel) + 2 * sizeof(J2kOutputChannel)
+      sizeof(J2kChannel)
     )
   doAssert enough in lists .. lists + 1000, $enough & " instead of " & $lists
 
@@ -155,12 +153,27 @@ proc tileIsAddedToTheLists() =
 
 proc wideRowsAreCharged() =
   let narrow = siz(64, 9, @[Grey8, Grey8, Grey8]).stream
-  let deep = "\x17\1\1"
-  let wide = siz(64, 9, @[deep, deep, deep]).stream
-  let enough = wide.leastMemory
-  doAssert enough == narrow.leastMemory + 64 * 3 * (4 - 1)
-  wide.expect(j2Ok, options = J2kOptions(maxBytes: enough))
-  wide.expect(j2LimitReached, options = J2kOptions(maxBytes: enough - 1))
+  for (deep, size) in [("\x17\1\1", 4), ("\x25\1\1", 8)]:
+    let wide = siz(64, 9, @[deep, deep, deep]).stream
+    let enough = wide.leastMemory
+    doAssert enough == narrow.leastMemory + 64 * 3 * (size - 1)
+    wide.expect(j2Ok, options = J2kOptions(maxBytes: enough))
+    wide.expect(j2LimitReached, options = J2kOptions(maxBytes: enough - 1))
+
+  # With empty packets there are no block spans to add to the reported memory.
+  const
+    Deep = "\x25\1\1"
+    Cod = "\xFF\x52\0\x0C\0\0\0\1\0\0\4\4\0\1"
+    Qcd = "\xFF\x5C\0\4\xE0\xF8"
+  let tile = TilePart(count: 1, packets: "\0\0\0")
+  let data = siz(16, 1, @[Deep, Deep, Deep]) & Cod & Qcd & tile.segment & "\xFF\xD9"
+  let enough = data.leastMemory
+  let options = J2kOptions(maxBytes: enough)
+  let info = data.expect(j2Ok, options = options).info
+  doAssert info.pixelStride == 24 and outputSize(info) == 384
+  doAssert data.toBytes.decode(options).r.ok
+  doAssert data.toBytes.decode(J2kOptions(maxBytes: enough - 1)).r.status ==
+    j2LimitReached
 
 proc memoryOfOtherChannels() =
   ## The same of files whose channels are not their components: the lists are as long as the
@@ -299,11 +312,11 @@ proc stopInAPeek() =
   asked = 0
   last = 1
   data[0 .. ^9].expect(j2Stopped, options = options)
-  # Also when what the pixels refuse is told last.
+  # The same cancellation check for a 32-bit channel.
   asked = 0
   last = 1
   let deep = data.replace("\x07\x01\x01", Deep)
-  deep.expect(j2UnsupportedFeature, j2fSampleDepth)
+  deep.expect(j2Ok)
   deep.expect(j2Stopped, options = options)
   doAssert asked == 1
   # A tile that takes more than a step has one question behind it, and the last has none.
