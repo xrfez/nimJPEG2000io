@@ -5,9 +5,11 @@ import ./[budget, grid, layout, order, types]
 
 type
   Lattice = object
+    ## A precinct raster on the reference grid with its first position clipped to the tile.
     x, y, stepX, stepY, columns, count: int64
 
   Head = object
+    ## The next precinct on the reference grid. A new row starts again at the lattice's x.
     x, y, precinct, resolution, component: int64
 
   PositionWalk* = object
@@ -16,7 +18,8 @@ type
     heap: seq[Head]
     components, layers, layer: int64
 
-const GridWork = 32'i64 ## Work per component-resolution slot, including empty slots.
+# Covers deriving the reference-grid lattice and recording it, even for an empty slot.
+const GridWork = 32'i64
 
 func positionBytes*(slots: int64): int64 {.raises: [].} =
   ## Bytes of grids and heap for the given number of component-resolution slots in a tile.
@@ -93,6 +96,7 @@ proc seed(
   var precincts = 0'i64
   result = j2Ok
   for slot, grid in walk.grids:
+    # An insertion climbs at most log2(heap length + 1) levels, with one comparison per level.
     result = budget.charge(costWork, 8 + 4 * fastLog2(walk.heap.len + 1))
     if result == j2Ok:
       result = questions.askWhenDue(budget)
@@ -167,6 +171,7 @@ proc next*(
       last = walk.layer == walk.layers - 1
       advanceWork =
         if last:
+          # Sifting down compares the children and then the chosen child against the head.
           8 + 8 * fastLog2(walk.heap.len)
         else:
           0

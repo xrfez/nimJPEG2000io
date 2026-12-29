@@ -336,8 +336,9 @@ proc checkTiles*(
   ## - the records of `recordBytes`. The list of what the request needs is made here too;
   ## - what `packetMemory` counts: the list of blocks, and the tag trees and block states of the
   ##   largest precinct, or of all precincts when there are several layers. The table of the packet
-  ##   order is in that count, though it is given back before the planes are made. Each slot
-  ##   takes 8 bytes in LRCP and RLCP or 88 in RPCL, plus 8 bytes with several layers;
+  ##   order is in that count, though it is given back before the planes are made. For each
+  ##   component and resolution it takes 8 bytes in LRCP and RLCP or 88 in RPCL, plus 8 bytes
+  ##   with several layers;
   ## - the coefficients and the flags of one block, as the blocks of all components are decoded
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are

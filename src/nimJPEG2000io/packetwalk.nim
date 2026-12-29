@@ -20,9 +20,10 @@ proc openCounts(
     layers: uint16,
     budget: var Budget,
     walk: var Walk,
+    feature: var J2kFeature,
 ): J2kStatus =
   let slots = (levels + 1) * components.len
-  result = budget.charge(costWork, slots)
+  result = prepareCounts(walk.kind, slots, levels, budget, feature)
   if result == j2Ok:
     var
       table = newSeqOfCap[int64](slots)
@@ -39,7 +40,7 @@ proc openCounts(
         if layers > 1:
           walk.starts.add precincts
           precincts += count # `countPackets` has added them up before.
-    startCounted(walk.kind, table, levels + 1, layers, walk.order)
+    result = startCounted(walk.kind, table, levels + 1, layers, walk.order)
 
 func splitLastLayer(
     walk: var Walk, components: openArray[TileComponent], levels: int, layers: uint16
@@ -80,7 +81,7 @@ proc startWalk*(
   var fresh = Walk(kind: packets.progression)
   case packets.progression
   of progLrcp, progRlcp:
-    result = openCounts(components, levels, packets.layers, budget, fresh)
+    result = openCounts(components, levels, packets.layers, budget, fresh, feature)
     if result == j2Ok and packets.progression == progLrcp:
       fresh.splitLastLayer(components, levels, packets.layers)
   of progRpcl:

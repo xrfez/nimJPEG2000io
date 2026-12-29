@@ -209,9 +209,8 @@ block withinTheTile:
       feature: J2kFeature
       key: PacketKey
       done = false
-    doAssert initProgression(
-      progLrcp, newSeqWith(6, 1'i64), 1, 2, budget, progression, feature
-    ) == j2Ok
+    doAssert prepareCounts(progLrcp, 6, 1, budget, feature) == j2Ok
+    doAssert startCounted(progLrcp, newSeqWith(6, 1'i64), 2, 2, progression) == j2Ok
     progression.startWithin(change(v).bounds)
     while not done:
       doAssert progression.next(budget, key, done) == j2Ok

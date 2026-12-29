@@ -73,16 +73,37 @@ func startWithin*(progression: var Progression, bounds: PacketBounds) {.raises: 
   )
   progression.populated = false
 
-func linkEmpty(precincts: var openArray[int64]) =
+proc prepareCounts*(
+    order: ProgressionOrder,
+    slots, levels: int,
+    budget: var Budget,
+    feature: var J2kFeature,
+): J2kStatus {.raises: [].} =
+  ## Checks the shape of an LRCP or RLCP table and charges one work unit per slot before
+  ## the counts are collected. `levels` is the highest resolution in the table.
+  ## Returns what `refusal` does for a refused order, or `j2InvalidRequest` for a
+  ## position order, an out-of-range level, an empty table or a partial row.
+  result = refusal(order, feature)
+  if result == j2Ok:
+    if order notin {progLrcp, progRlcp} or levels notin 0 .. MaxDecompositionLevels or
+        slots == 0 or slots mod (levels + 1) != 0:
+      result = j2InvalidRequest
+    else:
+      result = budget.charge(costWork, slots)
+
+func linkEmpty(precincts: var openArray[int64]): J2kStatus =
   # Every layer passes the same empty entries. Each gets minus the number of entries to the end
   # of its run, so that a run is one step from wherever it is entered.
   var run = 0'i64
   for i in countdown(precincts.high, 0):
     if precincts[i] > 0:
       run = 0
-    else:
+    elif precincts[i] == 0:
       dec run
       precincts[i] = run
+    else:
+      return j2InvalidRequest
+  result = j2Ok
 
 proc startCounted*(
     order: ProgressionOrder,
@@ -90,55 +111,26 @@ proc startCounted*(
     rows: int,
     layers: uint16,
     progression: var Progression,
-) {.raises: [].} =
-  ## Takes a complete, charged LRCP or RLCP table of nonnegative counts.
-  linkEmpty(precincts)
-  progression = Progression(
-    components: precincts.len div rows,
-    rows: rows,
-    table: precincts,
-    order: order,
-    layers: int64(layers),
-  )
-  progression.startWithin(
-    PacketBounds(
-      layers: Extent(past: progression.layers),
-      resolutions: Extent(past: progression.rows),
-      components: Extent(past: progression.components),
-    )
-  )
-
-proc initProgression*(
-    order: ProgressionOrder,
-    precincts: sink seq[int64],
-    levels: int,
-    layers: uint16,
-    budget: var Budget,
-    progression: var Progression,
-    feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Starts an LRCP (T.800 B.12.1.1) or RLCP (B.12.1.2) walk over the supplied resolutions.
-  ## `levels` is the highest resolution in the table, and its length gives the component count.
-  ## The walk keeps `precincts`: hand the table over with `move` unless it is a local's last
-  ## use. Its memory, 8 bytes an entry, is not charged here: whoever makes the table charges it,
-  ## and a copy is not charged. A refused start drops the table. It is freed when the
-  ## progression is started again or destroyed.
-  ## Charges one work unit for each entry.
-  ## Returns what `refusal` does for an order it refuses, and `j2InvalidRequest` when `levels` is
-  ## not in 0..32, the table is empty or not a whole number of rows, or a count is negative.
-  ## RPCL requires positions and also returns `j2InvalidRequest` here. On failure
-  ## `progression` is unchanged. A negative count is found after the work is charged.
-  result = refusal(order, feature)
+  ## Takes a complete table checked and charged by `prepareCounts`, with `rows` equal to
+  ## the highest resolution plus one. A negative count returns `j2InvalidRequest` and leaves
+  ## `progression` unchanged. The caller charges the memory of the table, 8 bytes per slot.
+  result = linkEmpty(precincts)
   if result == j2Ok:
-    if order == progRpcl or levels notin 0 .. MaxDecompositionLevels or
-        precincts.len == 0 or precincts.len mod (levels + 1) != 0:
-      result = j2InvalidRequest
-    else:
-      result = budget.charge(costWork, precincts.len)
-    if result == j2Ok and min(precincts) < 0:
-      result = j2InvalidRequest
-    if result == j2Ok:
-      startCounted(order, precincts, levels + 1, layers, progression)
+    progression = Progression(
+      components: precincts.len div rows,
+      rows: rows,
+      table: precincts,
+      order: order,
+      layers: int64(layers),
+    )
+    progression.startWithin(
+      PacketBounds(
+        layers: Extent(past: progression.layers),
+        resolutions: Extent(past: progression.rows),
+        components: Extent(past: progression.components),
+      )
+    )
 
 func moveTo(progression: var Progression, entry: int64) =
   # Goes to a later entry of the table, or to the first one within the bounds after it.
