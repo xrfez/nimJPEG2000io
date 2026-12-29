@@ -445,7 +445,19 @@ block coefficients_charge:
 block invalid_coefficient_sizes:
   var budget = makeBudget(CoeffBytes)
   var coeff: Coeff
-  for (width, height) in [(-1'i16, 4'i16), (4'i16, -1'i16), (65'i16, 64'i16)]:
+  # The sides go up to 1024 also where the area is small enough. Seen to fail with `start`
+  # looking only for a side below 0 and at the area.
+  for (width, height) in [
+    (-1'i16, 4'i16),
+    (4'i16, -1'i16),
+    (65'i16, 64'i16),
+    (0'i16, 3'i16),
+    (3'i16, 0'i16),
+    (1025'i16, 1'i16),
+    (1'i16, 1025'i16),
+    (4096'i16, 1'i16),
+    (1'i16, 4096'i16),
+  ]:
     let spec = BlockSpec(width: width, height: height)
     doAssert coeff.start(spec, budget) == j2InvalidRequest, $width & "x" & $height
     doAssert coeff == Coeff()

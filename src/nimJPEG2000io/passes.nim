@@ -631,9 +631,8 @@ proc decodeCoefficients(
 func isBlock(spec: BlockSpec): bool =
   ## Whether `initBlock` and `setZeroPlanes` can have made it. Of its passes nothing is said:
   ## those beyond the planes are ignored, and the budget refuses a count below zero.
-  spec.width in 1 .. MaxBlockSide and spec.height in 1 .. MaxBlockSide and
-    int(spec.width) * int(spec.height) <= MaxBlockSamples and
-    spec.planes in 0 .. MaxPlanes and spec.zeroPlanes >= 0 and spec.codedPlanes >= 0
+  isBlockSize(spec.width, spec.height) and spec.planes in 0 .. MaxPlanes and
+    spec.zeroPlanes >= 0 and spec.codedPlanes >= 0
 
 proc decodeBlock*(
     spec: BlockSpec,

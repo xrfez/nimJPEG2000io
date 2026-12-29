@@ -119,6 +119,12 @@ func codedPlanes*(spec: BlockSpec): int {.inline, raises: [].} =
   ## interest (T.800 H-3), without the empty ones at the top.
   int(spec.planes) + int(spec.shift) - int(spec.zeroPlanes)
 
+func isBlockSize*(width, height: int64): bool {.raises: [].} =
+  ## Whether a code-block can have these sides: 1 to `MaxBlockSide` each, with an area of at
+  ## most `MaxBlockSamples`.
+  width in 1'i64 .. MaxBlockSide and height in 1'i64 .. MaxBlockSide and
+    width * height <= MaxBlockSamples
+
 proc initBlock*(
     width, height: int64,
     band: SubBand,
@@ -133,8 +139,7 @@ proc initBlock*(
   ## Returns `j2InvalidRequest` for a side outside 1 to `MaxBlockSide`, an area over
   ## `MaxBlockSamples`, more than `MaxPlanes` planes, or a shift outside 0 to `MaxShift`.
   ## Refuses nothing by name, so `feature` stays as it is.
-  if width notin 1'i64 .. MaxBlockSide or height notin 1'i64 .. MaxBlockSide or
-      width * height > MaxBlockSamples:
+  if not isBlockSize(width, height):
     result = j2InvalidRequest
   elif planes > MaxPlanes or shift < 0 or shift > MaxShift:
     result = j2InvalidRequest
@@ -404,13 +409,11 @@ proc start*(
   ## and allocates the arrays, later ones use them again without a charge, whatever budget they
   ## are given: `release` `coeff` before you use another budget.
   ##
-  ## Returns `j2InvalidRequest`, and leaves `coeff` as it is, for a side below 0, an area over
-  ## `MaxBlockSamples`, and arrays of which some but not all are there or one is shorter than
+  ## Returns `j2InvalidRequest`, and leaves `coeff` as it is, for sides that `isBlockSize`
+  ## refuses, and for arrays of which some but not all are there or one is shorter than
   ## `MaxBlockSamples`.
-  let
-    area = int(spec.width) * int(spec.height)
-    lengths = [coeff.magnitude.len, coeff.negative.len, coeff.known.len]
-  if spec.width < 0 or spec.height < 0 or area > MaxBlockSamples:
+  let lengths = [coeff.magnitude.len, coeff.negative.len, coeff.known.len]
+  if not isBlockSize(spec.width, spec.height):
     result = j2InvalidRequest
   elif max(lengths) == 0:
     result = budget.charge(costMemory, CoeffBytes)
@@ -425,7 +428,7 @@ proc start*(
   if result == j2Ok:
     coeff.width = spec.width
     coeff.height = spec.height
-    let last = area - 1
+    let last = coeff.width * coeff.height - 1
     coeff.negative.toOpenArray(0, last).setAll(false)
     coeff.magnitude.toOpenArray(0, last).setAll(0)
     coeff.known.toOpenArray(0, last).setAll(uint16(spec.zeroPlanes))
