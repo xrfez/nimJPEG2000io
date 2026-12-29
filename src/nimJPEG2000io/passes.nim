@@ -141,6 +141,27 @@ iterator stripes(area: Area): Stripe =
       rows: AllRows shr (missing * LineBits),
     )
 
+# From here to `cleanUp` nothing is checked by the compiler. Only `decodeBlock` leads to the
+# passes, and what it refuses before the first one proves every index and every shift in them:
+#
+#   shift               0, 3, 6 or 9, as each set of rows is a part of `AllRows`.
+#   flags[at +- stride +- 1]
+#                       `at` is the word of one of the block's columns, so a neighbour lies in
+#                       the border at the farthest, and `flagWords` counts that. `MaxFlagWords`
+#                       is the most over all sizes `isBlock` lets pass, and `flags`, which is
+#                       private, has that length since `start`.
+#   negative[i], magnitude[i]
+#                       `i` lies below width * height: only rows in `Stripe.rows` can become
+#                       significant, and only significant ones are refined. `isBlock` keeps the
+#                       area to `MaxBlockSamples`, and `Coeff.start` refuses shorter arrays.
+#   1 shl plane         0 to 36, or `DroppedBit`. `isBlock` bounds the band's planes, and with
+#                       at most `maxPasses` passes none goes below plane 0. `keptBit` brings
+#                       the planes of a region of interest into the same range.
+#   contexts, CrossContexts
+#                       `window` keeps nine bits and `cross` eight, for tables of 512 and 256
+#                       entries, which hold labels of `MqContext` only.
+{.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
+
 func significant(word: uint64): uint64 {.inline.} =
   ## The rows whose own coefficient is significant.
   (word shr OwnShift) and AllRows
@@ -326,6 +347,8 @@ proc cleanUp(
         found = false
       flags[at] = word and not AnyVisited
   coder = mq
+
+{.pop.}
 
 proc forgetBelow(flags: var openArray[uint64], area: Area) =
   ## Empties the line below each stripe, for vertically causal contexts (T.800 D.7). A pass
@@ -630,7 +653,8 @@ proc decodeCoefficients(
 
 func isBlock(spec: BlockSpec): bool =
   ## Whether `initBlock` and `setZeroPlanes` can have made it. Of its passes nothing is said:
-  ## those beyond the planes are ignored, and the budget refuses a count below zero.
+  ## those beyond the planes are ignored, and the budget refuses a count below zero. The passes
+  ## index and shift without checks because of this.
   isBlockSize(spec.width, spec.height) and spec.planes in 0 .. MaxPlanes and
     spec.zeroPlanes >= 0 and spec.codedPlanes >= 0
 

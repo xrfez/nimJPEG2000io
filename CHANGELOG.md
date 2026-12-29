@@ -45,6 +45,9 @@
   minutes: some 250 to 13,000 units, depending on levels and precincts. A picture of one tile with three
   components and five levels takes 1,656 units more in a peek, and 2,631 in a decode.
 - `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
+- A build with `-d:release` decodes a picture of 640 by 640 pixels in three colours with 19 % fewer instructions
+  when it is lossless (5/3), and 12 % fewer when it is lossy (9/7). What used to be checked at every
+  coefficient is now checked once for each block, before it is decoded.
 
 ## 0.1.0 - 2026-12-25
 

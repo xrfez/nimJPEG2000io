@@ -29,6 +29,10 @@
 ## with a plane between the two windows kept, and with any step of `realign` or its sign taken
 ## out. `specs_that_are_no_blocks` fails with any condition of `isBlock` taken out alone.
 ## `oversized_block_sides` fails without the maximum side in `isBlock`.
+## For what lets the passes run unchecked: `coefficients_without_room` fails when `Coeff.start`
+## takes shorter arrays, `worked_example` when a last stripe has rows beyond the block, and the
+## round trips when more passes run than the planes have or when the flags have a word less than
+## `MaxFlagWords`.
 ## `pictures_through_the_packets` fails as `pictures_of_each_style` does, and when `readPackets`
 ## leaves a byte out of a block.
 
@@ -1044,6 +1048,25 @@ block specs_that_are_no_blocks:
   spec.shift = 255
   spec.zeroPlanes = 0
   doAssert bench.decode(spec, data) == j2Ok
+
+block coefficients_without_room:
+  # The passes write to the arrays unchecked. Each must be refused before the first pass.
+  let
+    spec = Source(width: 64, height: 64).makeSpec(6, 2, 10)
+    data = [0x01'u8, 0x8F]
+  for arrayIndex in 0 .. 2:
+    var bench = initBench()
+    doAssert bench.decode(spec, data) == j2Ok
+    case arrayIndex
+    of 0:
+      bench.coeff.magnitude.setLen(MaxBlockSamples - 1)
+    of 1:
+      bench.coeff.negative.setLen(MaxBlockSamples - 1)
+    else:
+      bench.coeff.known.setLen(MaxBlockSamples - 1)
+    let before = bench.coeff
+    doAssert bench.decode(spec, data) == j2InvalidRequest, "array " & $arrayIndex
+    doAssert bench.coeff == before
 
 block styles_not_built:
   for coder in [blockHt, blockHtMixed]:
