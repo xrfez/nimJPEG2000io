@@ -229,7 +229,8 @@ proc paletteHeaders() =
   const
     TwoEntries = box("pclr", "\0\2\1\7ab")
     ThreeEntries = box("pclr", "\0\3\1\7xyz")
-    DeepEntry = box("pclr", "\0\1\1\x10abc")
+    WideEntry = box("pclr", "\0\1\1\x93\xFA\xBC\xDE")
+    DeepEntry = box("pclr", "\0\1\1\x1Fabcd")
     Direct = box("cmap", "\0\0\0\0")
     Mixed = box("cmap", "\0\0\0\0\0\0\1\0")
     Common = GreyColour & TwoEntries & Mixed
@@ -246,6 +247,7 @@ proc paletteHeaders() =
       j2Ok,
     ),
     ("JPX replacement", Jpx & box("jpch", ThreeEntries), 3'i64, j2Ok),
+    ("20-bit column", file(GreyColour & WideEntry & Mixed), 1'i64, j2Ok),
     (
       "unsupported depth",
       file(GreyColour & DeepEntry & Mixed),
@@ -261,6 +263,10 @@ proc paletteHeaders() =
     doAssert decoded.status == status and decoded.feature == feature,
       label & ": " & decoded.describe
     doAssert decoded.info.paletteEntries == count, label & " decode palette entries"
+    if label == "20-bit column":
+      doAssert peek.info.pixelStride == 5 and decoded.written == 45
+      for at in countup(1, pixels.high, 5):
+        doAssert pixels[at .. at + 3] == @[0xDE'u8, 0xBC, 0xFA, 0xFF]
 
   let invalid = J2kOptions(reduce: 2)
   let refused = Jpx.expect(j2InvalidRequest, options = invalid)

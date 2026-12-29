@@ -167,8 +167,13 @@ proc paletteColumns() =
       J2kOutputChannel(offset: 3, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
     ]
   doAssert info.pixelStride == 4 and outputSize(info) == 36
-  # A column that is deeper than what is written, though the component is not.
-  let deep = box("pclr", "\x00\x01\x03\x07\x10\x07" & "\1\2\3\4\5")
+  # A 20-bit column occupies three file bytes and four in the output.
+  let wide = box("pclr", "\x00\x01\x03\x07\x93\x07" & "\1\2\3\4\5")
+  let wideInfo = file(GreyColour & wide & mapping).expect(j2Ok).info
+  doAssert wideInfo.pixelStride == 6 and outputSize(wideInfo) == 54
+  doAssert wideInfo.outputChannels[1].bytes == 4 and
+    wideInfo.outputChannels[2].offset == 5
+  let deep = box("pclr", "\x00\x01\x03\x07\x1F\x07" & "\1\2\3\4\5\6")
   file(GreyColour & deep & mapping).expect(j2UnsupportedFeature, j2fSampleDepth)
   # A mapping without a palette: the one component for two channels.
   let twice = box("cmap", "\0\0\0\0" & "\0\0\0\0")

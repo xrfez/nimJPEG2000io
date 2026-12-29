@@ -11,11 +11,16 @@
 ## `onlyPlanesAreHeld` with the rows of the output kept. `badTileStopsTheHelper` was seen to fail
 ## with the assertion of `check` (plannedtiles.nim) taken out, and with the call of `check` here.
 
-import std/[assertions, importutils, math]
+import std/[algorithm, assertions, importutils, math, strutils]
+import nimJPEG2000io
 import nimJPEG2000io/[budget, channels, coding, packets, parts, segments, types]
 import nimJPEG2000io/decode {.all.} # `start` and `goOn`, which show in no result.
 import refpics
 import plannedtiles
+from blockencoder import Source, encode, bytes
+from decoding import be, box, decode, segment, TilePart, toBytes
+from packetwriter import FirstLengthBits, lengthCode, packed, passCode
+from peeking import file, siz
 
 proc decoded(
     picture: Picture,
@@ -266,7 +271,212 @@ proc badTileStopsTheHelper() =
   doAssertRaises(AssertionDefect):
     discard picture.decoded(work, budget, dst, emitted)
 
+func littleBytes(value: int64, size = 4): string =
+  for i in 0 ..< size:
+    result.add char((value shr (8 * i)) and 0xFF)
+
+func number32(data: openArray[byte], at: int): int64 =
+  for i in countdown(3, 0):
+    result = result shl 8 or int64(data[at + i])
+
+proc wideOpenJpeg() =
+  ## OpenJPEG PGX inputs, 16 by 8, two resolutions. The 24-bit picture has two 8 by 8 tiles.
+  ## Reversible pixels are checked against their source. The raw files are little-endian
+  ## OpenJPEG output, using -r 1 for the reduced 24-bit fixture. For 9/7 the PGX source
+  ## is (16*y + x)*1040 at 17 bits and (64000 + 137*x + 23*y + 5*x*y)*128 at 24 bits.
+  const Pictures = [
+    (17, staticRead("widefixtures/grey53u17.j2k")),
+    (24, staticRead("widefixtures/grey53u24tiles.j2k")),
+  ]
+  for (depth, data) in Pictures:
+    let got = decode(data.toBytes)
+    doAssert got.r.ok, got.r.describe
+    doAssert got.r.info.outputChannels[0].depth == depth
+    let count = 1'i64 shl depth
+    var expected: string
+    for x in [0'i64, 1, 0, 1, count - 2, count - 1]:
+      expected.add littleBytes(x)
+    for i in 0 ..< 16 * 8 - 6:
+      expected.add littleBytes((int64(i) * 0x9E3779B9'i64) mod count)
+    doAssert got.pixels == expected.toBytes, "5/3 against the PGX source at " & $depth
+
+  let tiled = Pictures[1][1].toBytes
+  let reduced = decode(tiled, J2kOptions(reduce: 1))
+  const Reduced = staticRead("widefixtures/grey53u24tiles.r1.raw")
+  let reference = Reduced.toBytes
+  doAssert reduced.r.ok and reduced.r.info.tilesAcross == 2, reduced.r.describe
+  doAssert reduced.pixels == reference
+  let region = J2kRect(x: 6, y: 2, width: 6, height: 4)
+  let part = decode(tiled, J2kOptions(reduce: 1, region: region))
+  doAssert part.r.ok, part.r.describe
+  doAssert part.pixels == reference[44 ..< 56] & reference[76 ..< 88],
+    "Reduced region crossing the tile seam"
+
+  const Lossy = [
+    (
+      17,
+      staticRead("widefixtures/grey97u17.j2k"),
+      staticRead("widefixtures/grey97u17.r0.raw"),
+    ),
+    (
+      24,
+      staticRead("widefixtures/grey97u24.j2k"),
+      staticRead("widefixtures/grey97u24.r0.raw"),
+    ),
+  ]
+  for (depth, data, samples) in Lossy:
+    let lossy = decode(data.toBytes)
+    doAssert lossy.r.ok, lossy.r.describe
+    let wanted = samples.toBytes
+    doAssert lossy.pixels.len == wanted.len
+    var largest: int64
+    var squared: float64
+    for at in countup(0, wanted.len - 4, 4):
+      let delta = abs(lossy.pixels.number32(at) - wanted.number32(at))
+      largest = max(largest, delta)
+      squared += float64(delta) * float64(delta)
+    let mse = squared / float64(wanted.len div 4)
+    echo depth, "-bit 9/7, max error ", largest, ", MSE ", mse
+    doAssert largest <= 2 and mse <= 0.30
+
+proc widePacket(samples: seq[int64], bandPlanes: int): string =
+  ## One block in one LL packet, with up to 37 magnitude planes.
+  var magnitude = 0'i64
+  for value in samples:
+    magnitude = max(magnitude, abs(value))
+  if magnitude == 0:
+    result = "\0"
+  else:
+    var planes = 0
+    while magnitude != 0:
+      inc planes
+      magnitude = magnitude shr 1
+    let blockData =
+      encode(Source(width: samples.len, height: 1, values: samples), planes).bytes
+    let passes = 3 * planes - 2
+    var lengthBits = FirstLengthBits
+    let bits =
+      "11" & repeat('0', bandPlanes - planes) & "1" & passCode(passes) &
+      lengthCode(passes, blockData.len, lengthBits)
+    for b in bits.packed:
+      result.add char(b)
+    for b in blockData:
+      result.add char(b)
+
+proc wideStream(
+    components: seq[string],
+    samples: openArray[seq[int64]],
+    exponent = 31,
+    lossy = false,
+    transformed = false,
+): string =
+  ## Without wavelet levels the planes are the samples. 9/7 uses a step of 1 when the
+  ## exponent equals the precision, and restores the midpoint before rounding.
+  let quant = if lossy: "\xFF\x5C\0\5\xE2" else: "\xFF\x5C\0\4\xE0"
+  let step = be(exponent shl (if lossy: 11 else: 3), if lossy: 2 else: 1)
+  let coding =
+    "\xFF\x52\0\x0C\0\0\0\1" & be(ord(transformed), 1) & "\0\4\4\0" &
+    be(ord(not lossy), 1)
+  var tile = TilePart(count: 1)
+  for values in samples:
+    tile.packets.add widePacket(values, exponent + 6)
+  result =
+    siz(samples[0].len, 1, components) & quant & step & coding & tile.segment &
+    "\xFF\xD9"
+
+proc deepSamples() =
+  ## Compare with the centred source samples and with the exact RCT at the 31-bit endpoints.
+  for depth in [17, 24, 25, 31]:
+    let half = 1'i64 shl (depth - 1)
+    let values = @[-half, -12'i64, 0, 18, half - 2, half - 1]
+    let reverse = values.reversed
+    let blue = values[1 .. ^1] & values[0 .. 0]
+    var y, cb, cr: seq[int64]
+    for i, v in values:
+      cb.add blue[i] - reverse[i]
+      cr.add v - reverse[i]
+      y.add reverse[i] + ((cb[i] + cr[i]) shr 2)
+    for signed in [false, true]:
+      let component = be((depth - 1) or (ord(signed) shl 7), 1) & "\1\1"
+      let shift = if signed: 0'i64 else: half
+      var grey, rgb: string
+      for i, v in values:
+        grey.add littleBytes(v + shift)
+        rgb.add littleBytes(v + shift)
+        rgb.add littleBytes(reverse[i] + shift)
+        rgb.add littleBytes(blue[i] + shift)
+      for (lossy, transformed, planes, expected) in [
+        (false, false, @[values], grey),
+        (true, false, @[values], grey),
+        (false, true, @[y, cb, cr], rgb),
+        (true, false, @[values, reverse, blue], rgb),
+      ]:
+        let components =
+          if planes.len == 1:
+            @[component]
+          else:
+            @[component, component, component]
+        let stream = wideStream(components, planes, depth, lossy, transformed)
+        let got = decode(stream.toBytes)
+        doAssert got.r.ok, got.r.describe
+        doAssert got.pixels == expected.toBytes, $depth & " " & $signed & " " & $lossy
+
+proc deepClipping() =
+  # Maximal 37-plane coefficients can exceed the channel range even with no synthesis.
+  const Half = 1'i64 shl 30
+  const Magnitude = (1'i64 shl 37) - 1
+  let values = @[-Magnitude, -Half - 1, Half, Magnitude]
+  for lossy in [false, true]:
+    let stream = wideStream(@["\x9E\1\1"], [values], lossy = lossy)
+    let got = decode(stream.toBytes)
+    doAssert got.r.ok, got.r.describe
+    let want = repeat(littleBytes(-Half), 2) & repeat(littleBytes(Half - 1), 2)
+    doAssert got.pixels == want.toBytes, "37-plane coefficients must clip at 31 bits"
+
+proc deepChannels() =
+  let stream = wideStream(
+    @["\7\1\1", "\x97\2\1", "\x17\2\1", "\x17\1\1"],
+    [
+      @[-127'i64, -25, 0, 127],
+      @[-500_000'i64, 700_000],
+      @[0'i64, 0x765432],
+      @[-0x800000'i64, -1, 0, 0x7FFFFF],
+    ],
+  )
+  let header = box("ihdr", be(1, 4) & be(4, 4) & "\0\4\xFF\7\0\0")
+  let colour = box("colr", "\1\0\0" & be(18, 4))
+  let definitions = box(
+    "cdef", "\0\4" & "\0\0\0\0\0\1" & "\0\1\0\0\0\2" & "\0\2\0\0\0\3" & "\0\3\0\1\0\0"
+  )
+  let wrapped = file(colour & definitions, stream, header = header).toBytes
+  let got = decode(wrapped)
+  doAssert got.r.ok and got.r.info.pixelStride == 13, got.r.describe
+  doAssert got.r.info.colourSpaces[0].kind == j2cSycc
+  doAssert got.r.info.channels[^1] == J2kChannel(index: 3, kind: j2chOpacity)
+  var want: string
+  for i, luma in [1'i64, 103, 128, 255]:
+    want.add littleBytes(luma, 1)
+    want.add littleBytes([-500_000'i64, 700_000][i div 2])
+    want.add littleBytes([0x800000'i64, 0xF65432][i div 2])
+    want.add littleBytes([0'i64, 0x7FFFFF, 0x800000, 0xFFFFFF][i])
+  doAssert got.pixels == want.toBytes
+  let region = J2kOptions(region: J2kRect(x: 1, width: 2, height: 1))
+  let part = decode(wrapped, region)
+  doAssert part.r.ok and part.pixels == want[13 ..< 39].toBytes
+
+  for depth in [32, 38]:
+    let over = wideStream(@[be(depth - 1, 1) & "\1\1"], [@[1'i64]])
+    let refused = decode(over.toBytes)
+    doAssert refused.r.status == j2UnsupportedFeature and
+      refused.r.feature == j2fSampleDepth
+    doAssert refused.r.written == 0
+    doAssert outputSize(refused.r.info) == (if depth == 32: 4 else: 8)
+
 proc main() =
+  wideOpenJpeg()
+  deepSamples()
+  deepClipping()
+  deepChannels()
   badTileStopsTheHelper()
   tileToPixels()
   channelsOfTheRequest()

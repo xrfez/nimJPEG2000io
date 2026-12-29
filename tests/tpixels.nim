@@ -1,6 +1,6 @@
 ## Checks how channels are packed into pixels and rows, the sample limit, and which layouts are
 ## named as not built. Without pixels.nim the import fails. Dropping a rectangle, channel, depth,
-## overflow or budget check accepts a layout refused here. Dropping the limit of 16 bits in
+## overflow or budget check accepts a layout refused here. Dropping the limit of 31 bits in
 ## `refusal`, or a name from PixelsUnsupportedFeatures, fails testRefusals, and refusing any other
 ## depth, sign, mix, count or spacing fails testAccepted. Repeats left at zero fail
 ## testMixedChannels; taken from the first component instead of the channel's own, not divided by
@@ -10,6 +10,9 @@
 ## channel needs, fails testSources. Filling the format only on success loses the layout of a
 ## picture past a limit. A list not charged, made past its limit or kept charged by a refusal
 ## fails testListCharged, and `describes` without one of its comparisons fails testDescribes.
+
+## Keeping the 16-bit limit fails testAccepted. Omitting either of the depth comparisons
+## fails testSources for the named feature of a 32-bit column or index component.
 
 import std/assertions
 import nimJPEG2000io/[budget, channels, grid, pixels, types]
@@ -82,7 +85,7 @@ proc testSources() =
   var feature = j2fUnspecified
   let far = channel(38, dx = 2)
   let direct = ChannelSource(component: 1, column: NoColumn, depth: 8)
-  let deep = ChannelSource(component: 1, column: 0, depth: 17)
+  let deep = ChannelSource(component: 1, column: 0, depth: 32)
   doAssert refusal([far, channel(8)], [direct, direct], feature) == j2Ok,
     "No channel needs the first component"
   for index in [-1, 2, low(int), high(int)]:
@@ -95,7 +98,7 @@ proc testSources() =
   feature = j2fUnspecified
   doAssert refusal([channel(8, dy = 2)], [sparse], feature) == j2Ok
   doAssert feature == j2fUnspecified
-  doAssert refusal([channel(17)], [sparse], feature) == j2UnsupportedFeature
+  doAssert refusal([channel(32)], [sparse], feature) == j2UnsupportedFeature
   doAssert feature == j2fSampleDepth
 
 proc testDepths() =
@@ -321,9 +324,9 @@ proc testAccepted() =
     doAccept(channels)
     # Every depth and sign in one picture.
     for i, item in channels.mpairs:
-      item = channel(1 + i mod 16, signed = i mod 3 == 0)
+      item = channel(1 + i mod 31, signed = i mod 3 == 0)
     doAccept(channels)
-  for depth in 1'i64 .. 16:
+  for depth in 1'i64 .. 31:
     for signed in [false, true]:
       doAccept([channel(depth, signed)])
   # Any spacing, also one that all channels share.
@@ -338,13 +341,13 @@ proc testAccepted() =
 
 proc testRefusals() =
   let grey = channel(8)
-  for depth in [17'i64, 24, 32, 33, 38]:
+  for depth in [32'i64, 33, 38]:
     for signed in [false, true]:
       doRefuse([channel(depth, signed)], j2fSampleDepth)
       doRefuse([grey, grey, channel(depth, signed)], j2fSampleDepth)
   # A spaced component is refused for its depth alone.
-  doRefuse([channel(8, dx = 2), channel(17)], j2fSampleDepth)
-  doRefuse([channel(17, dx = 3, dy = 2)], j2fSampleDepth)
+  doRefuse([channel(8, dx = 2), channel(32)], j2fSampleDepth)
+  doRefuse([channel(32, dx = 3, dy = 2)], j2fSampleDepth)
 
   doAssert PixelsUnsupportedFeatures == {j2fSampleDepth}
 

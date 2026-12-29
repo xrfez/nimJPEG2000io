@@ -556,7 +556,7 @@ proc leftOutComponents() =
   for other in ["\x25\x01\x01", "\xA5\x01\x01", "\x10\x01\x01", "\x07\x01\x01"]:
     let got = file(stream([other, Grey8], packets), mapping([(1, -1)])).toBytes.decode
     doAssert got.r.ok and got.pixels == plain, got.r.describe
-  doAssert file(stream([Grey8, "\x10\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode.r.feature ==
+  doAssert file(stream([Grey8, "\x1F\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode.r.feature ==
     j2fSampleDepth
 
 proc manyChannels() =

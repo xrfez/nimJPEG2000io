@@ -6,7 +6,7 @@ import ./[budget, channels, grid, types]
 const
   PixelsUnsupportedFeatures* = {j2fSampleDepth}
     ## Layouts that `pixelFormat` describes but the decoder does not write yet.
-  MaxWrittenDepth = 16 ## Bits of the deepest sample the decoder writes.
+  MaxWrittenDepth = 31 ## Bits of the deepest sample the decoder writes.
 
 type PixelFormat* = object
   ## Rows from top to bottom, pixels from left to right, without padding between channels,
@@ -231,7 +231,7 @@ func refusal*(
     sources: openArray[ChannelSource],
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Returns `j2Ok` for channels of up to 16 bits from components of up to 16 bits, in any
+  ## Returns `j2Ok` for channels of up to 31 bits from components of up to 31 bits, in any
   ## number, any mix of depths and signs, and any spacing. For deeper ones returns
   ## `j2UnsupportedFeature` and names `j2fSampleDepth` in `feature`. A component that is no
   ## channel's source is not looked at.

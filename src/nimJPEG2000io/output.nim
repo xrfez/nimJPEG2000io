@@ -213,8 +213,10 @@ proc writeTile[T: Sample](
   template alike(count: static int) =
     if format.channels[0].bytes == sizeof(byte):
       writeAlike(byte, count, planes, channels.sources, tile, rows, bytes, dst)
-    else:
+    elif format.channels[0].bytes == sizeof(uint16):
       writeAlike(uint16, count, planes, channels.sources, tile, rows, bytes, dst)
+    else:
+      writeAlike(uint32, count, planes, channels.sources, tile, rows, bytes, dst)
 
   if channels.sources.len == 1 and not channels.sources.usesPalette:
     alike(1)

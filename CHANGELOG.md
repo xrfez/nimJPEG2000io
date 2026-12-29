@@ -6,6 +6,8 @@
   tile. `j2fPcrl` is removed from `J2kFeature`.
 - Pictures with packets in RPCL order decode. A reduced read stops after the highest wanted
   resolution. `j2fRpcl` is gone from `J2kFeature`.
+- Samples of 17 to 31 bits decode as four little-endian bytes, with sign extension for signed
+  channels. `j2fSampleDepth` names depths above 31 bits.
 - Pictures with packets in RLCP order decode. At a reduced size all layers of the wanted resolutions
   are read before any higher resolution. `j2fRlcp` is gone from `J2kFeature`.
 - `peekJ2k` and `decodeJ2k` report the number of palette entries used by the output channels in

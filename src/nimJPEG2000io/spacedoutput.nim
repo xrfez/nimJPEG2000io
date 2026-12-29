@@ -117,8 +117,10 @@ proc placeChannel(
 
   if channel.bytes == sizeof(byte):
     put(byte)
-  else:
+  elif channel.bytes == sizeof(uint16):
     put(uint16)
+  else:
+    put(uint32)
 
 proc packRow(
     channels: openArray[J2kOutputChannel],
@@ -131,8 +133,10 @@ proc packRow(
   template pack(count: static int) =
     if channels[0].bytes == sizeof(byte):
       interleave(byte, count, rows, width, pixels)
-    else:
+    elif channels[0].bytes == sizeof(uint16):
       interleave(uint16, count, rows, width, pixels)
+    else:
+      interleave(uint32, count, rows, width, pixels)
 
   if channels.len == 2:
     pack(2)
@@ -203,8 +207,10 @@ proc fillRow[T: Sample](
 
     if size == sizeof(byte):
       widen(byte)
-    else:
+    elif size == sizeof(uint16):
       widen(uint16)
+    else:
+      widen(uint32)
 
 proc writeSpaced*[T: Sample](
     planes: openArray[WaveScratch[T]],

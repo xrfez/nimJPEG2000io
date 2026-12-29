@@ -77,7 +77,7 @@ let picture = decodeJ2k(bytes, pixels, options)
 # picture.info.output has the width and height of what is in `pixels`.
 ```
 
-**Guessing the buffer size.** A sample can take two bytes, and a picture can have any number of channels.
+**Guessing the buffer size.** A decoded sample can take up to four bytes, and a picture can have any number of channels.
 
 ```nim fragment
 # wrong
@@ -169,7 +169,7 @@ with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other
 A file of a few hundred bytes can claim billions of pixels. What it can cost you:
 
 - **The output buffer.** You allocate it, with the size from `outputSize`. `maxSamples` bounds it: a sample
-  takes one or two bytes.
+  takes one byte through 8 bits, two through 16 bits, or four through 31 bits.
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
   It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).

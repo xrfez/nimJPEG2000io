@@ -278,7 +278,7 @@ proc hostileSources() =
       var sources = sound
       sources[at].component = component
       doAssert told(sources) == (j2InvalidRequest, j2fUnspecified), $component
-  for depth in [17'i64, high(int64)]:
+  for depth in [32'i64, high(int64)]:
     var sources = sound
     sources[1].depth = depth
     doAssert told(sources) == (j2UnsupportedFeature, j2fSampleDepth), $depth

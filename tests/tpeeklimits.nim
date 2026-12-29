@@ -101,6 +101,23 @@ proc hugeClaims() =
     4 * 16384
   whole.expect(j2LimitReached, options = little)
 
+proc wideOutput() =
+  # Four bytes per sample can exceed int32 without allocating the caller's buffer.
+  const Width = 32768'i64
+  const Height = 16385'i64
+  let data = siz(Width, Height, @["\x17\x01\x01"]).stream
+  let options = J2kOptions(maxSamples: Width * Height, maxBytes: 20_000)
+  let info = data.expect(j2LimitReached, options = options).info
+  var empty: array[0, byte]
+  let decoded = decodeJ2k(data.toOpenArrayByte(0, data.high), empty, options)
+  doAssert decoded.status == j2LimitReached and decoded.written == 0 and
+    decoded.info == info
+  doAssert info.pixelStride == 4
+  when sizeof(int) >= 8:
+    doAssert outputSize(info, options) == Width * Height * 4
+  else:
+    doAssert outputSize(info, options) == 0
+
 proc listsAreCharged() =
   ## The least memory for a peek at many components is what its lists take, where a refusal
   ## keeps the memory of a decode out of it.
@@ -135,6 +152,15 @@ proc tileIsAddedToTheLists() =
         data.listsAndTile(memory) == j2Ok
     )
     doAssert data.leastMemory == needed, $count & " components"
+
+proc wideRowsAreCharged() =
+  let narrow = siz(64, 9, @[Grey8, Grey8, Grey8]).stream
+  let deep = "\x17\1\1"
+  let wide = siz(64, 9, @[deep, deep, deep]).stream
+  let enough = wide.leastMemory
+  doAssert enough == narrow.leastMemory + 64 * 3 * (4 - 1)
+  wide.expect(j2Ok, options = J2kOptions(maxBytes: enough))
+  wide.expect(j2LimitReached, options = J2kOptions(maxBytes: enough - 1))
 
 proc memoryOfOtherChannels() =
   ## The same of files whose channels are not their components: the lists are as long as the
@@ -293,8 +319,10 @@ proc stopInAPeek() =
 
 proc main*() =
   hugeClaims()
+  wideOutput()
   listsAreCharged()
   tileIsAddedToTheLists()
+  wideRowsAreCharged()
   memoryOfOtherChannels()
   memoryOfASample()
   reducedOrderMemory(progRlcp)

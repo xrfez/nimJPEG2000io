@@ -41,8 +41,10 @@ for channel in info.outputChannels:
 
 `pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
 `info.outputChannels`: for the file above R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,
-whether it is `signed`, and how many `bytes` it takes. A sample of up to 8 bits takes one byte, a deeper one
-two. Values are those of the file: a 12-bit sample runs from 0 to 4095, not to 65535.
+whether it is `signed`, and how many `bytes` it takes. Samples through 8 bits take one byte, those through
+16 bits take two, and those through 31 bits take four. Multi-byte samples are little-endian. Signed
+samples are sign-extended and unsigned samples are zero-extended. An unsigned 12-bit sample runs
+from 0 to 4095.
 
 When the result has an empty `info.outputChannels` list, `info.pixelStride` is zero.
 

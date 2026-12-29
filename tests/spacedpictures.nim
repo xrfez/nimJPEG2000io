@@ -187,9 +187,15 @@ proc plainBytes*[T](picture: Picture, output: Rect, sample: typedesc[T]): seq[by
               stored(sampleAt(T, sx, sy, c, component), component)
           if source.column != NoColumn:
             value = picture.column(source, value)
-        result.add byte(value and 0xFF)
-        if source.depth > 8:
-          result.add byte((value shr 8) and 0xFF)
+        let size =
+          if source.depth <= 8:
+            1
+          elif source.depth <= 16:
+            2
+          else:
+            4
+        for i in 0 ..< size:
+          result.add byte((value shr (8 * i)) and 0xFF)
 
 proc formatOf*(picture: Picture, output: Rect): PixelFormat =
   ## The layout of the pixels of `output`, one channel for each source.
