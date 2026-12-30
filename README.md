@@ -3,14 +3,15 @@
 Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your Nim program.
 
 - Plain Nim. The standard library is the only dependency, so there is no C library to install.
-- With Nim's runtime checks on, whole-picture decoding took about four fifths of OpenJPEG's time
-  on the measured lossless files and two thirds on the lossy files compressed ten to one. See
-  [How fast](#how-fast).
+- On one 2048 x 2048 picture that the benchmark generates, a whole decode took about four fifths of
+  OpenJPEG's time when coded lossless and two thirds when coded lossy at ten to one, with Nim's
+  runtime checks on. See [How fast](#how-fast).
 - Read a file into packed RGB or RGBA in one call. Decode a region or a preview sized by its
-  longer side (`atLeast`) without first decoding the whole picture.
+  longer side (`atLeast`) without first decoding the whole picture. In a preview, pictures with a
+  palette stay at full size.
 - Decodes all 23 of the standard's own Part 1 test pictures (ITU-T T.803) within its class 1
-  tolerances, 15 of them exactly. GitHub [checks this](.github/workflows/conformance.yml) every
-  week.
+  tolerances, 15 of them with no difference in the samples that the standard compares. GitHub
+  [checks this](.github/workflows/conformance.yml) every week.
 - Size, samples, decoder memory and work are limited by default; set your own limits for untrusted
   files. The decoder returns a status you can read with `describe`. If only some tiles can be
   decoded, `J2kResult.gaps` locates the unwritten parts of the output. See
@@ -80,7 +81,7 @@ Check the status for damage within tiles that were written. See
 
 ## What is refused
 
-No Part 1 coding feature remains in `J2kFeature`.
+Every coding feature of Part 1 is decoded; no refusal names one.
 The decoder refuses Part 2 coding extensions, Motion JPEG 2000 (Part 3),
 High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
 Some colour and opacity layouts are refused for RGB or RGBA output (`j2fDisplayChannels`).
@@ -91,25 +92,26 @@ for writing JPEG 2000 and other operations outside the decoder's scope.
 
 ## How fast
 
-On this picture, whole-image decoding with Nim's runtime checks enabled took about four fifths
-of OpenJPEG's time for lossless 5/3 and two thirds for lossy 9/7 compressed ten to one.
-The two decoders took about the same time for the 64 x 64 region.
+The benchmark generates one 2048 x 2048 RGB picture (waves of colour, discs and light noise) and
+codes it twice: lossless 5/3, and lossy 9/7 compressed ten to one. Other pictures can give other
+ratios. With Nim's runtime checks enabled, decoding the whole picture took about four fifths of
+OpenJPEG's time for 5/3 and two thirds for 9/7. Both decoders took about the same time for the
+64 x 64 region.
 
 | 2048 x 2048 RGB, user time | 5/3: here | 5/3: OpenJPEG | 9/7: here | 9/7: OpenJPEG | memory here |
 |---|---|---|---|---|---|
-| whole picture | 910 ms | 1093 ms | 322 ms | 481 ms | 235 MB |
-| 64 x 64 region | 43 ms | 49 ms | 25 ms | 27 ms | 0.5 MB |
-| `reduce` 3 (256 x 256) | 17 ms | 21 ms | 15 ms | 18 ms | 3.7 MB |
+| whole picture | 825 ms | 1036 ms | 329 ms | 481 ms | 235 MB |
+| 64 x 64 region | 46 ms | 47 ms | 25 ms | 26 ms | 0.5 MB |
+| `reduce` 3 (256 x 256) | 15 ms | 21 ms | 14 ms | 19 ms | 3.7 MB |
 
-Built with `-d:release --passC:-march=x86-64-v3`. In a second release run, whole-image times were
-876 ms here and 1084 ms in OpenJPEG for 5/3, and 333 ms here and 479 ms in OpenJPEG for 9/7.
-The lossless region took 47 ms here and 46 ms in OpenJPEG.
-With `-d:danger`, whole decodes here took 924 ms (5/3) and 296 ms (9/7).
+Built with `-d:release --passC:-march=x86-64-v3`. In another release run, whole decodes took
+916 ms here and 1123 ms in OpenJPEG for 5/3, and 286 ms here and 493 ms in OpenJPEG for 9/7.
+With `-d:danger`, whole decodes here took 883 ms (5/3) and 303 ms (9/7).
 Each time is the best of seven runs and includes reading the file and writing
 a PPM. Memory is the smallest accepted `maxBytes`, excluding the file and the caller's buffer.
 A picture in tiles needs workspace for its largest tile. A request of several tiles also reserves
 32 bytes per tile for `J2kResult.gaps`, which locates missing tiles in the output.
-Measured on 2026-12-30 at commit `04be36b`, on one thread of a Ryzen 9 3950X under load, using
+Measured on 2026-12-30 at commit `0f5ff45`, on one thread of a Ryzen 9 3950X under load, using
 Nim 2.4.4, GCC 12.2 and OpenJPEG 2.5.0. [Benchmark source](tools/bench.nim).
 
 ## Documentation

@@ -11,6 +11,7 @@ If you persist enum ordinals, update them for the remaining names.
 The existing calls still default to stored samples. If you set a tight `maxBytes` for requests
 covering several tiles, allow another 32 bytes per tile, including when peeking. A tight
 `maxWork` also needs to cover the work of finding gaps.
+`$` on `J2kInfo` now gives a one-line summary; read the fields if you printed the whole object.
 
 ### Opens now
 
@@ -19,18 +20,19 @@ covering several tiles, allow another 32 bytes per tile, including when peeking.
 - Pictures with regions of interest (RGN, the Maxshift method) decode, with the marker in the main header or in
   that of a tile.
 - Pictures whose packet headers stand apart from their packets decode, in the main header (PPM) or in those of
-  tile-parts (PPT).
+  tile-parts (PPT). Data that end before the last wanted packet of such a tile return `j2CutData`, including
+  when they stop after the first byte of an SOP marker.
 - Pictures whose components have different wavelets in one tile (COC) decode, with lossless 5/3 beside lossy
   9/7, each with its own levels and quantisation.
-- All 23 ITU-T T.803 Part 1 Class 1 test streams decoded within the standard's tolerances, 15 exactly in
-  every sample.
+- All 23 ITU-T T.803 Part 1 Class 1 test streams decode within the standard's tolerances, 15 with no
+  difference in the samples that the standard compares.
 
 ### Changed
 
 - Load a regular file with `readJ2kFile`, inspect its headers with `peekJ2kFile`, or decode bytes in
   memory into a reusable `J2kImage`. Both file calls can return `j2IoFailed` and count the file,
   workspace and output against `maxBytes`. Decoding from memory into a `J2kImage` counts the
-  workspace and output. `$` on `J2kInfo` gives a one-line picture summary.
+  workspace and output.
 - Choose a preview with `J2kOptions.atLeast`, the minimum length of its longer side in pixels.
   Pass info from a peek with the same `atLeast` and `region` to `outputSize`.
 - Set `J2kOptions.pixels` to `j2pRgb8` or `j2pRgba8` for packed 8-bit pixels ready to display.
@@ -42,8 +44,6 @@ covering several tiles, allow another 32 bytes per tile, including when peeking.
   to the output's top left. RGB clears these rectangles to black and RGBA clears them to
   transparent, including where a repeated sample crosses a tile seam. Check the status for damage
   within a tile that was written.
-- Data that end before the last wanted packet of a tile with separate packet headers return
-  `j2CutData`, including when the data stop after the first byte of an SOP marker.
 - Decoding is as fast as in 0.2.0.
 
 ## 0.2.0 - 2026-12-30
