@@ -3,7 +3,7 @@
 How the code is laid out and why. Keep it true: change it in the same commit as the code.
 
 ## Modules
-- `src/nimJPEG2000io.nim`: the entry module: the public calls, and the one routine that runs the stages below in order.
+- `src/nimJPEG2000io.nim` owns the public calls, reads files, and runs the stages below in order.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
 - `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C). It restores the interval with a counted shift and refills the code register at byte boundaries.
@@ -127,15 +127,16 @@ with the same `layout.nim`, and compares the reduction with the levels itself. I
 `pixels.nim` for stored output and `displayoutput.nim` for display output.
 
 ## Layers and import rules
-The library uses the standard library only, and no module reads a file or the clock: the caller hands in the
-bytes. `src/nimJPEG2000io.nim` is the entry module; everything else is in `src/nimJPEG2000io/`, one concern a
-file. No module there imports the entry module, and imports make no cycle. `types.nim` is at the bottom.
+The library uses the standard library only. The entry module `src/nimJPEG2000io.nim` reads files
+and passes their bytes to the same stages used for in-memory input. The shared budget counts file
+bytes before parsing and `J2kImage` output bytes before checking tile memory.
+Modules under `src/nimJPEG2000io/` work on bytes in memory. Imports are acyclic, with `types.nim`
+at the bottom.
 
 ## Threads and data ownership
-The library starts no thread and has no global `var`. A call works on what it is given and on what it
-allocates itself, so calls in different threads do not share anything, as long as each has its own `dst` and
-its own `J2kDecoder`. A `J2kDecoder` serves one call at a time and can be moved, not copied. The input is
-read only and not kept after the call. `stop` is called on the thread that made the call.
+The library starts no thread and has no global `var`. Give each concurrent decode its own `dst` or
+`J2kImage`, and its own `J2kDecoder` if it uses one. A `J2kDecoder` is movable and serves one call
+at a time. The call borrows its input bytes for reading and asks `stop` on the calling thread.
 
 ## Conformance tool
 

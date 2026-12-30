@@ -5,6 +5,18 @@ For tasks and examples start at [index.md](index.md).
 
 ## nimJPEG2000io
 
+### `J2kImage`
+
+```nim fragment
+J2kImage = object
+  width*, height*: int       ## Dimensions in pixels.
+  channels*: int ## Channels per pixel. RGB and RGBA use one byte per channel. For stored pixels, use
+                 ## `J2kResult.info.pixelStride` for the bytes per pixel and `outputChannels` for their layout.
+  pixels*: seq[byte]         ## The output bytes, with no padding between rows.
+```
+
+Owns tightly packed rows of pixels, from top to bottom.
+
 ### `J2kDecoder`
 
 ```nim fragment
@@ -59,6 +71,37 @@ Decodes one picture, as the call with a `J2kDecoder` does, and keeps no memory.
 
 Raises nothing.
 
+### `decodeJ2k`
+
+```nim fragment
+proc decodeJ2k(data: openArray[byte]; image: var J2kImage;
+               options = J2kOptions()): J2kResult
+```
+
+Decodes bytes in memory into `image`, keeping any partial picture the status describes. A successful empty region keeps its output layout. A failure with `written` zero clears the image. Pixel storage is reused when it fits and does not overlap `data`. `maxBytes` counts the decode workspace and the requested output bytes.
+
+Raises nothing.
+
+### `readJ2kFile`
+
+```nim fragment
+proc readJ2kFile(path: string; image: var J2kImage; options = J2kOptions()): J2kResult
+```
+
+Reads and decodes a regular file into `image`, as `decodeJ2k` does for bytes in memory. An open or read failure, a non-regular file, or a change in size while reading returns `j2IoFailed` and clears the image. `maxBytes` counts the file size checked before reading, the decode workspace and the output bytes.
+
+Raises nothing.
+
+### `peekJ2kFile`
+
+```nim fragment
+proc peekJ2kFile(path: string; options = J2kOptions()): J2kResult
+```
+
+Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if the file cannot be read or its size changes while reading. `maxBytes` counts the file size checked before reading and the workspace counted by `peekJ2k`.
+
+Raises nothing.
+
 ### `outputSize`
 
 ```nim fragment
@@ -92,7 +135,7 @@ J2kStatus = enum
   j2InvalidRequest,         ## The caller's options are not a request that can be attempted.
   j2LimitReached,           ## The image would pass a width, height, sample, byte or work limit.
   j2BufferTooSmall,         ## The caller's output buffer cannot hold the pixels.
-  j2IoFailed,               ## The image data could not be read. No call returns it yet.
+  j2IoFailed,               ## The file was unreadable, was not a regular file, or changed size while being read.
   j2Stopped                  ## The caller asked the operation to stop.
 ```
 
@@ -228,7 +271,8 @@ J2kOptions = object
   maxSamples*: int64 ## Maximum samples across all channels, in both the stored and requested layouts.
                      ## The larger count applies. Zero means DefaultMaxSamples.
                      ## A negative value is an invalid request. Judged as maxWidth is.
-  maxBytes*: int64 ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
+  maxBytes*: int64 ## Maximum live workspace bytes, plus the file size for the file calls and the requested
+                   ## output bytes for decodes into a `J2kImage`. Zero means DefaultMaxBytes.
                    ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
                    ## output sample today (8 without a wavelet level), and up to 28 with the smallest
                    ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
@@ -292,9 +336,9 @@ J2kColourSpace = object
   precedence*: int8 ## Zero: T.800 I.5.3.3 has a reader of JP2 ignore what the file says, and what a JPX
                     ## file says is not told.
   approximation*: uint8      ## Zero, as precedence is.
-  iccProfile*: J2kSpan ## Where the embedded profile stands in the bytes given to the call: `offset` from their
-                       ## first byte and `len` bytes, always wholly inside them. Nothing is copied or checked as
-                       ## a profile: cut it out of the same bytes. Zero length for another kind.
+  iccProfile*: J2kSpan ## Where the embedded profile stands in the input bytes, including for a file call.
+                       ## `offset` is from their first byte and `len` is the number of bytes, wholly within the
+                       ## input. Read the span from the same input to get the profile. Zero length for another kind.
 ```
 
 One declared colour specification (T.800 I.5.3.3).
@@ -440,12 +484,23 @@ J2kResult = object
                 ## 
                 ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
                 ## or none of the tiles could be read. Bytes of `dst` past the output never change.
+                ## With a `J2kImage`, the image holds these bytes and is cleared on a failure with 0 written.
   feature*: J2kFeature       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
   marker*: uint16            ## Codestream marker code at the failure, or zero when unavailable.
   box*: uint32               ## Meant for the JP2 box type code at the failure. No call fills it yet: always zero.
 ```
 
 Reports the outcome and the image information obtained.
+
+### `$`
+
+```nim fragment
+func `$`(info: J2kInfo): string
+```
+
+Summarizes the wrapper, dimensions, output channels and declared colour space on one line. Uses the source dimensions when the output rectangle is unavailable.
+
+Raises nothing.
 
 ### `ok`
 
