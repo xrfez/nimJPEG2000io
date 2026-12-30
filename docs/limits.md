@@ -13,8 +13,9 @@
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
 | keep the smallest value of a 38-bit sample in a single reversible 5/3 coefficient without a colour transform: Part 1 allows at most 37 magnitude bit-planes | Expect that sample to be one higher than in the source picture. If you make the file yourself, avoid the smallest value or use the reversible colour transform, which can keep it. |
 
-A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature. All names are those of
-[`J2kFeature`](api.md). `peekJ2k` tells it before you allocate anything.
+A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature where it is known. All names
+are those of [`J2kFeature`](api.md); `j2fUnspecified` stands for a feature without one, such as an unknown file
+brand. `peekJ2k` tells it before you allocate anything.
 
 A damaged file is not always noticed. JPEG 2000 has no checksum, so a changed byte often gives wrong pixels
 with the status `j2Ok`. If you must know that the bytes are whole, check a hash of your own.
@@ -160,11 +161,13 @@ The same holds before the decode: a peek of a cut file is not `ok`, and the deco
 
 ```nim fragment
 # wrong
-saveAsRgb(pixels)
+let picture = decodeJ2k(data, image)
+saveAsRgb(image.pixels)
 
 # right
-if peek.info.colourSpaces.len > 0 and peek.info.colourSpaces[0].kind == j2cSrgb:
-  saveAsRgb(pixels)
+let picture = decodeJ2k(data, image, J2kOptions(pixels: j2pRgb8))
+if picture.written > 0:
+  saveAsRgb(image.pixels)
 ```
 
 A bare codestream names no colour space: what its channels mean, you have to know.
@@ -211,7 +214,8 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   through 32 bits, or eight through 38 bits.
 - **The memory of the operation.** `maxBytes` counts workspace, including the lists in `info` and the
   stored-pixel buffer used for display conversion. A request of several tiles reserves 32 bytes per
-  tile for `gaps`, in a peek too, and counts at most 510 units per tile towards `maxWork`.
+  tile for `gaps`, in a peek too. Towards `maxWork` it counts at most 510 units per tile, and one unit
+  per stored channel.
   The list is allocated only when a gap has pixels.
   Both file calls also count the file size before
   reading it. They and `decodeJ2k` into a `J2kImage` count the requested output bytes. `peekJ2k` does not:

@@ -87,7 +87,7 @@ High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture sub
 Some colour and opacity layouts are refused for RGB or RGBA output (`j2fDisplayChannels`).
 Use `j2pStored` to read their samples.
 
-`peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
+`peekJ2k` tells of unsupported features in the headers, by name where it knows one. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
 for writing JPEG 2000 and other operations outside the decoder's scope.
 
 ## How fast
