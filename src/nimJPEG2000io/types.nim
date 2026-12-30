@@ -26,6 +26,7 @@ type
 
   J2kFeature* = enum
     ## Feature named when a decoder cannot handle it.
+    ## No public call returns `j2fDisplayChannels` yet.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fPoc = "packet order changes (POC)"

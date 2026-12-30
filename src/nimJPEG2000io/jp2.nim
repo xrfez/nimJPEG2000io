@@ -219,6 +219,14 @@ proc readImageHeader(
     )
     result = j2Ok
 
+proc profileColourSpace*(data: openArray[byte], profile: Span): uint32 {.raises: [].} =
+  ## Reads the ICC data colour space signature (T.800 Table I.18), or zero if
+  ## the profile span or the signature at bytes 16 through 19 is unavailable.
+  var reader: Cursor
+  if initCursor(data, profile.offset, profile.len, reader) == j2Ok and
+      reader.skip(16) == j2Ok:
+    discard reader.readU32(data, result)
+
 proc readColour(
     data: openArray[byte], content: Span, anyProfile: bool, spec: var ColourSpec
 ): J2kStatus {.raises: [].} =

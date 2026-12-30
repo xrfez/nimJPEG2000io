@@ -11,7 +11,7 @@
 | read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
 | give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
-| keep the smallest value of a 38-bit sample: a file of Part 1 has at most 37 bit-planes, so that value is lost in the file | Expect it to differ from the source picture: the file cannot hold it. |
+| keep the smallest value of a 38-bit sample in a single reversible 5/3 coefficient without a colour transform: Part 1 allows at most 37 magnitude bit-planes | The coefficient falls one short of the required magnitude. Reversible colour synthesis can reconstruct the smallest sample. |
 
 A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature. All names are those of
 [`J2kFeature`](api.md). `peekJ2k` tells it before you allocate anything.

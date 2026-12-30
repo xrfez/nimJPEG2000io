@@ -2,12 +2,26 @@
 ## size checks fails testSpans. Ignoring association, sign, chroma centring, or opacity fails
 ## testLayouts, testScaling, testSycc, or testOpacity respectively. testRefusals exercises
 ## ambiguous channel meanings and layouts. testFixtures converts decoded interleaved rows.
+## Rejecting association 65535 fails testLayouts. Changing 1.402 to 1.403 or rounding
+## sYCC colours before undoing premultiplication fails testSycc.
+## Defaulting the file bytes fails the static check. Copying an unnamed fourth byte
+## or writing alpha 254 fails testLayouts. Assuming the wrong stored stride or
+## copying premultiplied RGB fails testOpacity. Skipping the final RGBA byte fails
+## testSpans. Treating packed sYCC as RGB fails testSycc. Ignoring the ICC profile
+## length or signature offset fails testIcc.
 
 import std/[assertions, math, os, strutils]
 import nimJPEG2000io
 import nimJPEG2000io/display
 
 const Canary = 0xA5'u8
+
+static:
+  var plan: DisplayPlan
+  var feature: J2kFeature
+  doAssert not compiles(
+    planDisplay(info = J2kInfo(), form = displayRgb, plan = plan, feature = feature)
+  ), "planDisplay must require the file bytes"
 
 func channel(index, association: int, kind = j2chColour): J2kChannel =
   J2kChannel(index: index, kind: kind, association: uint16(association))
@@ -59,7 +73,7 @@ proc convert(
 ): seq[byte] =
   var plan: DisplayPlan
   var feature: J2kFeature
-  let status = planDisplay(info, form, plan, feature, data)
+  let status = planDisplay(info, data, form, plan, feature)
   doAssert status == j2Ok,
     "Picture was refused: " & describe(J2kResult(status: status, feature: feature))
   doAssert feature == j2fUnspecified
@@ -103,6 +117,15 @@ proc testLayouts() =
     @[3'u8, 199, 1], "RGB16 also follows associations and little-endian order"
   bgr.channels.add channel(2, 1)
   doAssert convert(bgr, displayRgb, [30'u8, 20, 10], 1) == @[10'u8, 20, 30]
+  bgr.channels.add channel(0, 65535)
+  for form in DisplayForm:
+    let expected =
+      if form == displayRgb:
+        @[10'u8, 20, 30]
+      else:
+        @[10'u8, 20, 30, 255]
+    doAssert convert(bgr, form, [30'u8, 20, 10], 1) == expected,
+      "A colour definition without an association claims no colour"
   for count in 1 .. 4:
     var bare = layout([8, 8, 8, 8].toOpenArray(0, count - 1))
     bare.wrapper = j2wCodestream
@@ -119,6 +142,22 @@ proc testLayouts() =
       "Only bare codestreams use unnamed channels, without inferred opacity"
 
 proc testOpacity() =
+  var padded = layout([8, 8, 8, 8], kind = j2cSrgb)
+  padded.channels.setLen(3)
+  doAssert convert(padded, displayRgba, [10'u8, 20, 30, 40], 1) == @[10'u8, 20, 30, 255],
+    "An unnamed fourth byte does not supply opacity"
+  padded.channels.add channel(3, 0, j2chPremultipliedOpacity)
+  doAssert convert(padded, displayRgba, [10'u8, 20, 30, 40], 1) == @[
+    64'u8, 128, 191, 40
+  ], "Packed premultiplied colours still need straightening"
+  padded.channels.setLen(3)
+  padded.pixelStride = 5
+  let pixels = [10'u8, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+  doAssert convert(padded, displayRgba, pixels, 2) ==
+    @[10'u8, 20, 30, 255, 60, 70, 80, 255], "RGB advances by the stored stride"
+  padded.channels.add channel(3, 0, j2chOpacity)
+  doAssert convert(padded, displayRgba, pixels, 2) ==
+    @[10'u8, 20, 30, 40, 60, 70, 80, 90], "RGBA advances by the stored stride"
   # A 16-bit alpha comes before B of 24 bits, G of 38 bits and signed R of 10 bits.
   var info = layout([16, 24, 38, 10], {3'u8}, j2cSrgb)
   info.channels =
@@ -170,10 +209,14 @@ func syccReference(y, cb, cr: float64): array[3, byte] =
   [rounded(r), rounded(g), rounded(b)]
 
 proc testSycc() =
+  const Denominator = 587_000
   let info = layout([8, 8, 8], kind = j2cSycc)
+  doAssert convert(info, displayRgba, [2'u8, 129, 129], 1) == @[3'u8, 1, 4, 255],
+    "Packed sYCC still needs colour conversion"
   var
     src: seq[byte] = @[]
     originals, expected: seq[array[3, byte]] = @[]
+    ties: seq[set[range[0 .. 2]]] = @[]
   for i in 0 .. 51:
     for j in 0 .. 51:
       for k in 0 .. 51:
@@ -186,14 +229,25 @@ proc testSycc() =
         let cr = rounded(128 + (r - y) / (2 - 2 * 0.299))
         src.add [y8, cb, cr]
         originals.add [byte(r), byte(g), byte(b)]
-        expected.add syccReference(
-          float64(y8), float64(int(cb) - 128), float64(int(cr) - 128)
-        )
+        # Compute the inverse as exact fractions to identify exact half steps.
+        let red = 1000 * int(y8) + 1402 * (int(cr) - 128)
+        let blue = 1000 * int(y8) + 1772 * (int(cb) - 128)
+        let green = 1_000_000 * int(y8) - 299 * red - 114 * blue
+        var inverse: array[3, byte]
+        var halves: set[range[0 .. 2]]
+        for c, numerator in [587 * red, green, 587 * blue]:
+          let clipped = clamp(numerator, 0, 255 * Denominator)
+          inverse[c] = byte((clipped + Denominator div 2) div Denominator)
+          if clipped mod Denominator == Denominator div 2:
+            halves.incl c
+        expected.add inverse
+        ties.add halves
   let got = convert(info, displayRgb, src, originals.len)
   for i, pixel in originals:
     for c in 0 .. 2:
       let value = got[3 * i + c]
-      doAssert abs(int(value) - int(expected[i][c])) <= 1,
+      doAssert value == expected[i][c] or
+        (c in ties[i] and int(value) + 1 == int(expected[i][c])),
         "sYCC cube disagrees with inverse"
       doAssert abs(int(value) - int(pixel[c])) <= 1,
         "sYCC cube exceeds round trip tolerance"
@@ -224,20 +278,26 @@ proc testSycc() =
   doAssert convert(opacity, displayRgb, srcWithAlpha, 2) == @[40'u8, 40, 40, 40, 40, 40]
   doAssert convert(opacity, displayRgba, srcWithAlpha, 2) ==
     @[0'u8, 0, 0, 0, 102, 102, 102, 100], "RGBA undoes sYCC premultiplication"
+  doAssert convert(opacity, displayRgba, [2'u8, 129, 129, 8], 1) == @[
+    108'u8, 30, 120, 8
+  ], "sYCC rounds the colours after dividing by opacity"
 
 proc testSpans() =
+  var straightRgba = layout([8, 8, 8, 8], kind = j2cSrgb)
+  straightRgba.channels[3] = channel(3, 0, j2chOpacity)
   for info in [
     layout([8]),
     layout([16]),
     layout([8, 8, 8], kind = j2cSrgb),
     layout([16, 16, 16], kind = j2cSrgb),
+    straightRgba,
   ]:
     let stride = int(info.pixelStride)
     for form in DisplayForm:
       let outStride = 3 + ord(form == displayRgba)
       var plan: DisplayPlan
       var feature: J2kFeature
-      doAssert planDisplay(info, form, plan, feature) == j2Ok
+      doAssert planDisplay(info, [], form, plan, feature) == j2Ok
       for count in [0, 1, 2, 63, 64, 65]:
         var src = newSeq[byte]((count + 2) * stride)
         var dst = newSeq[byte]((count + 2) * outStride)
@@ -256,9 +316,9 @@ proc testSpans() =
             if info.outputChannels.len == 1:
               for k in 0 .. 2:
                 want[x * outStride + k] = value
-            else:
+            elif c < outStride:
               want[x * outStride + c] = value
-          if outStride == 4:
+          if outStride == 4 and info.outputChannels.len < 4:
             want[x * outStride + 3] = 255
         doAssert convertDisplay(
           plan,
@@ -281,7 +341,7 @@ proc testSpans() =
   doAssert convertDisplay(DisplayPlan(), [], dst, 0) == j2InvalidRequest, "Missing plan"
   var plan: DisplayPlan
   var feature: J2kFeature
-  doAssert planDisplay(layout([8]), displayRgb, plan, feature) == j2Ok
+  doAssert planDisplay(layout([8]), [], displayRgb, plan, feature) == j2Ok
   doAssert convertDisplay(plan, [], dst, 0) == j2Ok
 
 proc testRefusals() =
@@ -289,8 +349,8 @@ proc testRefusals() =
   var feature: J2kFeature
   proc refused(info: J2kInfo, message: string, data: openArray[byte] = []) =
     for form in DisplayForm:
-      doAssert planDisplay(layout([8]), form, plan, feature) == j2Ok
-      doAssert planDisplay(info, form, plan, feature, data) == j2UnsupportedFeature,
+      doAssert planDisplay(layout([8]), [], form, plan, feature) == j2Ok
+      doAssert planDisplay(info, data, form, plan, feature) == j2UnsupportedFeature,
         message
       doAssert feature == j2fDisplayChannels
       doAssert describe(J2kResult(status: j2UnsupportedFeature, feature: feature)) ==
@@ -357,10 +417,10 @@ proc testRefusals() =
   rgb.channels[2] = channel(2, 0, j2chOpacity)
   rgb.colourSpaces[0].kind = j2cGrey
   rgb.channels.delete(1)
-  doAssert planDisplay(rgb, displayRgba, plan, feature) == j2UnsupportedFeature,
+  doAssert planDisplay(rgb, [], displayRgba, plan, feature) == j2UnsupportedFeature,
     "RGBA requires a readable opacity sample"
   rgb.pixelStride = 0
-  doAssert planDisplay(rgb, displayRgb, plan, feature) == j2InvalidRequest,
+  doAssert planDisplay(rgb, [], displayRgb, plan, feature) == j2InvalidRequest,
     "Invalid pixel stride"
 
 proc testIcc() =
@@ -375,17 +435,17 @@ proc testIcc() =
     if signature == "RGB ":
       doAssert convert(rgb, displayRgb, [23'u8, 89, 157], 1, file) == @[23'u8, 89, 157]
     else:
-      doAssert planDisplay(rgb, displayRgb, plan, feature, file) == j2UnsupportedFeature,
+      doAssert planDisplay(rgb, file, displayRgb, plan, feature) == j2UnsupportedFeature,
         "Only RGB and grey ICC data spaces can be used as stored"
   var grey = layout([8], kind = j2cIcc)
   grey.colourSpaces = rgb.colourSpaces
   for i, c in "GRAY":
     file[17 + i] = byte(c)
   doAssert convert(grey, displayRgb, [21'u8], 1, file) == @[21'u8, 21, 21]
-  doAssert planDisplay(grey, displayRgb, plan, feature) == j2UnsupportedFeature,
+  doAssert planDisplay(grey, [], displayRgb, plan, feature) == j2UnsupportedFeature,
     "Missing ICC bytes"
   grey.colourSpaces[0].iccProfile.len = 19
-  doAssert planDisplay(grey, displayRgb, plan, feature, file) == j2UnsupportedFeature,
+  doAssert planDisplay(grey, file, displayRgb, plan, feature) == j2UnsupportedFeature,
     "ICC signature must lie inside the profile"
 
 proc testFixtures() =
