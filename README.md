@@ -3,13 +3,19 @@
 Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your Nim program.
 
 - Plain Nim. The standard library is the only dependency, so there is no C library to install.
+- On one 2048 x 2048 picture that the benchmark generates, a whole decode took about four fifths of
+  OpenJPEG's time when coded lossless and two thirds when coded lossy at ten to one, with Nim's
+  runtime checks on. See [How fast](#how-fast).
+- Read a file into packed RGB or RGBA in one call. Decode a region or a preview sized by its
+  longer side (`atLeast`) without first decoding the whole picture. In a preview, pictures with a
+  palette stay at full size.
+- Decodes all 23 of the standard's own Part 1 test pictures (ITU-T T.803) within its class 1
+  tolerances, 15 of them with no difference in the samples that the standard compares. GitHub
+  [checks this](.github/workflows/conformance.yml) every week.
 - Size, samples, decoder memory and work are limited by default; set your own limits for untrusted
-  files. The decoder returns a status you can read with `describe`. See
+  files. The decoder returns a status you can read with `describe`. If only some tiles can be
+  decoded, `J2kResult.gaps` locates the unwritten parts of the output. See
   [decoding untrusted files](docs/guide/untrusted.md).
-- Decode a region, or a preview by its longer side with `atLeast`, without first making the whole
-  picture.
-- Whole-image decoding beat OpenJPEG on the measured lossless and lossy files with Nim's
-  runtime checks enabled. See [the benchmark](#how-fast).
 
 ## Install
 
@@ -51,8 +57,6 @@ fourth byte of straight opacity or `j2pStored` for the file's samples and opacit
   PCRL or CPRL order, which can change within a tile (POC). Any number of quality layers, precincts of any
   size, the markers SOP and EPH between the packets, and packet headers that stand apart from their packets
   (PPM, PPT).
-- When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
-  is black in RGB and transparent in RGBA if another tile can be decoded.
 - Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
   [Sample storage](docs/guide/decode.md#what-comes-out) gives the byte widths and order.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
@@ -70,31 +74,44 @@ fourth byte of straight opacity or `j2pStored` for the file's samples and opacit
 The words for the parts of a file (tile, tile-part, quality layer, precinct, packet order, code-block) are in
 [Words of the file](docs/limits.md#words-of-the-file).
 
+When a cut or damaged file gives a partial picture, `J2kResult.gaps` marks where missing or skipped
+tiles would have contributed pixels. Those rectangles are black in RGB and transparent in RGBA.
+Check the status for damage within tiles that were written. See
+[decoding untrusted files](docs/guide/untrusted.md).
+
 ## What is refused
 
+Every coding feature of Part 1 is decoded; no refusal names one.
 The decoder refuses Part 2 coding extensions, Motion JPEG 2000 (Part 3),
 High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
+Some colour and opacity layouts are refused for RGB or RGBA output (`j2fDisplayChannels`).
+Use `j2pStored` to read their samples.
 
-`peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
+`peekJ2k` tells of unsupported features in the headers, by name where it knows one. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
 for writing JPEG 2000 and other operations outside the decoder's scope.
 
 ## How fast
 
-On this picture, a whole decode with `-d:release` and Nim's runtime checks enabled takes about four
-fifths of OpenJPEG's time for lossless 5/3 and two thirds for lossy 9/7 compressed ten to one.
+The benchmark generates one 2048 x 2048 RGB picture (waves of colour, discs and light noise) and
+codes it twice: lossless 5/3, and lossy 9/7 compressed ten to one. Other pictures can give other
+ratios. With Nim's runtime checks enabled, decoding the whole picture took about four fifths of
+OpenJPEG's time for 5/3 and two thirds for 9/7. Both decoders took about the same time for the
+64 x 64 region.
 
 | 2048 x 2048 RGB, user time | 5/3: here | 5/3: OpenJPEG | 9/7: here | 9/7: OpenJPEG | memory here |
 |---|---|---|---|---|---|
-| whole picture | 941 ms | 1156 ms | 335 ms | 488 ms | 235 MB |
-| 64 x 64 region | 46 ms | 50 ms | 25 ms | 26 ms | 0.5 MB |
-| `reduce` 3 (256 x 256) | 15 ms | 21 ms | 16 ms | 20 ms | 3.7 MB |
+| whole picture | 825 ms | 1036 ms | 329 ms | 481 ms | 235 MB |
+| 64 x 64 region | 46 ms | 47 ms | 25 ms | 26 ms | 0.5 MB |
+| `reduce` 3 (256 x 256) | 15 ms | 21 ms | 14 ms | 19 ms | 3.7 MB |
 
-Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger`, whole decodes took 927 ms (5/3)
-and 306 ms (9/7). Each time is the best of seven runs and includes reading the file and writing
+Built with `-d:release --passC:-march=x86-64-v3`. In another release run, whole decodes took
+916 ms here and 1123 ms in OpenJPEG for 5/3, and 286 ms here and 493 ms in OpenJPEG for 9/7.
+With `-d:danger`, whole decodes here took 883 ms (5/3) and 303 ms (9/7).
+Each time is the best of seven runs and includes reading the file and writing
 a PPM. Memory is the smallest accepted `maxBytes`, excluding the file and the caller's buffer.
 A picture in tiles needs workspace for its largest tile. A request of several tiles also reserves
 32 bytes per tile for `J2kResult.gaps`, which locates missing tiles in the output.
-Measured on 2026-12-30 at commit `7cacc89`, on one thread of a Ryzen 9 3950X under load, using
+Measured on 2026-12-30 at commit `0f5ff45`, on one thread of a Ryzen 9 3950X under load, using
 Nim 2.4.4, GCC 12.2 and OpenJPEG 2.5.0. [Benchmark source](tools/bench.nim).
 
 ## Documentation

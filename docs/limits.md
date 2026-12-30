@@ -5,26 +5,27 @@
 | It does not | Do this instead |
 |---|---|
 | write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
-| decode every JPEG 2000 file: the [README](../README.md#what-is-refused) lists what is refused | Decode that file with another program, such as OpenJPEG's `opj_decompress`. If you make the files yourself, `opj_compress` without options writes one tile in LRCP order. |
+| decode Part 2 coding extensions, Motion JPEG 2000, High-throughput JPEG 2000 or [JPX outside the supported subset](../README.md#what-is-refused) | Use a decoder that supports the file's features. |
 | show CMYK, Lab or an unsupported colour or opacity layout as RGB or RGBA (`j2fDisplayChannels`), or apply an ICC profile | Ask for `j2pStored`. Use `info.colourSpaces` and convert the samples with colour management when needed. |
 | blend a picture with opacity over a background | The opacity is a channel of its own: [blend it yourself](guide/decode.md#opacity). |
-| read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
+| decode directly from a stream | Read the stream into memory and pass the bytes to `decodeJ2k`. For a regular file, use `readJ2kFile` to decode or `peekJ2kFile` to inspect its headers. |
 | give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
 | keep the smallest value of a 38-bit sample in a single reversible 5/3 coefficient without a colour transform: Part 1 allows at most 37 magnitude bit-planes | Expect that sample to be one higher than in the source picture. If you make the file yourself, avoid the smallest value or use the reversible colour transform, which can keep it. |
 
-A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature. All names are those of
-[`J2kFeature`](api.md). `peekJ2k` tells it before you allocate anything.
+A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature where it is known. All names
+are those of [`J2kFeature`](api.md); `j2fUnspecified` stands for a feature without one, such as an unknown file
+brand. `peekJ2k` tells it before you allocate anything.
 
 A damaged file is not always noticed. JPEG 2000 has no checksum, so a changed byte often gives wrong pixels
 with the status `j2Ok`. If you must know that the bytes are whole, check a hash of your own.
 
 ## Words of the file
 
-- **Tile**: a rectangle of the picture coded on its own, with its own data. Any number is read. A
-  tile that is missing from the file is 0 in every channel. Zero is black in an unsigned grey or RGB picture
-  and the middle of the sample range in a signed one. A channel at half size is 0 wherever it shows a sample
-  of that tile, which can be one pixel past its edge.
+- **Tile**: a rectangle of the picture coded on its own, with its own data. Any number is read. When
+  a partial picture is returned, `J2kResult.gaps` locates unwritten tiles in output pixels. A stored
+  channel is zero wherever it would show a sample of such a tile, which can extend past the tile edge.
+  RGB and RGBA clear every channel in each gap, giving black and transparent pixels respectively.
 - **Tile-part**: a piece of a tile's data with a header of its own. A tile can be split into up to 255, for
   example one for each quality layer. Any number is read.
 - **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
@@ -48,6 +49,7 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 - **Packet headers that stand apart** (PPM, PPT): a file can keep the headers of its packets in its main header
   or in those of tile-parts. They are read. Where a tile has them in several segments they are joined, and their
   bytes count toward `maxBytes`. When they end before the last packet that is needed, the status is `j2CutData`.
+  The same status applies when the data for a wanted packet end after the first byte of an SOP marker.
   Bytes left over behind it are not looked at.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
   1,024 samples per side and 4,096 samples in all. Its data can be cut into many segments (TERMALL and
@@ -76,7 +78,7 @@ distinguishes a successful empty region from a failure.
 | `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2CutData` | The file ends before a required length, a tile or an announced part is missing, or packet bytes run out without meeting the shortening rule below. | Often: blurred, in one flat tone, or 0 where a tile is missing. | Look at `written`. Get the whole file. |
 | `j2DamagedData` | A part of the picture fails its own check. Only some files carry such checks. | Often. | Look at `written`. Show it as damaged, or reject it. |
-| `j2UnsupportedFeature` | The file uses something that is not decoded. `feature` names it. | No. | Use another decoder. |
+| `j2UnsupportedFeature` | The file or requested pixel layout uses a feature named in `feature`. | No. | Try `j2pStored` for a refused display layout, or a decoder that supports the file's features. |
 | `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |
 | `j2LimitReached` | The picture or the work passes a limit of your options. | Only when it has several tiles and some were decoded before: the others are 0. | Look at `written`. Ask for less (`reduce`, `region`), or raise the limit if you trust the file. |
 | `j2BufferTooSmall` | `dst` is shorter than the output. | No. | Make it `outputSize` bytes. |
@@ -159,11 +161,13 @@ The same holds before the decode: a peek of a cut file is not `ok`, and the deco
 
 ```nim fragment
 # wrong
-saveAsRgb(pixels)
+let picture = decodeJ2k(data, image)
+saveAsRgb(image.pixels)
 
 # right
-if peek.info.colourSpaces.len > 0 and peek.info.colourSpaces[0].kind == j2cSrgb:
-  saveAsRgb(pixels)
+let picture = decodeJ2k(data, image, J2kOptions(pixels: j2pRgb8))
+if picture.written > 0:
+  saveAsRgb(image.pixels)
 ```
 
 A bare codestream names no colour space: what its channels mean, you have to know.
@@ -210,7 +214,8 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   through 32 bits, or eight through 38 bits.
 - **The memory of the operation.** `maxBytes` counts workspace, including the lists in `info` and the
   stored-pixel buffer used for display conversion. A request of several tiles reserves 32 bytes per
-  tile for `gaps`, in a peek too, and counts at most 510 units per tile towards `maxWork`.
+  tile for `gaps`, in a peek too. Towards `maxWork` it counts at most 510 units per tile, and one unit
+  per stored channel.
   The list is allocated only when a gap has pixels.
   Both file calls also count the file size before
   reading it. They and `decodeJ2k` into a `J2kImage` count the requested output bytes. `peekJ2k` does not:
