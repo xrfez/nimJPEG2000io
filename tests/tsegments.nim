@@ -219,7 +219,6 @@ block styles_not_built:
     doAssert runs.count == 5
     doAssert result in SegmentsUnsupportedFeatures
 
-  doAssert j2fBypass notin SegmentsUnsupportedFeatures
   doAssert refused(CodingParams(blockCoder: blockHt)) == j2fHighThroughput
   doAssert refused(CodingParams(blockCoder: blockHtMixed)) == j2fHighThroughput
 

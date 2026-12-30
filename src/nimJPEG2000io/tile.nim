@@ -341,7 +341,8 @@ proc checkTiles*(
   ##
   ## The list in `format` is not in the sum: `pixelFormat` charged it, and it stays charged.
   ## Not in the sum is what grows with the packets, of which the headers say nothing: the list of
-  ## the blocks' spans, and the bytes of a block that several packets bring.
+  ## the blocks' spans, the lengths of the segments in a packet, and the bytes of a block that
+  ## come in several spans.
   ##
   ## The memory is charged and given back, so that `budget` has as much left as before. The work
   ## stays charged: that of `tileComponent`, and for each tile 4 units for each source and

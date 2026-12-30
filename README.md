@@ -62,7 +62,8 @@ checks, which are a second net for files you do not trust.
   [Sample storage](docs/guide/decode.md#what-comes-out) gives the byte widths and order.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
-- The code-block styles RESET, vertically causal contexts, predictable termination and segmentation symbols.
+- Every code-block style of Part 1: BYPASS, RESET, TERMALL, vertically causal contexts, predictable
+  termination and segmentation symbols, alone or together.
 - Components at different spacings, as colour at half size (4:2:0, 4:2:2): each sample is repeated over its
   pixels, not smoothed. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
@@ -76,8 +77,7 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 ## What is refused
 
 Changes of packet order (POC) are refused, along with regions of interest,
-packed packet headers, SOP and EPH markers, the code-block styles BYPASS and TERMALL,
-High-throughput (Part 15), and the extensions of Part 2.
+packed packet headers, SOP and EPH markers, High-throughput (Part 15), and the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 

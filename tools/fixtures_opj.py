@@ -461,7 +461,17 @@ def block_styles(out, folder):
         styled(out, folder, "grey53allstyles64", every, "-n", "1", size=(64, 64)),
         styled(out, folder, "grey53bypasslayers", bypass, *large, *layers),
         styled(out, folder, "grey53termalllayers", termall, *large, *layers),
-    ]
+    ] + styled_tiles(out, folder, "grey53bypasstiles", bypass) + styled_tiles(
+        out, folder, "grey53termallparts", termall, *layers, "-TP", "L")
+
+
+def styled_tiles(out, folder, name, style, *options):
+    """A grey picture of 12 bits in four small tiles whose code-blocks have the style `style`, and
+    its samples at a half and a quarter of the size."""
+    size, origin = (31, 23), (5, 3)
+    line = arranged(out, folder, name, 1, "-t", "20,20", "-d", "5,3", "-b", "16,16", *options,
+                    "-M", str(style), size=size, depth=12, origin=origin)
+    return [line, *reduced(out, folder, name, *size, [(12, False, 1, 1)], "exact", origin)]
 
 
 def resync_markers(out, folder):

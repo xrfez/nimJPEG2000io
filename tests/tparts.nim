@@ -26,10 +26,9 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 146
-    ## All of them. No marker segment here refuses those of several layers, of SOP and EPH, with
-    ## packet headers that stand apart and of the styles of code-blocks: the plan, the packets and
-    ## the coding passes do. Those with a palette, channel definitions or opacity are told by the
+  PicturesRead = 148
+    ## All of them. No marker segment here refuses those of SOP and EPH and with packet headers
+    ## that stand apart: the plan and the packets do. Those with a palette, channel definitions or opacity are told by the
     ## wrapper's boxes only.
 
   # T.800 J.10.

@@ -11,7 +11,7 @@
 ## And with the rows sized for the components in place of the channels' sources, their width taken
 ## from the first component in place of the output, or channels without sources let in.
 ## Also with the reset, causal contexts or segmentation symbols refused by the passes, and with the
-## bypass or TERMALL let through by the packets.
+## bypass or TERMALL refused by the packets.
 ## `workOfATile` was seen to fail without any one of the charges for a component, for its levels and
 ## for the precincts, and with the first of them behind `resolve`.
 ## `sourcesAreCharged` was seen to fail without the charge for the sources, and with it behind
@@ -338,9 +338,9 @@ proc everyTileIsAsked() =
       small.cod.coding.precincts[r] = Precinct(x: 4, y: 4)
     small.cod.packets.layers = 2 # The states of all precincts are kept.
     doAssert row.withOwn(tile, small).counted > plain, name & " with small precincts"
-    var bypass = main
-    bypass.cod.coding.blockFlags = {flagBypass}
-    doAssert row.withOwn(tile, bypass).check == (j2UnsupportedFeature, j2fBypass), name
+    var marked = main
+    marked.cod.packets.sop = true
+    doAssert row.withOwn(tile, marked).check == (j2UnsupportedFeature, j2fSop), name
     # With no levels, it cannot be had at half the size.
     var flat = row.withOwn(tile, handMade(128, 128, levels = 0).styles.main)
     doAssert flat.check.isAccepted, name
@@ -539,24 +539,16 @@ template expectRefusal(name: J2kFeature, change: untyped) =
     doAssert got == (j2UnsupportedFeature, name), $got & " instead of " & $name
 
 proc blockStyles() =
-  ## All 64 values of the style byte. Only the bypass and TERMALL can give a block several lengths
-  ## in a packet, and they are refused also beside others. The passes read every style.
+  ## All 64 values of the style byte are read.
   for bits in 0 ..< 64:
     var flags: set[BlockFlag] = {}
     for flag in BlockFlag:
       if (bits shr ord(flag) and 1) == 1:
         flags.incl flag
-    let expected =
-      if flagBypass in flags:
-        (status: j2UnsupportedFeature, feature: j2fBypass)
-      elif flagTerminateAll in flags:
-        (status: j2UnsupportedFeature, feature: j2fTermAll)
-      else:
-        (status: j2Ok, feature: j2fUnspecified)
     var picture = handMade(100, 100)
     picture.coding.blockFlags = flags
     let got = picture.check
-    doAssert got == expected, $got & " for " & $flags
+    doAssert got == (j2Ok, j2fUnspecified), $got & " for " & $flags
 
 proc precinctMemory(picture: Picture, length: int64): int64 =
   ## The bytes of precinct storage that `readPackets` holds after `length` bytes of the tile.
@@ -736,12 +728,12 @@ proc ownSettings() =
   )
   doAssert small.check == (j2Ok, j2fUnspecified)
   doAssert small.counted == small.held(int64) + small.records + small.orderTable
-  let bypass = withSecond(
+  let throughput = withSecond(
     1,
     proc(coding: var CodingParams) =
-      coding.blockFlags = {flagBypass},
+      coding.blockCoder = blockHt,
   )
-  doAssert bypass.check == (j2UnsupportedFeature, j2fBypass)
+  doAssert throughput.check == (j2UnsupportedFeature, j2fHighThroughput)
   let unlike = withSecond(
     1,
     proc(coding: var CodingParams) =

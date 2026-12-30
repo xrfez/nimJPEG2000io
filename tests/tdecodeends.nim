@@ -667,7 +667,7 @@ proc decoderIsUsedAgain() =
     (large, J2kOptions(maxWork: work + 9000), j2LimitReached),
     (large, J2kOptions(maxBytes: memory), j2LimitReached),
     (large[0 ..< 900], J2kOptions(), j2CutData),
-    (fixture("grey53bypass.j2k"), J2kOptions(), j2UnsupportedFeature),
+    (fixture("grey53sop.j2k"), J2kOptions(), j2UnsupportedFeature),
     (@[1'u8, 2, 3], J2kOptions(), j2NotJpeg2000),
   ]:
     asked = 0

@@ -6,8 +6,7 @@
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
 ## that is read today refused in checkStyle, as those of several layers were; SOP or EPH let
-## through there; BYPASS or TERMALL let through in `severalLengths`, or RESET refused in
-## segments.nim; POC, RGN, PPM or PPT let through before the packets; a picture refused by
+## through there; RESET refused in segments.nim; POC, RGN, PPM or PPT let through before the packets; a picture refused by
 ## another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile of
 ## a picture left out. A picture taken from the manifest was missed by the count, or by its name
 ## when a table has it.
@@ -22,9 +21,8 @@ import nimJPEG2000io/[coding, grid, layout, packets, segments, tables, types]
 import decoding, packetstreams, refpics
 
 const
-  PicturesRead = 119
-    ## Among them are those of the styles RESET, VSC, PTERM and SEGSYM alone, which change
-    ## nothing in a packet, and those with a palette, channel definitions or opacity, which
+  PicturesRead = 132
+    ## Among them are those of every code-block style, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
   SeveralTiles = {
     "rgb53thin.jp2": 9,
@@ -57,17 +55,11 @@ const
     "rgb97sub2x2tiles.j2k": 9,
     "rgb97sub2x1tiles.j2k": 9,
     "rgb97all2x2tiles.j2k": 9,
+    "grey53bypasstiles.j2k": 4,
+    "grey53termallparts.j2k": 4,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
     j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
-    j2fBypass: @[
-      "grey53bypass.j2k", "grey53bypass64.j2k", "grey53bypasstermall.j2k",
-      "grey53allstyles.j2k", "grey53allstyles64.j2k", "grey53bypasslayers.j2k",
-    ],
-    j2fTermAll: @[
-      "grey53termall.j2k", "grey53resettermall.j2k", "grey53termallcausal.j2k",
-      "grey53termallpterm.j2k", "grey53termalllayers.j2k",
-    ],
     j2fSop: @["grey53sop.j2k", "grey53sopeph.j2k", "grey53sopephtiles.j2k"],
     j2fEph: @["grey53eph.j2k"],
     j2fPpt:

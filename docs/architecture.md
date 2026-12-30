@@ -43,11 +43,13 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   precinct state for a tile with several layers. An LRCP walk can stop early in its last layer.
   RLCP and RPCL walks end after all layers of the highest wanted resolution. PCRL and CPRL walk
   every resolution in the tile at every output size.
-- `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes
-  for a needed code-block. It takes one span of packet data per tile-part. With several layers it keeps
-  the tag trees and block states of the precincts the walk visits. With one layer it keeps those of the
-  precinct at hand. It takes precinct shapes and memory charges from `packetcounts.nim` and re-exports
-  its `packetMemory`, `TileBlock` and `PacketsUnsupportedFeatures`.
+- `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes for a
+  needed code-block, or for each piece of a codeword segment where the style ends segments inside a block
+  (TERMALL, BYPASS). The lengths of those pieces wait in one list from a packet's header to its body. It takes
+  one span of packet data per tile-part. With several layers it keeps the tag trees and block states of the
+  precincts the walk visits. With one layer it keeps those of the precinct at hand. It takes precinct shapes
+  and memory charges from `packetcounts.nim` and re-exports its `packetMemory`, `TileBlock` and
+  `PacketsUnsupportedFeatures`.
 - `markers.nim` reads a codestream's main header up to the first tile-part, and names what no module decodes yet.
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
