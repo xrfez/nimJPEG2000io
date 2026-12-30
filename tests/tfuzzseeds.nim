@@ -12,7 +12,7 @@
 ## until the tester's limit with an empty log. Now the program is killed after SeedSeconds and the
 ## target is named `over 60 s`. Seen to pass with a program that quit with exit 0 at the third seed
 ## of fparts: now it is named `ended before its last seed`, as its progress file does not end with
-## `all seeds done`.
+## `all seeds done`. Seen to fail with the output reset removed: a silent failure shows compiler output.
 
 import std/[algorithm, assertions, monotimes, os, osproc, sequtils, strutils, times]
 
@@ -105,6 +105,7 @@ proc runSeeds(target: ptr Target) =
   ## Runs the driver on the seeds, killed when it takes over SeedSeconds, then keeps what it
   ## printed and what it left in its progress file. The output is read after the end: a target that
   ## prints more than a pipe holds (64 kB on Linux, 4 kB on Windows) counts as over the time.
+  target.output.setLen(0)
   let
     exe = target.folder / target.name.addFileExt(ExeExt)
     args = @[$target.zeros, target.folder / ProgressName] & target.seeds
@@ -203,6 +204,18 @@ func failure(target: Target): string =
     result.add ", seed " & seed
   result.add ": " & target.problem
 
+proc testSilentFailure(work: string) =
+  var target = Target(
+    name: "silent",
+    folder: work,
+    seeds: @["--silent-failure"],
+    output: "compiler output",
+  )
+  createDir(work)
+  copyFileWithPermissions(getAppFilename(), work / target.name.addFileExt(ExeExt))
+  runSeeds(addr target)
+  doAssert target.problem == "exit 7: no output", target.problem
+
 proc main() =
   let work = getTempDir() / "nimJPEG2000io-tfuzzseeds-" & $getCurrentProcessId()
   var targets = seededTargets(work)
@@ -215,6 +228,7 @@ proc main() =
   # The tester says how many it runs at once. By hand, its default.
   let jobs = parseInt(getEnv("NIM_TEST_JOBS", $(countProcessors() div 2)))
   try:
+    testSilentFailure(work)
     for target in targets:
       createDir(target.folder)
       writeFile(
@@ -233,4 +247,6 @@ proc main() =
   if orphans.len > 0 or failed.len > 0:
     quit(1)
 
+if paramCount() == 3 and paramStr(3) == "--silent-failure":
+  quit(7)
 main()

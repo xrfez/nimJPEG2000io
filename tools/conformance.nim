@@ -1,4 +1,5 @@
 ## Checks JPEG 2000 Class 1 Profile-0 and Profile-1 streams against T.803 reference components.
+## A refusal or failure on any of the 23 named streams gives exit code 1.
 ##
 ##   nim c -d:release -r tools/conformance.nim <folder>
 ##
@@ -27,7 +28,6 @@ type
     data: seq[byte]
 
   # Child exit codes. `passed` outside the 23 also means not decoded or not judged.
-  # `refused` is allowed unless the stream is in Expected.
   Verdict = enum
     passed = 0
     failed = 1
@@ -47,11 +47,6 @@ const
     "p0_01", "p0_02", "p0_03", "p0_04", "p0_05", "p0_06", "p0_07", "p0_08", "p0_09",
     "p0_10", "p0_11", "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_02",
     "p1_03", "p1_04", "p1_05", "p1_06", "p1_07",
-  ]
-  # Keep in step with PassingStreams in tests/tconformance.nim.
-  Expected = [
-    "p0_01", "p0_02", "p0_03", "p0_04", "p0_07", "p0_08", "p0_09", "p0_10", "p0_11",
-    "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_04", "p1_07",
   ]
   Tolerances = block:
     let components = [
@@ -335,9 +330,6 @@ proc row(dir, name, file: string, index: int): Verdict =
         result = failed
       else:
         result = Verdict(ran.code)
-        if result == refused and name in Expected:
-          status.add " (expected pass)"
-          result = failed
   except CatchableError as error:
     status = "fail: " & error.msg
     result = failed
@@ -443,10 +435,8 @@ proc table(dir: string): int =
         case row(dir, name, file, index)
         of passed:
           inc passes
-        of failed:
+        of failed, refused:
           result = 1
-        of refused:
-          discard
       for file in files:
         if file.splitFile.name notin StreamNames and
             row(dir, file.extractFilename, file, -1) == failed:

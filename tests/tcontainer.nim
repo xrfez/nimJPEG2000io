@@ -18,10 +18,13 @@
 ## from README.md, one digit changed in either file in NIM_VERSION, NIM_NIGHTLY, any of the three
 ## checksums of Nim, nph's version or nph's checksum, one character changed in any address of Nim,
 ## and one digit added to a checksum in both files.
-## Every workflow job carries the public-only condition and a timeout. Seen to fail
-## with CI's Linux condition, conformance's timeout, or the conformance run step removed.
-## Seen to fail with the permissions line removed, the jobs indented by four spaces,
-## or comment stripping removed from the jobs header.
+## Each workflow has only top-level `contents: read` permissions, with no job overrides.
+## Each checkout disables credential persistence. Each workflow has a two-space job key,
+## and every job carries the public-only condition and a timeout.
+## Seen to fail with an altered, extra or job-level permission, or with a checkout setting
+## missing or repeated. Seen to fail when job keys with trailing blanks are skipped.
+## Seen to fail with CI's Linux condition, conformance's timeout or run step removed,
+## with jobs indented by four spaces, or with comment stripping removed from the jobs header.
 
 import std/[os, strutils]
 
@@ -91,7 +94,7 @@ iterator jobs(text: string): tuple[name, fields: string] =
           job = ("", "")
         inJobs = key.split('#', maxsplit = 1)[0].strip == "jobs:"
       elif inJobs:
-        if line == "  " & key:
+        if line.startsWith("  ") and line[2] != ' ':
           if job.name.len > 0:
             yield job
           job = (key.split(':', maxsplit = 1)[0], "")
@@ -106,6 +109,32 @@ block jobsWithComment:
     names.add name
   doAssert names == @["conformance"], "no job read from jobs: with an inline comment"
 
+block jobsWithTrailingBlank:
+  var names: seq[string]
+  for (name, _) in "jobs:\n  first:\n  second: \n    timeout-minutes: 20\n".jobs:
+    names.add name
+  doAssert names == @["first", "second"], "job with trailing blank was skipped"
+
+proc workflowPermissions(text: string): seq[string] =
+  var inPermissions = false
+  for line in text.splitLines:
+    let entry = line.split('#', maxsplit = 1)[0].strip(leading = false)
+    if entry.len > 0:
+      if not entry.startsWith(" "):
+        inPermissions = entry.startsWith("permissions:")
+      if inPermissions:
+        result.add entry
+
+proc checkoutPersistence(step: string): seq[string] =
+  var inWith = false
+  for line in step.splitLines:
+    let entry = line.split('#', maxsplit = 1)[0].strip(leading = false)
+    if entry.startsWith("        ") and entry.len > 8:
+      if entry[8] != ' ':
+        inWith = entry == "        with:"
+      elif inWith and entry.startsWith("          persist-credentials:"):
+        result.add entry.split(':', maxsplit = 1)[1].strip
+
 proc checkWorkflows(folder: string) =
   const PublicOnly =
     "${{ !github.event.repository.private }}   # free on public repositories only"
@@ -113,12 +142,21 @@ proc checkWorkflows(folder: string) =
     if path.splitFile.ext in [".yml", ".yaml"]:
       let workflow = page(path)
       let filename = path.extractFilename
-      doAssert workflow.startsWith("permissions:") or "\npermissions:" in workflow,
-        filename & " lacks top-level permissions"
+      doAssert workflow.workflowPermissions == @["permissions:", "  contents: read"],
+        filename & " must grant only top-level contents: read"
       var foundJob = false
       for (name, fields) in workflow.jobs:
         foundJob = true
         let job = filename & " job " & name
+        for line in fields.splitLines:
+          if line.startsWith("    ") and not line.startsWith("     "):
+            doAssert line.split(':', maxsplit = 1)[0].strip != "permissions",
+              job & " overrides permissions"
+        for step in fields.split("\n      - "):
+          if step.startsWith("uses: actions/checkout@") or
+              "\n        uses: actions/checkout@" in step:
+            doAssert step.checkoutPersistence == @["false"],
+              job & " checkout must set persist-credentials: false once"
         doAssert fields.setting("    if: ") == PublicOnly,
           job & " lacks the public-only if"
         let timeout =

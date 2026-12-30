@@ -1,17 +1,17 @@
 ## Exercises the conformance tool on plain folders and PGX references.
 ## Seen to fail with PGX header and length checks, component grid alignment, tolerances,
-## resolution reduction, decoder status and expected-pass checks removed.
+## resolution reduction, and decoder status checks removed.
 ## Seen to fail with the 149-row p0_14 limit restored, the stored-width sample read, and
 ## the reference sign, width and height checks removed.
 ## Seen to fail with reportMissing skipped (table ended "0 of 23"), the stream check
 ## removed ("52 missing:"), the reference check removed ("23 missing:"), quoteShell
 ## removed (spaced git init not found), and a write into the folder ("empty folder changed").
 ## Seen to fail with the occupied-path or directory-entry check removed (half-corpus),
-## the empty-directory check removed (empty), the fallback search removed (my repo-corpus-3),
-## and the seven-stream list restored ("streams that must pass").
-## Seen to fail with the thirteen-stream list restored, the first command unchained,
+## the empty-directory check removed (empty), and the fallback search removed (my repo-corpus-3).
+## Seen to fail with the first command unchained,
 ## file links excluded from the missing check or table, and the duplicate policy omitted.
 ## Seen to fail with a dangling stream link admitted or the POSIX shell wording removed.
+## Seen to fail when a refusal or a failure of a named stream leaves the exit code at 0.
 ## Seen to fail on Windows (under wine) with the tool read by `readAll`: one line of seven.
 
 import std/[assertions, tempfiles]
@@ -28,10 +28,6 @@ const
     "\xFF\x4F\xFF\x51\x00\x29\x00\x00\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x00" &
     "\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x00\x00" &
     "\x00\x01\x07\x01\x01\xFF\x70\x00\x05\x00\x00\x00"
-  PassingStreams = @[
-    "p0_01", "p0_02", "p0_03", "p0_04", "p0_07", "p0_08", "p0_09", "p0_10", "p0_11",
-    "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_04", "p1_07",
-  ]
 
 proc writePgx(
     path: string,
@@ -346,10 +342,8 @@ proc testTable(dir: string) =
   for name in StreamNames:
     if name == "p0_09":
       copyFile(FixtureDir / "grey53.jp2", input / (name & ".jp2"))
-    elif name in Expected:
-      writeFile(input / (name & ".j2c"), "")
     else:
-      writeFile(input / (name & ".j2k"), RefusedPart2)
+      writeFile(input / (name & ".j2c"), "")
   copyFile(FixtureDir / "grey53.jp2", input / "a1.jp2")
   writeFile(input / "a2.j2k", "")
   addAlternatePaths(dir, input)
@@ -380,9 +374,8 @@ proc testTable(dir: string) =
     doAssert "p0_07 | pass" in passed.output, "named link row missing"
     doAssert "linked.JP2 | decoded | " in passed.output, "linked row missing"
   doAssert passed.code == 0, passed.output
-  doAssert passed.output.endsWith($Expected.len & " of 23"), passed.output
+  doAssert passed.output.endsWith("23 of 23"), passed.output
   doAssert "p0_09 | pass | c0 peak 0/0 MSE 0.0/0.0" in passed.output, passed.output
-  doAssert "p0_05 | refused: " & $j2fPart2AnnexB in passed.output, passed.output
   doAssert "first path per named stream" in passed.output, "duplicate policy missing"
   doAssert "a1.jp2 | decoded | " in passed.output, passed.output
   doAssert "a2.j2k | The file is cut short. | " in passed.output, passed.output
@@ -391,15 +384,19 @@ proc testTable(dir: string) =
   samples[0] = samples[0] xor 1
   writePgx(pgx, 17, 37, 8, samples)
   let over = run(executable, "", [dir])
-  doAssert over.code == 1 and "p0_09 | fail | c0 peak 1/0 MSE " in over.output,
-    over.output
+  doAssert "p0_09 | fail | c0 peak 1/0 MSE " in over.output, over.output
+  doAssert over.output.endsWith("22 of 23"), over.output
+  doAssert over.code == 1, "one named stream failed but the exit code was " & $over.code
   samples[0] = samples[0] xor 1
   writePgx(pgx, 17, 37, 8, samples)
 
-  writeFile(input / "p0_01.j2c", RefusedPart2)
+  writeFile(input / "p0_05.j2c", RefusedPart2)
   let refused = run(executable, "", [dir])
-  doAssert refused.code == 1 and "(expected pass)" in refused.output, refused.output
-  writeFile(input / "p0_01.j2c", "")
+  doAssert "p0_05 | refused: " & $j2fPart2AnnexB in refused.output, refused.output
+  doAssert refused.output.endsWith("22 of 23"), refused.output
+  doAssert refused.code == 1,
+    "one named stream was refused but the exit code was " & $refused.code
+  writeFile(input / "p0_05.j2c", "")
   copyFile(FixtureDir / "grey53level0.jp2", input / "p0_08.j2c")
   let reduction = run(executable, "", [dir])
   doAssert reduction.code == 1 and
@@ -436,19 +433,19 @@ proc testTable(dir: string) =
   let crashed = run(executable, "", [dir])
   doAssert crashed.code == 1 and
     "a1.jp2 | fail: decoder child exited with code " in crashed.output, crashed.output
-  doAssert crashed.output.endsWith($Expected.len & " of 23"), crashed.output
+  doAssert crashed.output.endsWith("23 of 23"), crashed.output
   testP014(dir)
 
 let args = commandLineParams()
 if args.len != 0:
   if args.len == 3 and args[0] == "--decode" and getFileSize(args[2]) == 0:
-    # No matching fixture for the Expected streams other than p0_09. Supply successful
-    # worker outcomes to exercise the exit policy while p0_09 and the refusals use the real decoder.
+    # Supply passing worker outcomes for named streams with empty fixtures. The p0_09
+    # fixture and the refused stream use the real decoder.
     if args[2].extractFilename == "a1.jp2":
       when defined(posix):
         discard kill(Pid(getCurrentProcessId()), SIGTERM)
       quit 7
-    if args[2].splitFile.name in Expected:
+    if args[2].splitFile.name in StreamNames:
       echo "pass"
       quit 0
   quit main(args)
@@ -457,7 +454,6 @@ let dir = createTempDir("j2k-conformance-", "")
 try:
   testPgx(dir)
   testComparison()
-  doAssert @Expected == PassingStreams, "streams that must pass"
   doAssertRaises IOError:
     discard outputBuffer(0)
   testOccupied(dir)

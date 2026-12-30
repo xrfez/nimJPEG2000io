@@ -151,8 +151,9 @@ The commands use a new or empty path. If the given path is occupied, they use th
 available sibling ending in `-corpus`, `-corpus-2`, and so on. The tool reads the folder
 and prints its results. The stream walks include symbolic links to existing files. Dangling
 links are skipped. If several paths match a named stream, the tool checks the first path in
-sorted order.
+sorted order. A refusal or failure on any of the 23 named streams makes the tool exit with code 1.
 
 The T.803 conformance workflow runs on Mondays at 03:17 UTC and can also be started with GitHub's
 Run workflow button. It fetches the pinned corpus with the tool's printed commands and
-keeps the corpus in the run's container. The results table appears in the job log.
+keeps the corpus in the run's container. The results table appears in the job log, and the
+job fails if any named stream fails or is refused.
