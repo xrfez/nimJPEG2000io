@@ -3,7 +3,9 @@
 ## where the codestream's span ends, and where a second reading of the same bytes is cut.
 ##
 ## The seeds in `seeds/fparts` have a POC, which a minute from an empty corpus did not reach, or
-## PPT segments. A PPM is for `fpacked.nim`.
+## PPT segments. `ppt-packed-lost-tiles-kept` is a budget that lacks the work to sort the packet
+## headers that stand apart: those are lost, and the settings of its tiles are kept. A PPM is for
+## `fpacked.nim`.
 ##
 ## Build and run from the project root:
 ##   nim c --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
@@ -93,9 +95,10 @@ proc checkTiles(r: Outcome) {.raises: [].} =
       usable += int(not unusable)
       inc number
     doAssert usable == int(tile.usable), "the usable parts are miscounted"
-    # A tile can also lose its styles, when a limit keeps them from being sorted, or have its
-    # damaged part where the walk ends.
-    doAssert not tile.stylesLost or r.styles.tiles.len == 0, "styles kept and lost"
+    # A tile loses its styles only when a sort that a limit kept from running emptied
+    # `styles.tiles` or `styles.packed`; the other list may keep its entries.
+    doAssert not tile.stylesLost or r.styles.tiles.len == 0 or r.styles.packed.len == 0,
+      "styles kept and lost"
     if unusable or r.status in {j2Ok, j2CutData}:
       doAssert r.index.decodable(tile.tile) == not (unusable or tile.stylesLost),
         "the tile and its parts differ"
