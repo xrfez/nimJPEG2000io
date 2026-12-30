@@ -74,16 +74,25 @@ of the picture:
 - `written` is the full size of the output. No byte of it is older than the call.
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
 - A tile cut right behind its header gives one flat tone.
-- When another tile was written, a missing tile, one with invalid coding settings, and one left after a stop
-  or a limit are blank. With `j2pRgb8` that is a black rectangle, with `j2pRgba8` a transparent one, whatever
-  the colours of the file. With `j2pStored` it is zero wherever the tile's samples would appear: black in an
-  unsigned grey or RGB picture, transparency in an opacity channel, and a colour in sYCC.
+- When another tile was written, `gaps` locates missing tiles, tiles with invalid settings, and tiles left
+  after a stop or a limit. The rectangles are in output pixels, relative to the output's top left corner.
+  They include pixels where any channel repeats a sample across a tile edge. RGB clears them to black
+  and RGBA to transparent black. Stored output clears the missing samples in each channel separately.
 - Invalid settings of a requested tile give `j2BadHeader`, whatever else is cut, missing or damaged. If no
   other requested tile can be read, `written` is 0 and the buffer keeps its previous contents.
 - An unsupported feature refuses the whole picture and is named in `feature`. In a picture of
   several tiles, one on a tile that is still checked is told before invalid settings of another tile,
   and so are a limit, a stop and a request that is not valid. A tile skipped for invalid settings
   can leave an unsupported feature of that tile untold.
+
+After `readJ2kFile` fills `image`, a viewer can leave the missing tiles open:
+
+```nim fragment
+if picture.written > 0:
+  view.draw(image)
+  for gap in picture.gaps:
+    view.leaveOpen(gap.x, gap.y, gap.width, gap.height)
+```
 
 The deadline holds for both calls. A peek decodes nothing, but it checks every tile that you ask for, and a
 file of 1 MB can claim 65,000 of them.

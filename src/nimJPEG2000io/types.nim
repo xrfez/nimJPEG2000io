@@ -113,7 +113,9 @@ type
       ## - while allocating the states of fewer than 2^20 precincts in a tile with several layers;
       ## - while the memory for the samples is made, before the first code-block;
       ## - during the wavelet of a component;
-      ## - while the pixels are written or converted for display, after the last call.
+      ## - while the pixels are written or converted for display, after the last call;
+      ## - while `J2kResult.gaps` is made, which comes last. The worst file took half a second
+      ##   (measured on 2026-12-30 with -d:release, on one desktop processor).
       ## Those for the memory, a wavelet and the pixels take longer the more samples are asked
       ## for, which `maxSamples` bounds.
     maxWidth*: int64
@@ -137,6 +139,7 @@ type
       ## sample of its largest component, as [limits](limits.md) says. At 19 the default ends at
       ## 56 million samples, before DefaultMaxSamples.
       ## Of a picture in several tiles only the samples of the largest tile count.
+      ## A request of several tiles counts 32 bytes per tile for `J2kResult.gaps`, in a peek too.
       ## Display conversion also counts a buffer for the stored pixels of the whole request.
       ## A decode can reach the limit after a peek did not: the lists that grow with the packets
       ## are in no header. `J2kResult.written` tells whether a tile was written before.
@@ -315,16 +318,30 @@ type
       ##
       ## The tiles are written one after the other, from the top left. Once the first one is, this
       ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
-      ## missing, whose header could not be read, or that was not reached is zero in every
-      ## channel. RGB and RGBA output have black or transparent rectangles at those tiles.
-      ## In stored output, zero can mean another colour in sYCC or signed samples.
-      ## A stored channel that repeats its samples is zero
-      ## in all pixels that show a sample of that tile, up to `xRepeat` - 1 columns and
-      ## `yRepeat` - 1 rows past the seam.
+      ## missing, has invalid settings, or was not reached leaves zeros in each stored channel
+      ## wherever that channel would show its samples. Zero can mean another colour in sYCC or
+      ## signed samples. In RGB and RGBA, every channel is zero throughout each rectangle in
+      ## `gaps`, so these rectangles are black or transparent.
       ##
       ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
       ## or none of the tiles could be read. Bytes of `dst` past the output never change.
       ## With a `J2kImage`, the image holds these bytes and is cleared on a failure with 0 written.
+    gaps*: seq[J2kRect]
+      ## Where tiles were not written because they were missing, had invalid settings, or were
+      ## not reached before a stop or a limit. One rectangle per tile in raster order, in pixels
+      ## from the output's top left corner, clipped to the output. Each rectangle holds every
+      ## pixel that shows a sample of that tile in any channel. A component repeats its samples
+      ## `xSpacing` / `pixelSpacing` times across and `ySpacing` / `pixelSpacing` times down. A
+      ## rectangle can run past the tile's edge by up to the largest of these repeats less one.
+      ## This holds in RGB and RGBA too, where the `xRepeat` and `yRepeat` of `outputChannels` are 1.
+      ## Rectangles of neighbouring tiles can overlap, and one at the picture's edge can begin
+      ## before its tile.
+      ## Tiles without pixels in the output are left out. The list is empty when all tiles were
+      ## written, when `written` is 0, and after a peek. A cut or damaged tile that was written
+      ## is left out, including one with a header and no packet. See `status` for damage.
+      ## Counts 32 bytes per tile of a request of several tiles towards `maxBytes`, in a peek too.
+      ## Towards `maxWork` it counts two units per tile for each channel, up to 510, and one unit
+      ## per channel.
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.

@@ -54,8 +54,8 @@ from the peek onward. Use `j2pStored` to get their original samples.
 
 RGBA makes a pixel fully opaque when the file gives no opacity and straightens colours
 stored with premultiplied opacity. RGB drops opacity and keeps the colour values at their
-stored opacity. If some tiles were decoded, a missing tile is black in RGB and transparent
-black in RGBA. Check `picture.ok` and `picture.info.incomplete` to decide how to show the result.
+stored opacity. RGB and RGBA fill the rectangles in `picture.gaps` with black or transparent
+black, respectively. Check `picture.ok` and `picture.info.incomplete` to decide how to show the result.
 
 With `j2pRgb8`, a picture stored as red, green and blue of 8 bits goes directly into the caller's
 buffer, with or without an ICC profile. Any other picture is converted, which uses

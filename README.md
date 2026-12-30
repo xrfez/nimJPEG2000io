@@ -92,7 +92,8 @@ fifths of OpenJPEG's time for lossless 5/3 and two thirds for lossy 9/7 compress
 Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger`, whole decodes took 927 ms (5/3)
 and 306 ms (9/7). Each time is the best of seven runs and includes reading the file and writing
 a PPM. Memory is the smallest accepted `maxBytes`, excluding the file and the caller's buffer.
-A picture in tiles takes the memory of its largest tile.
+A picture in tiles needs workspace for its largest tile. A request of several tiles also reserves
+32 bytes per tile for `J2kResult.gaps`, which locates missing tiles in the output.
 Measured on 2026-12-30 at commit `7cacc89`, on one thread of a Ryzen 9 3950X under load, using
 Nim 2.4.4, GCC 12.2 and OpenJPEG 2.5.0. [Benchmark source](tools/bench.nim).
 

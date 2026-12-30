@@ -9,8 +9,8 @@ when defined(posix):
   import std/posix
 import
   nimJPEG2000io/[
-    budget, channels, coding, decode, displayoutput, grid, jp2, layout, markers, parts,
-    pixels, tile, types,
+    budget, channels, coding, decode, displayoutput, gaps, grid, jp2, layout, markers,
+    parts, pixels, tile, types,
   ]
 
 export
@@ -307,6 +307,8 @@ proc planRequest(
     else:
       standing = made.budget.charge(costMemory, made.outputBytes(options.pixels))
   if r.ok:
+    if standing == j2Ok:
+      standing = request.reserveGaps(made.channels, made.budget)
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
       standing, options.stop, made.budget, feature, made.badTiles,
@@ -403,14 +405,14 @@ proc decodePrepared(
     var
       emitted = false
       incomplete = false
-      last: int64 # Only the display conversion needs it.
+      last: int64
       feature = j2fUnspecified
     let status =
       if options.pixels != j2pStored:
         work.decodeDisplay(
           data, made.canvas, made.styles, made.index, made.plan, made.format,
           made.channels, made.badTiles, options.stop, made.budget, made.display, dst,
-          emitted, incomplete, feature,
+          emitted, incomplete, last, feature,
         )
       else:
         work.decodeTiles(
@@ -427,6 +429,12 @@ proc decodePrepared(
       r.written = int(bytes)
       # It describes a picture, so it stays false without one.
       r.info.incomplete = incomplete
+      if not r.ok:
+        r.gaps = missingRects(
+          made.canvas, made.plan, made.channels, made.index, made.badTiles, last
+        )
+        if options.pixels != j2pStored:
+          dst.clearMissing(r.gaps, r.info.output.width, r.info.pixelStride)
 
 proc decodeJ2k*(
     decoder: var J2kDecoder,
@@ -456,9 +464,9 @@ proc decodeJ2k*(
   ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
   ## of the largest. Once one is written, `written` is the size of the output also after
   ## `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not
-  ## reached gives zero wherever its samples would appear in stored output, and a black or
-  ## transparent rectangle in RGB or RGBA. If no tile of the request can be
-  ## read, `written` is 0 and `dst` is untouched.
+  ## reached gives zero wherever its samples would appear in stored output. `gaps` locates these
+  ## tiles, and RGB and RGBA clear every channel in those rectangles. If no tile of the request
+  ## can be read, `written` is 0 and `dst` is untouched.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
   ## finds out: shortened tiles, faults in the packets and the code-blocks, a limit reached or

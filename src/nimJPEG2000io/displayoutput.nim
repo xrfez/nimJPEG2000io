@@ -1,9 +1,6 @@
 ## Plans the display layout and converts the assembled stored rows.
 
-import
-  ./[
-    budget, channels, coding, decode, display, grid, layout, parts, pixels, tile, types
-  ]
+import ./[budget, channels, coding, decode, display, grid, layout, parts, pixels, types]
 
 type DisplayOutput* = object
   ## The layout and scratch storage needed after decoding a request.
@@ -99,29 +96,17 @@ proc convertRows(
       int(stored.width),
     )
 
-proc clearMissing(
-    dst: var openArray[byte],
-    canvas: Canvas,
-    index: PartIndex,
-    plan: Plan,
-    badTiles: set[uint16],
-    last: int64,
-    stride: int64,
-) =
-  let output = plan.output
-  let rowBytes = (output.x1 - output.x0) * stride
-  for tile in plan.touched:
-    if tile > last or uint16(tile) in badTiles or index.usableParts(tile) == 0:
-      var region, pixels: Rect
-      discard canvas.tileRect(tile, region)
-      discard canvas.outputRect(region, plan.reduce, pixels)
-      let window = pixels.clip(output)
-      let left = (window.x0 - output.x0) * stride
-      let right = (window.x1 - output.x0) * stride
-      for y in window.y0 ..< window.y1:
-        let row = (y - output.y0) * rowBytes
-        for at in int(row + left) ..< int(row + right):
-          dst[at] = 0
+proc clearMissing*(
+    dst: var openArray[byte], gaps: openArray[J2kRect], width, stride: int64
+) {.raises: [].} =
+  ## Clears every display channel in the rectangles reported to the caller.
+  ## None of them is empty, and all lie in the picture that `dst` holds.
+  let rowBytes = width * stride
+  for gap in gaps:
+    let bytes = int(gap.width * stride)
+    for y in gap.y ..< gap.y + gap.height:
+      # Whole rows at once: a file can make very many rectangles overlap.
+      zeroMem(addr dst[int(y * rowBytes + gap.x * stride)], bytes)
 
 proc decodeDisplay*(
     work: var Workspace,
@@ -139,15 +124,13 @@ proc decodeDisplay*(
     dst: var openArray[byte],
     emitted: var bool,
     incomplete: var bool,
+    last: var int64,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Decodes as `decodeTiles` does, and leaves the display pixels in `dst`.
   ## Separate channels can repeat samples across tile boundaries, so conversion waits for all
-  ## the stored rows. Clear missing rectangles after assembling the output. Even packed RGB
-  ## can have samples repeated across the boundary of a missing tile.
-  var
-    src: seq[byte] = @[]
-    last: int64
+  ## the stored rows. The caller clears missing rectangles after assembling the output.
+  var src: seq[byte] = @[]
   if output.buffered:
     src = newSeqUninit[byte](int(stored.totalBytes))
     result = work.decodeTiles(
@@ -160,7 +143,7 @@ proc decodeDisplay*(
       emitted, incomplete, last, feature,
     )
   if emitted:
-    let rowBytes = output.bytes div stored.height
     if output.buffered:
-      output.conversion.convertRows(stored, src, dst, int(rowBytes))
-    dst.clearMissing(canvas, index, plan, badTiles, last, rowBytes div stored.width)
+      output.conversion.convertRows(
+        stored, src, dst, int(output.bytes div stored.height)
+      )
