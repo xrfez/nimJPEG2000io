@@ -4,7 +4,8 @@
 ## tpackedpictures.nim has the same as whole codestreams.
 ## Each of these was changed alone, and a test here failed. In packetsource.nim: the SOP looked for
 ## before the header; one that is not the packet's own refused before an empty body, or passed over
-## before another; EPH not stepped over; the headers not asked for in `isUsedUp`. In packets.nim:
+## before another; a span-cut SOP before an empty body turned into `j2Ok`; EPH not stepped over; the
+## headers not asked for in `isUsedUp`. In packets.nim:
 ## the SOP not looked for before the body, or also within the packets; either half of what tells a
 ## body, and `hasBody` left from the packet before.
 ## `hugeLengths` ended in an
@@ -192,19 +193,52 @@ proc made(
 const
   Empty = @[0'u8] ## The header of an empty packet (T.800 B.10.3).
   Two = @[0b1110_0010'u8] ## Of the first layer, with one pass in two bytes.
+  One = @[0b1110_0001'u8] ## The same with one pass in one byte.
   Nothing = @[0b1110_0000'u8] ## The same with one pass in no byte.
   Later = @[0b1011_0001'u8, 0] ## `Two` behind an empty layer.
   Again = @[0b1100_0000'u8] ## Behind `Two`: one more pass, in no byte.
   Body = @[5'u8, 6]
 
+proc cutMarkers() =
+  ## A span that ends inside an SOP before an empty body is cut data, in one part and between two,
+  ## with an empty packet and a filled one behind it. Before a filled body so is an FF alone, and
+  ## no block gets it.
+  ## An empty packet with no marker at the end of the data is whole.
+  ## Seen to fail: `startBody` turned `skipSop`'s `j2CutData` into `j2Ok` before an empty body; its
+  ## check for a lone FF left out, or made only before an empty body or only before a filled one.
+  let marker = sop(0)
+  for item in [(2, Empty & Empty), (3, Empty & Empty & Two)]:
+    let
+      layers = item[0]
+      headers = item[1]
+    for kept in 1 .. 5:
+      let one = made(headers, marker[0 ..< kept], layers, sop = true).read()
+      doAssert one.status == j2CutData and one.past == 0,
+        "one part, " & $kept & " of " & $layers & ": " & $one.status
+      var split = made(headers, marker, layers, sop = true)
+      split.spans = @[span(0, kept), span(kept, marker.len - kept)]
+      let two = split.read()
+      doAssert two.status == j2CutData and two.past == 0,
+        "between two, " & $kept & " of " & $layers & ": " & $two.status
+  # The first byte of the marker would fill this body.
+  var filled = made(One, sop(0) & @[5'u8], 1, sop = true)
+  filled.spans = @[span(0, 1), span(1, 6)]
+  for tile in [made(One, @[0xFF'u8], 1, sop = true), filled]:
+    let got = tile.read()
+    doAssert got.status == j2CutData and got.past == 0 and got.blocks.list.len == 0,
+      "before a body: " & $got.status
+  let bare = made(Empty, @[], 1, sop = true).read()
+  doAssert bare.status == j2Ok and bare.past == 0, $bare.status
+
 proc markersOfOthers() =
   ## T.800 A.8.1: a packet can lack its SOP. When it has no body either, the next marker is that of
-  ## a packet behind it.
+  ## a packet behind it. Seen to fail: `startBody` took any single byte for a cut marker.
   for (name, headers, data, status, past) in [
     ("of the second", Empty & Later, sop(1) & Body, j2Ok, 8),
     ("of both", Empty & Later, sop(0) & sop(1) & Body, j2Ok, 14),
     ("of the first", Empty & Later, sop(0) & Body, j2Ok, 8),
     ("of none", Empty & Later, Body, j2Ok, 2),
+    ("of none, one byte", One & Empty, @[5'u8], j2Ok, 1),
     ("wrong before a body", Empty & Later, sop(2) & Body, j2BadPacket, 0),
     ("cut before a body", Empty & Later, sop(1)[0 .. 3], j2CutData, 0),
     ("behind the last body", Two & Empty, Body & sop(7), j2Ok, 2),
@@ -276,6 +310,7 @@ for file in [
 cutHeaders()
 cutData()
 partsWithoutData()
+cutMarkers()
 markersOfOthers()
 hugeLengths()
 packetsOfNoVolume()
