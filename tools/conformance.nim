@@ -5,10 +5,11 @@
 ## The tool only reads the folder. It fetches nothing and writes nothing. Get the pictures
 ## once from https://github.com/uclouvain/openjpeg-data at
 ## 39524bd3a601d90ed8e0177559400d23945f96a9, sparse paths input/conformance and
-## baseline/conformance. The tool prints those five git commands, with the folder quoted
-## as the shell needs it, when a named stream or reference is missing. A folder of another
-## commit is judged as it is. The COPYRIGHT notice is input/conformance/COPYRIGHT. The
-## pictures are for testing conformance alone.
+## baseline/conformance. When a named stream or reference is missing, the tool prints the
+## five git commands for a new or empty folder, quoted for the shell. For an occupied path,
+## it suggests a fresh sibling so the commands preserve the original folder and its origin.
+## A folder of another commit is judged as it is. The COPYRIGHT notice is
+## input/conformance/COPYRIGHT. The pictures are for testing conformance alone.
 ## Each decode runs in its own process. Peak live image buffers are bounded by 3 GiB of
 ## decoder workspace plus 256 MiB each for the stream, output, and one reference.
 ## Process and allocator overhead are outside these bounds.
@@ -47,7 +48,10 @@ const
     "p1_03", "p1_04", "p1_05", "p1_06", "p1_07",
   ]
   # Streams that pass today. Add a name when another starts to pass.
-  Expected = ["p0_01", "p0_04", "p0_09", "p0_10", "p0_14", "p0_16", "p1_04"]
+  Expected = [
+    "p0_01", "p0_02", "p0_04", "p0_08", "p0_09", "p0_10", "p0_11", "p0_12", "p0_14",
+    "p0_16", "p1_01", "p1_04", "p1_07",
+  ]
   Tolerances = block:
     let components = [
       # T.803 Table C.6
@@ -342,9 +346,21 @@ proc row(dir, name, file: string, index: int): Verdict =
       ""
   echo name, " | ", status.replace('\r', ' ').replace('\n', ' '), time
 
+proc corpusPathOccupied(path: string, allowEmpty = false): bool =
+  try:
+    let info = getFileInfo(path, followSymlink = false)
+    result = true
+    if allowEmpty and info.kind == pcDir:
+      for _ in walkDir(path, checkDir = true):
+        return true
+      result = false
+  except OSError:
+    # A directory we found but could not list still counts as occupied.
+    discard
+
 proc reportMissing(dir: string): bool =
   ## True when a named stream or reference is not in `dir`. Prints the count, the first
-  ## names and the commands that fetch the pinned corpus. Reads only.
+  ## names and the commands that fetch the pinned corpus into a new or empty folder.
   var missing: seq[string] = @[]
   var present: array[StreamNames.len, bool]
   let input = dir / InputDir
@@ -373,8 +389,20 @@ proc reportMissing(dir: string): bool =
     if missing.len > ShownMissing:
       line.add ", ..."
     echo line
+    var destination = dir
+    if corpusPathOccupied(dir, allowEmpty = true):
+      let stem = dir.normalizedPath & "-corpus"
+      destination = stem
+      var suffix = 2
+      while corpusPathOccupied(destination):
+        destination = stem & "-" & $suffix
+        inc suffix
+      echo "To get them, run these commands with a new folder. In your own repository, " &
+        "these commands would change its origin and files."
+    else:
+      echo "To get them, run these commands with a new or empty folder."
     let
-      folder = quoteShell(dir)
+      folder = quoteShell(destination)
       inputRel = InputDir.replace('\\', '/')
       baselineRel = BaselineDir.replace('\\', '/')
     echo "git init ", folder

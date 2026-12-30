@@ -6,6 +6,9 @@
 ## Seen to fail with reportMissing skipped (table ended "0 of 23"), the stream check
 ## removed ("52 missing:"), the reference check removed ("23 missing:"), quoteShell
 ## removed (spaced git init not found), and a write into the folder ("empty folder changed").
+## Seen to fail with the occupied-path or directory-entry check removed (half-corpus),
+## the empty-directory check removed (empty), the fallback search removed (my repo-corpus-3),
+## and the seven-stream list restored ("streams that must pass").
 
 import std/[assertions, tempfiles]
 when defined(posix):
@@ -16,7 +19,10 @@ include ../tools/conformance
 
 const
   FixtureDir = currentSourcePath().parentDir / "fixtures"
-  PassingStreams = ["p0_01", "p0_04", "p0_09", "p0_10", "p0_14", "p0_16", "p1_04"]
+  PassingStreams = @[
+    "p0_01", "p0_02", "p0_04", "p0_08", "p0_09", "p0_10", "p0_11", "p0_12", "p0_14",
+    "p0_16", "p1_01", "p1_04", "p1_07",
+  ]
 
 proc writePgx(
     path: string,
@@ -184,22 +190,29 @@ proc corpusListing(path: string): string =
     result.add line
     result.add "\n"
 
-proc assertIncomplete(output: string, code: int, folder, first: string) =
+proc assertIncomplete(output: string, code: int, folder, first: string, fresh = false) =
   doAssert code == 1, output
   doAssert output.startsWith(first), output
   doAssert " of 23" notin output, output
   doAssert "Stream |" notin output, output
   doAssert "Copyright notice:" notin output, output
   let quoted = quoteShell(absolutePath(folder))
-  for command in [
+  let commands = @[
     "git init " & quoted,
     "git -C " & quoted & " config remote.origin.url " & CorpusUrl,
     "git -C " & quoted & " sparse-checkout set input/conformance baseline/conformance",
     "git -C " & quoted & " fetch --depth=1 --filter=blob:none --no-tags origin " &
       CorpusCommit,
     "git -C " & quoted & " checkout --detach " & CorpusCommit,
-  ]:
-    doAssert command in output, command & "\n" & output
+  ]
+  let lines = output.splitLines()
+  doAssert lines.len >= commands.len, output
+  doAssert lines[^5 .. ^1] == commands, "commands should use " & quoted & "\n" & output
+  doAssert lines.len == 7 and lines[1].startsWith("To get them, "), output
+  if fresh:
+    doAssert "change its origin and files" in lines[1], output
+  else:
+    doAssert "new or empty folder" in lines[1], output
 
 proc writeNamed(dir: string) =
   createDir(dir / InputDir)
@@ -210,6 +223,31 @@ proc writeNamed(dir: string) =
     let reduce = if name == "p0_08": 1 else: 0
     for component in 0 ..< Tolerances[index].len:
       writeFile(referencePath(dir, name, component, reduce), "ref")
+
+proc testOccupied(dir: string) =
+  let half = dir / "half"
+  createDir(half / InputDir)
+  createDir(half / BaselineDir)
+  writeFile(half / "keep", "user file")
+
+  let repo = dir / "my repo"
+  createDir(repo / ".git" / "objects")
+  createDir(repo / ".git" / "refs")
+  writeFile(repo / ".git" / "HEAD", "ref: refs/heads/main\n")
+  writeFile(repo / ".git" / "config", "[remote \"origin\"]\n\turl = ../own-origin\n")
+  createDir(repo & "-corpus")
+  writeFile(repo & "-corpus-2", "another user file")
+
+  let before = corpusListing(dir)
+  let halfRun = run(getAppFilename(), "", [half & DirSep])
+  assertIncomplete(
+    halfRun.output, halfRun.code, half & "-corpus", "75 missing:", fresh = true
+  )
+  let repoRun = run(getAppFilename(), "", [repo])
+  assertIncomplete(
+    repoRun.output, repoRun.code, repo & "-corpus-3", "75 missing:", fresh = true
+  )
+  doAssert corpusListing(dir) == before, "occupied folders or their siblings changed"
 
 proc testReadsOnly(dir: string) =
   let executable = getAppFilename()
@@ -234,16 +272,6 @@ proc testReadsOnly(dir: string) =
   doAssert "p0_06" notin emptyRun.output, emptyRun.output
   doAssert corpusListing(empty) == beforeEmpty, "empty folder changed"
 
-  let half = dir / "half"
-  createDir(half / InputDir)
-  createDir(half / BaselineDir)
-  writeFile(half / "keep", "user file")
-  let beforeHalf = corpusListing(half)
-  let halfRun = run(executable, "", [half])
-  assertIncomplete(halfRun.output, halfRun.code, half, "75 missing:")
-  doAssert corpusListing(half) == beforeHalf,
-    "user file or empty picture folders changed"
-
   let one = dir / "one-ref"
   writeNamed(one)
   let gone = referencePath(one, "p0_16", 0, 0)
@@ -251,21 +279,27 @@ proc testReadsOnly(dir: string) =
   let beforeOne = corpusListing(one)
   let oneRun = run(executable, "", [one])
   assertIncomplete(
-    oneRun.output, oneRun.code, one, "1 missing: baseline/conformance/c1p0_16_0.pgx"
+    oneRun.output,
+    oneRun.code,
+    one & "-corpus",
+    "1 missing: baseline/conformance/c1p0_16_0.pgx",
+    fresh = true,
   )
   doAssert corpusListing(one) == beforeOne, "folder with one reference missing changed"
 
   let spaced = dir / "my corpus"
   let spacedRun = run(executable, "", [spaced])
   assertIncomplete(spacedRun.output, spacedRun.code, spaced, "75 missing:")
-  doAssert "'" in quoteShell(absolutePath(spaced)), "a space was not quoted"
+  doAssert quoteShell(spaced) != spaced, "a space was not quoted"
   doAssert corpusListing(spaced) == "ABSENT", "spaced folder was created"
 
   let other = dir / "not-a-folder"
   writeFile(other, "mine")
   let beforeOther = corpusListing(other)
   let otherRun = run(executable, "", [other])
-  assertIncomplete(otherRun.output, otherRun.code, other, "75 missing:")
+  assertIncomplete(
+    otherRun.output, otherRun.code, other & "-corpus", "75 missing:", fresh = true
+  )
   doAssert corpusListing(other) == beforeOther, "file at the path changed"
 
 proc testP014(dir: string) =
@@ -296,7 +330,7 @@ proc testTable(dir: string) =
     elif name in Expected:
       writeFile(input / (name & ".j2c"), "")
     else:
-      copyFile(FixtureDir / "grey53eph.j2k", input / (name & ".j2k"))
+      copyFile(FixtureDir / "grey53ppm.j2k", input / (name & ".j2k"))
   copyFile(FixtureDir / "grey53.jp2", input / "a1.jp2")
   writeFile(input / "a2.j2k", "")
   let raw = readFile(FixtureDir / "grey53.r0.raw")
@@ -323,7 +357,7 @@ proc testTable(dir: string) =
   doAssert passed.code == 0, passed.output
   doAssert passed.output.endsWith($Expected.len & " of 23"), passed.output
   doAssert "p0_09 | pass | c0 peak 0/0 MSE 0.0/0.0" in passed.output, passed.output
-  doAssert "p0_08 | refused: " & $j2fEph in passed.output, passed.output
+  doAssert "p0_03 | refused: " & $j2fPpm in passed.output, passed.output
   doAssert "a1.jp2 | decoded | " in passed.output, passed.output
   doAssert "a2.j2k | The file is cut short. | " in passed.output, passed.output
   doAssert input / "COPYRIGHT" in passed.output, passed.output
@@ -336,33 +370,33 @@ proc testTable(dir: string) =
   samples[0] = samples[0] xor 1
   writePgx(pgx, 17, 37, 8, samples)
 
-  copyFile(FixtureDir / "grey53eph.j2k", input / "p0_01.j2c")
+  copyFile(FixtureDir / "grey53ppm.j2k", input / "p0_01.j2c")
   let refused = run(executable, "", [dir])
   doAssert refused.code == 1 and "(expected pass)" in refused.output, refused.output
   writeFile(input / "p0_01.j2c", "")
-  copyFile(FixtureDir / "grey53level0.jp2", input / "p0_08.j2k")
+  copyFile(FixtureDir / "grey53level0.jp2", input / "p0_08.j2c")
   let reduction = run(executable, "", [dir])
   doAssert reduction.code == 1 and
     "p0_08 | fail: The requested image settings are invalid." in reduction.output,
     reduction.output
-  copyFile(FixtureDir / "grey53eph.j2k", input / "p0_08.j2k")
-  removeFile(input / "p0_02.j2k")
+  writeFile(input / "p0_08.j2c", "")
+  removeFile(input / "p0_02.j2c")
   let missing = run(executable, "", [dir])
   doAssert missing.code == 1 and
     missing.output.startsWith("1 missing: input/conformance/p0_02"), missing.output
   doAssert " of 23" notin missing.output, missing.output
-  doAssert not fileExists(input / "p0_02.j2k"), "tool wrote the missing stream"
+  doAssert not fileExists(input / "p0_02.j2c"), "tool wrote the missing stream"
 
-  writeFile(input / "p0_02.j2k", "damaged stream")
+  writeFile(input / "p0_02.j2c", "damaged stream")
   let damaged = run(executable, "", [dir])
   doAssert damaged.code == 1 and
     "p0_02 | fail: This is not a JPEG 2000 image." in damaged.output, damaged.output
   var damagedPacket = readFile(FixtureDir / "grey53segsym.j2k")
   damagedPacket[697] = char(ord(damagedPacket[697]) xor 0x55)
-  writeFile(input / "p0_02.j2k", damagedPacket)
-  let afterPeek = checkPicture(dir, input / "p0_02.j2k", 1)
+  writeFile(input / "p0_02.j2c", damagedPacket)
+  let afterPeek = checkPicture(dir, input / "p0_02.j2c", 1)
   doAssert afterPeek == ("fail: The image data is damaged.", failed), $afterPeek
-  copyFile(FixtureDir / "grey53eph.j2k", input / "p0_02.j2k")
+  writeFile(input / "p0_02.j2c", "")
   writeFile(pgx, "damaged reference\n")
   let raised = run(executable, "", [dir])
   doAssert raised.code == 1 and "p0_09 | fail | c0 invalid PGX header" in raised.output,
@@ -393,9 +427,10 @@ let dir = createTempDir("j2k-conformance-", "")
 try:
   testPgx(dir)
   testComparison()
-  doAssert Expected == PassingStreams, "streams that must pass"
+  doAssert @Expected == PassingStreams, "streams that must pass"
   doAssertRaises IOError:
     discard outputBuffer(0)
+  testOccupied(dir)
   testReadsOnly(dir)
   testTable(dir)
   when defined(linux):

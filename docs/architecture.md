@@ -136,3 +136,11 @@ The library starts no thread and has no global `var`. A call works on what it is
 allocates itself, so calls in different threads do not share anything, as long as each has its own `dst` and
 its own `J2kDecoder`. A `J2kDecoder` serves one call at a time and can be moved, not copied. The input is
 read only and not kept after the call. `stop` is called on the thread that made the call.
+
+## Conformance tool
+
+Run `nim c -d:release -r tools/conformance.nim <folder>` to check a local T.803 corpus.
+If files are missing, the tool names them and prints Git commands to fetch the pinned corpus.
+The commands use a new or empty path. If the given path is occupied, they use the first
+available sibling ending in `-corpus`, `-corpus-2`, and so on. The tool reads the folder
+and prints its results.
