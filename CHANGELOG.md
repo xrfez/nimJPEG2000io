@@ -1,61 +1,67 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-30
+
+Open more JPEG 2000 images, including tiled scans, images with palettes or opacity, and samples up to
+38 bits. On the same 2048 × 2048 RGB benchmark, whole-image decodes took 46% less time for lossless 5/3
+and 33% less for lossy 9/7 than in 0.1.0. See the [benchmark](https://github.com/xrfez/nimJPEG2000io/blob/v0.2.0/README.md#how-fast).
+
+When upgrading from 0.1.0, remove references to the retired `J2kFeature` names listed below and
+use `info.channels` to find the order of colours and opacity in the decoded pixels.
+
+### Opens now
 
 - Pictures with the code-block styles BYPASS and TERMALL decode, alone or with the other styles.
-  `j2fBypass` and `j2fTermAll` are gone from `J2kFeature`.
-- Pictures with SOP and EPH markers between their packets decode. A marker that is wrong, or an EPH that is
-  missing, ends its tile with `j2BadPacket`. `j2fSop` and `j2fEph` are gone from `J2kFeature`.
+- Pictures with SOP and EPH markers between their packets decode. An invalid marker or a missing
+  EPH ends its tile with `j2BadPacket`.
 - Samples of 17 to 32 bits decode as four little-endian bytes, and samples of 33 to 38 bits
   decode as eight. Signed samples are sign-extended and unsigned samples are zero-extended.
-  `j2fSampleDepth` has been removed from `J2kFeature`.
-- A file that was made smaller by leaving detail out is no longer called cut. The picture is whole
-  but less sharp: the status is `j2Ok`, and `info.incomplete` is true.
-- Pictures with packets in CPRL order decode, including tiles split into parts by component.
-  A reduced read consumes all packets of each requested tile. `j2fCprl` is gone from `J2kFeature`.
-- Pictures with packets in PCRL order decode. A reduced read consumes all packets of each requested
-  tile. `j2fPcrl` is removed from `J2kFeature`.
-- Pictures with packets in RPCL order decode. A reduced read stops after the highest wanted
-  resolution. `j2fRpcl` is gone from `J2kFeature`.
-- Pictures with packets in RLCP order decode. At a reduced size all layers of the wanted resolutions
-  are read before any higher resolution. `j2fRlcp` is gone from `J2kFeature`.
-- `peekJ2k` and `decodeJ2k` report the number of palette entries used by the output channels in
+- RLCP, RPCL, PCRL and CPRL packet orders decode, including CPRL tiles split into parts by component.
+  A reduced read in RLCP order reads all layers of the wanted resolutions before any higher
+  resolution. In RPCL order it stops after the highest wanted resolution. In PCRL and CPRL order
+  it consumes all packets of each requested tile.
+- Pictures with palettes, component-to-channel mappings, explicit channel definitions and opacity,
+  including premultiplied opacity, decode. The output keeps the file's channel order and opacity
+  representation. See [which channel is which](https://github.com/xrfez/nimJPEG2000io/blob/v0.2.0/docs/guide/decode.md#which-channel-is-which).
+- Components at different spacings decode, including 4:2:0 and 4:2:2 colour. Each sample is repeated
+  unchanged over the pixels it covers. `J2kOutputChannel.xRepeat` and `yRepeat` give the horizontal and
+  vertical repeat counts. See [colour at half size](https://github.com/xrfez/nimJPEG2000io/blob/v0.2.0/docs/guide/decode.md#colour-at-half-size).
+- Pictures with multiple tiles or tile-parts decode. Each tile can have its own wavelet, levels and
+  quantisation steps. Tile decoding uses the memory of the largest tile and works only on tiles the
+  requested region touches. A missing, damaged or out-of-order tile-part leaves a picture made from
+  the preceding parts of that tile.
+
+### Changed
+
+- These names have been removed from `J2kFeature` because the corresponding features decode:
+  `j2fMultipleTiles`, `j2fMultipleTileParts`, `j2fSampleDepth`, `j2fSubsampling`, `j2fRlcp`, `j2fRpcl`,
+  `j2fPcrl`, `j2fCprl`, `j2fBypass`, `j2fTermAll`, `j2fSop`, `j2fEph`, `j2fPalette`,
+  `j2fComponentMapping`, `j2fChannelDefinition`, `j2fOpacity` and `j2fPremultipliedOpacity`.
+  `j2fDisplayChannels` is new; no call returns it yet.
+- A file made smaller by leaving out detail can produce a whole picture with reduced detail,
+  status `j2Ok` and `info.incomplete` set to true.
+- `peekJ2k` and `decodeJ2k` report the number of palette entries used by output channels in
   `info.paletteEntries`.
-- Pictures with a palette, with components mapped to channels, with colours in another order than R, G, B and
-  with opacity decode. The channels come out in the file's order, nothing is moved, multiplied or divided, and
-  `info.channels` tells [which channel is which](docs/guide/decode.md#which-channel-is-which). A program that
-  took the first three channels for R, G and B has to look there now.
-- `j2fPalette`, `j2fComponentMapping`, `j2fChannelDefinition`, `j2fOpacity` and `j2fPremultipliedOpacity` are
-  gone from `J2kFeature`: no picture is refused for them any more.
-- Pictures whose components have different spacings decode, such as colour at half size (4:2:0, 4:2:2).
-  Each sample is repeated, unchanged, over the pixels it covers; nothing is smoothed.
-  `J2kOutputChannel.xRepeat` and `yRepeat` tell over how many, across and down: [colour at half
-  size](docs/guide/decode.md#colour-at-half-size).
-- When all components are spaced wider than the points of the file, `info.output` is the smaller picture:
-  16 by 16 points with every component at 2 by 2 are 8 by 8 pixels. `info.pixelSpacing` tells the points
-  from one pixel to the next; `info.image` and `region` stay in points.
-- `j2fSubsampling` is gone from `J2kFeature`: no picture is refused for its spacings any more.
-- Pictures whose tile is split into several tile-parts decode. When a part is missing, damaged or out of
-  order, the picture is made from the parts before it.
-- A tile with invalid coding settings is skipped. Other tiles can still be shown with `j2BadHeader`, whatever
-  else is missing or damaged, and the skipped tile's samples are zero in the output.
-- Pictures of several tiles decode, each tile with levels, a wavelet and steps of its own if it has them. The
-  memory is that of the largest tile, and a region costs only the tiles it touches. A tile that is missing is
-  zero in every channel, with the status `j2CutData`.
-- `written` can be the size of the output after `j2Stopped` and `j2LimitReached` too: when at least one of
-  several tiles was written before. The tiles that were not reached are zero.
-- Several tiles decode with components at different spacings too, such as 4:2:0. A sample beside the seam of
-  two tiles covers pixels behind it, so the zeros of a missing tile can end at another pixel in each channel.
-- `j2fMultipleTiles` is gone from `J2kFeature`: no picture is refused for its tiles any more.
-- `peekJ2k` asks `stop` too, between two tiles, and can end with `j2Stopped`. `info` then holds what the headers
-  told.
-- `maxWork` counts more for each component of each tile, so that many tiny tiles cannot keep a peek busy for
-  minutes: some 250 to 13,000 units, depending on levels and precincts. A picture of one tile with three
-  components and five levels takes 1,656 units more in a peek, and 2,631 in a decode.
-- `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
-- A build with `-d:release` decodes a picture of 640 by 640 pixels in three colours with 19 % fewer instructions
-  when it is lossless (5/3), and 12 % fewer when it is lossy (9/7). What used to be checked at every
-  coefficient is now checked once for each block, before it is decoded.
+- When the spacings of all components share a divisor above 1, `info.output` gives the smaller
+  picture. For example, 16 by 16 points with every component spaced 2 by 2 gives 8 by 8 pixels.
+  `info.pixelSpacing` gives the distance between pixels in points. `info.image` and `region` use points.
+- A missing tile gives zeros and can return `j2CutData`. An invalid tile is skipped and gives
+  `j2BadHeader` even if another tile is missing or damaged. When another tile was decoded, both
+  missing and skipped tiles give zeros wherever their samples would appear. With subsampling, the
+  zero-filled area can end at a different pixel in each channel.
+- If at least one tile was written before `j2Stopped` or `j2LimitReached`, `written` can be the full
+  output size. Tiles that were not reached give zeros.
+- `peekJ2k` now calls `stop` between tiles. If it returns `j2Stopped`, `info` holds what the headers told.
+- `maxWork` charges about 250 to 13,000 additional work units per tile component, depending on levels
+  and precincts, to bound the cost of checking many tiny tiles. A single tile with three components
+  and five levels takes 1,659 more units in a peek and 2,634 more in a decode.
+
+### Faster
+
+- With `-d:release`, whole-image decoding on the 2048 × 2048 RGB benchmark went from 1,748 to 941 ms
+  for lossless 5/3 and from 499 to 335 ms for lossy 9/7.
+- Checking coefficients once per code-block before decoding reduced instruction counts in a
+  `-d:release` build by 19% for lossless 5/3 and 12% for lossy 9/7 on a 640 × 640 RGB picture.
 
 ## 0.1.0 - 2026-12-25
 

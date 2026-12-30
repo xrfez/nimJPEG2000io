@@ -176,8 +176,8 @@ var pixels = newSeq[byte](outputSize(peek.info, options))
 let picture = decodeJ2k(bytes, pixels, options)
 ```
 
-**Measuring or shipping a debug build.** Plain `nim c` makes one, and it takes about seven times as long. Build
-with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other flags.
+**Measuring or shipping a debug build.** Plain `nim c` makes one. Build with `-d:release` for speed with
+Nim's runtime checks enabled. [The README](../README.md#pixels-from-a-file) names the other flags.
 
 ## What a hostile file can cost
 
