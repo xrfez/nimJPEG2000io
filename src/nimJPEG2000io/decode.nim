@@ -4,8 +4,8 @@
 
 import
   ./[
-    budget, changes, channels, coding, grid, layout, output, packed, packets, parts,
-    passes, pixels, quant, segments, synthesis, tables, tile, types,
+    budget, changes, channels, coding, grid, layout, mixedplanes, output, packed,
+    packets, parts, passes, pixels, quant, segments, synthesis, tables, tile, types,
   ]
 
 export StopAsked
@@ -27,8 +27,11 @@ type
     joined: BlockBytes
     flags: BlockScratch
     coeff: Coeff
-    whole: seq[WaveScratch[int64]] ## The planes of the components, for the 5/3 wavelet.
+    whole: seq[WaveScratch[int64]]
+      ## The planes of the components with the 5/3 wavelet, at their numbers. Empty when the tile
+      ## has none.
     real: seq[WaveScratch[float64]] ## The same for the 9/7 wavelet.
+    lists: int64 ## Bytes charged for the second of these lists.
     rows: RowScratch
 
 template planes[T: Sample](work: Workspace, sample: typedesc[T]): untyped =
@@ -70,16 +73,22 @@ proc keepFitting[T: Sample](
     planes: var seq[WaveScratch[T]], components: openArray[TileComponent]
 ) =
   ## Drops the storage that `layOut` would not use again for these components, all of it before
-  ## the tile charges anything, so that none is held beside the new.
-  if planes.len != components.len:
-    planes = newSeq[WaveScratch[T]](components.len)
-  for c, tc in components:
-    var count = 0'i64
-    let status = sampleCount(
-      T, tc.bounds, int(tc.style.coding.levels), tc.resolution, tc.window, count
-    )
-    if status != j2Ok or planes[c].samples.len != count:
-      planes[c] = WaveScratch[T]()
+  ## the tile charges anything, so that none is held beside the new. Without a component of the
+  ## wavelet nothing stays.
+  const own = when T is int64: wave53 else: wave97
+  if planes.len != components.len or not components.uses(own):
+    planes = @[]
+  else:
+    for c, tc in components:
+      var fits = false
+      if tc.style.coding.wavelet == own:
+        var count = 0'i64
+        let status = sampleCount(
+          T, tc.bounds, int(tc.style.coding.levels), tc.resolution, tc.window, count
+        )
+        fits = status == j2Ok and planes[c].samples.len == count
+      if not fits:
+        planes[c] = WaveScratch[T]()
 
 proc start(
     work: var Workspace,
@@ -91,16 +100,20 @@ proc start(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Works out what the request needs of the tile's components. The caller has charged the
-  ## records.
+  ## records, with one list of planes.
   work.components = newSeq[TileComponent](canvas.components.len)
   result = plan.tileComponents(canvas, styles, tile, budget, work.components, feature)
   if result == j2Ok:
-    if work.components[0].style.coding.wavelet == wave53:
-      work.real = @[]
-      work.whole.keepFitting(work.components)
-    else:
-      work.whole = @[]
-      work.real.keepFitting(work.components)
+    work.whole.keepFitting(work.components)
+    work.real.keepFitting(work.components)
+    let lists = work.components.listBytes
+    result = budget.charge(costMemory, lists)
+    if result == j2Ok:
+      work.lists = lists
+      if work.components.uses(wave53):
+        work.whole.setLen(work.components.len)
+      if work.components.uses(wave97):
+        work.real.setLen(work.components.len)
 
 proc finish(work: var Workspace, budget: var Budget) =
   ## Gives back what the tile has charged, and drops all storage but the planes.
@@ -115,6 +128,8 @@ proc finish(work: var Workspace, budget: var Budget) =
     discard plane.release(budget)
   for plane in work.real.mitems:
     discard plane.release(budget)
+  discard budget.releaseMemory(work.lists)
+  work.lists = 0
   discard work.rows.release(budget)
   # The rows would stay, and nobody can see how large they are.
   work.rows = RowScratch()
@@ -160,6 +175,34 @@ proc restoreBlock[T: Sample](
     if result == j2Ok:
       result = decoded
 
+proc layOutPlane[T: Sample](
+    work: var Workspace, sample: typedesc[T], component: int, budget: var Budget
+): J2kStatus =
+  ## Makes the plane of a component, whose wavelet is that of `T`.
+  template tc(): untyped =
+    work.components[component]
+
+  work.planes(T)[component].layOut(
+    tc.bounds, int(tc.style.coding.levels), tc.resolution, tc.window, budget
+  )
+
+proc finishPlane[T: Sample](
+    work: var Workspace,
+    sample: typedesc[T],
+    at: int,
+    component: Component,
+    budget: var Budget,
+): J2kStatus =
+  ## Undoes the wavelet of component number `at`, which leaves its samples in a plane of `T`.
+  type Other = (when T is int64: float64 else: int64)
+  # It fails for coefficients of far more bit-planes than `quant.nim` lets a band have.
+  if work.components[at].isCarried(T is int64):
+    result = work.planes(Other)[at].reconstruct()
+    if result == j2Ok:
+      result = work.planes(Other)[at].carryOver(work.planes(T)[at], component, budget)
+  else:
+    result = work.planes(T)[at].reconstruct()
+
 proc rebuild[T: Sample](
     work: var Workspace,
     sample: typedesc[T],
@@ -170,13 +213,19 @@ proc rebuild[T: Sample](
     fault: var J2kStatus,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Rebuilds the samples of every component from the blocks that the packets brought.
+  ## Rebuilds the samples of every component from the blocks that the packets brought, in planes
+  ## of `T`. Up to its samples a component is in the planes of its own wavelet.
+  template isWhole(component: int): bool =
+    work.components[component].style.coding.wavelet == wave53
+
   result = j2Ok
-  for c, tc in work.components:
+  for c in 0 ..< work.components.len:
     if result == j2Ok:
-      result = work.planes(T)[c].layOut(
-        tc.bounds, int(tc.style.coding.levels), tc.resolution, tc.window, budget
-      )
+      result =
+        if isWhole(c):
+          work.layOutPlane(int64, c, budget)
+        else:
+          work.layOutPlane(float64, c, budget)
   # The blocks of all components in the one order of the packets. To pick out those of each
   # component would walk the list as often as there are components.
   for at in work.blocks.list:
@@ -184,13 +233,17 @@ proc rebuild[T: Sample](
       result = ask(stop)
     if result == j2Ok:
       let precision = components[at.component].precision
-      result = fault.goOn(work.restoreBlock(T, data, at, precision, budget, feature))
-  for plane in work.planes(T).mitems:
+      result = fault.goOn(
+        if isWhole(at.component):
+          work.restoreBlock(int64, data, at, precision, budget, feature)
+        else:
+          work.restoreBlock(float64, data, at, precision, budget, feature)
+      )
+  for c, component in components:
     if result == j2Ok:
       result = ask(stop)
     if result == j2Ok:
-      # It fails for coefficients of far more bit-planes than `quant.nim` lets a band have.
-      result = plane.reconstruct()
+      result = work.finishPlane(T, c, component, budget)
 
 proc write[T: Sample](
     work: var Workspace,
@@ -323,9 +376,8 @@ proc decodeTile(
           step = j2Ok
         result = fault.goOn(step)
       if result == j2Ok:
-        # `checkTiles` refuses components of different wavelets.
         result =
-          if work.components[0].style.coding.wavelet == wave53:
+          if work.components.emitsWhole:
             work.write(
               int64, data, canvas, plan, format, channels, stop, budget, dst, emitted,
               fault, feature,

@@ -19,8 +19,7 @@
 ## `rowsOfSpacedPictures` was seen to fail with a pixel spacing of 1 for every picture.
 ## `widerSpacing` was seen to fail with a window that lacks the sample before the region.
 ## `ownSettings` was seen to fail with the planes of the first component counted for each,
-## without the refusal of unlike wavelets, and without the records of the
-## planes.
+## and without the records of the planes.
 ## Those of several tiles were seen to fail with the first tile judged alone, with the rows of the
 ## whole output counted for each tile, with a tile without a usable part or styles judged, with the
 ## one tile of a picture passed over, and with several tiles refused beside a spaced channel.
@@ -737,8 +736,7 @@ proc ownSettings() =
     proc(coding: var CodingParams) =
       coding.wavelet = wave97,
   )
-  doAssert unlike.check == (j2UnsupportedFeature, j2fCoc)
-  doAssert TileUnsupportedFeatures == {j2fCoc}
+  doAssert unlike.check == (j2Ok, j2fUnspecified)
 
 proc main*() =
   sumIsWhatIsHeld()

@@ -56,6 +56,10 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 - **Region of interest** (RGN): a part of the picture whose detail comes first in the file, by the Maxshift
   method. It is read, and where the region lies is not told. A block of it has up to 255 bit-planes more, and
   each pass over them counts toward `maxWork`. This is not the `region` of the options.
+- **Settings of single components** (COC, QCC): a component can have levels, a quantisation and a wavelet of its
+  own, in the whole picture or in one tile. Lossless components come out exactly, also beside lossy ones. A tile
+  with both wavelets needs up to 8 more bytes for each sample of its largest component and about 8,200 for each
+  component. The three components of a component transform must have one wavelet: anything else is `j2BadHeader`.
 
 ## Statuses
 

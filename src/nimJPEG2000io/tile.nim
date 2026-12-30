@@ -3,15 +3,11 @@
 
 import
   ./[
-    budget, changes, channels, coding, grid, layout, output, packed, packets, parts,
-    passes, pixels, rows, segments, synthesis, types,
+    budget, changes, channels, coding, grid, layout, mixedplanes, output, packed,
+    packets, parts, passes, pixels, rows, segments, synthesis, types,
   ]
 
 const
-  TileUnsupportedFeatures* = {j2fCoc}
-    ## What `checkTiles` refuses of its own. `j2fCoc` is for components that differ in their
-    ## wavelet, as `emit` takes one sample type: any other setting of a single component is
-    ## decoded.
   SampleBytes = sizeof(int64)
 
   # The work that is charged for judging a tile, beside that of `tileComponent`. Measured, so that
@@ -27,14 +23,15 @@ static:
 
 func recordBytes*(canvas: Canvas): int64 {.raises: [].} =
   ## Counts the memory of the records that decoding a tile keeps for each component: what the
-  ## request needs of it, and the `WaveScratch` around its planes.
+  ## request needs of it, and the `WaveScratch` around its planes. A tile with both wavelets
+  ## keeps what `listBytes` counts beside them.
   # A codestream has at most 16384 components, and each stands in a list already.
   int64(canvas.components.len) * (sizeof(TileComponent) + sizeof(WaveScratch[int64]))
 
-func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
-  ## Adds the bytes of the planes that the wavelet of one component works in.
+func planeBytes(tc: TileComponent, bytes: var int64): J2kStatus =
+  ## Counts the bytes of the planes that the wavelet of one component works in.
   let levels = int(tc.style.coding.levels)
-  var samples, bytes = 0'i64
+  var samples = 0'i64
   result =
     if tc.style.coding.wavelet == wave53:
       sampleCount(int64, tc.bounds, levels, tc.resolution, tc.window, samples)
@@ -42,8 +39,34 @@ func addPlanes(tc: TileComponent, total: var int64): J2kStatus =
       sampleCount(float64, tc.bounds, levels, tc.resolution, tc.window, samples)
   if result == j2Ok:
     result = checkedMul(samples, SampleBytes, bytes)
-  if result == j2Ok:
-    result = checkedAdd(total, bytes, total)
+
+func addPlanes(
+    components: openArray[TileComponent], total, most: var int64
+): J2kStatus =
+  ## Adds the bytes of all planes to `total`, and takes off what is given back when the samples of
+  ## a component are carried over into the sample type of the tile. `most` becomes the largest
+  ## sum on the way.
+  var bytes = 0'i64
+  result = checkedAdd(total, components.listBytes, total)
+  for tc in components:
+    if result == j2Ok:
+      result = tc.planeBytes(bytes)
+    if result == j2Ok:
+      result = checkedAdd(total, bytes, total)
+  most = total
+  let whole = components.emitsWhole
+  for tc in components:
+    if result == j2Ok and tc.isCarried(whole):
+      var carried = 0'i64
+      result = carriedSamples(tc.window, carried)
+      if result == j2Ok:
+        # No more than the planes, which were counted above.
+        carried *= SampleBytes
+        result = checkedAdd(total, carried, total)
+      if result == j2Ok:
+        most = max(most, total)
+        result = tc.planeBytes(bytes)
+        total -= bytes
 
 func spacedPixels(
     canvas: Canvas,
@@ -102,31 +125,20 @@ func tileMemory(
 ): J2kStatus =
   ## Counts what the stages hold together for one tile, with the `joinedBytes` of its `headers`.
   ## See `checkTiles`.
-  var total = 0'i64
+  var total, most = 0'i64
   result = packetMemory(components, total, feature, changes)
   if result == j2Ok:
     result = checkedAdd(total, headers, total)
   if result == j2Ok:
     result = checkedAdd(total, CoeffBytes + FlagBytes, total)
-  for tc in components:
-    if result == j2Ok:
-      result = tc.addPlanes(total)
+  if result == j2Ok:
+    result = components.addPlanes(total, most)
   if result == j2Ok:
     result = addRows(
       canvas, plan, components, format, sources, components[0].style.transform, total
     )
   if result == j2Ok:
-    bytes = total
-
-func checkWavelets(
-    components: openArray[TileComponent], feature: var J2kFeature
-): J2kStatus =
-  ## Refuses components of different wavelets, which only a COC can bring.
-  result = j2Ok
-  for tc in components:
-    if tc.style.coding.wavelet != components[0].style.coding.wavelet:
-      feature = j2fCoc
-      result = j2UnsupportedFeature
+    bytes = max(total, most)
 
 proc nextComponent(
     plan: Plan,
@@ -212,8 +224,6 @@ proc checkTile(
     result = refusal(
       canvas.components, channels.sources, components[0].style.transform, feature
     )
-  if result == j2Ok:
-    result = checkWavelets(components, feature)
   if result == j2Ok:
     result = tileMemory(
       canvas,
@@ -359,6 +369,9 @@ proc checkTiles*(
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are
   ##   written from all of them;
+  ## - in a tile with both wavelets, a second list of planes, and for one component at a time the
+  ##   samples that `carryOver` makes. The planes they came from are given back, those of all such
+  ##   components before the rows are made;
   ## - the rows that `emit` works in, as long as those of the tile's pixels.
   ##
   ## The list in `format` is not in the sum: `pixelFormat` charged it, and it stays charged.
@@ -376,9 +389,8 @@ proc checkTiles*(
   ## Returns, for the first tile where one applies:
   ## - what `tileComponents` returns for a component that the plan cannot have, among it
   ##   `j2InvalidRequest` for one with fewer levels than the request skips;
-  ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for
-  ##   components of two wavelets, and for what the packets and the coding passes
-  ##   refuse;
+  ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, and
+  ##   for what the packets and the coding passes refuse;
   ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded, or the settings
   ##   of the only tile are bad.
   ##

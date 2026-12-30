@@ -280,16 +280,17 @@ proc orderOfFaults() =
   # A main header refused at its end, for a second COC, still tells the levels of its COD.
   let twice = siz(1, 9, @[Grey8]) & coc & coc & Quant & Coding & Tile
   doAssert twice.expect(j2BadHeader).info.mainLevels == 1
-  # A component with the other wavelet does: it is refused by name, or not legal where the
-  # component transform takes it.
+  # One that is not decoded yet does, and is named.
+  let throughput = "\xFF\x53\x00\x09\x01\x00\x01\x04\x04\x40\x01"
+  (siz(1, 9, @[Grey8, Grey8]) & Quant & Coding & throughput & Tile).expect(
+    j2UnsupportedFeature, j2fHighThroughput
+  )
+  # The other wavelet is not legal where the component transform takes it.
   let unlike =
     "\xFF\x53\x00\x09\x01\x00\x01\x04\x04\x00\x00" & "\xFF\x5D\x00\x0C\x01\x42" &
     repeat("\x48\x00", 4)
-  (siz(1, 9, @[Grey8, Grey8]) & Quant & Coding & unlike & Tile).expect(
-    j2UnsupportedFeature, j2fCoc
-  )
   let three = siz(1, 9, @[Grey8, Grey8, Grey8]) & Quant
-  (three & Coding & unlike & Tile).expect(j2UnsupportedFeature, j2fCoc)
+  (three & Coding & unlike & Tile).expect(j2Ok)
   (three & Coding[0 .. 7] & "\x01" & Coding[9 .. ^1] & unlike & Tile).expect(
     j2BadHeader
   )

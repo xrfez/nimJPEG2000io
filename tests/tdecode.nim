@@ -256,8 +256,8 @@ proc referencePictures() =
     let verdict = sameSamples(samples, r)
     doAssert verdict.same, verdict.why
     inc decoded
-  doAssert decoded == 230, $decoded
-  doAssert spaced == 48, $spaced
+  doAssert decoded == 240, $decoded
+  doAssert spaced == 51, $spaced
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -335,7 +335,7 @@ proc regions() =
               if part.pixels.len == 0:
                 inc empty
   doAssert cprlCompared == CprlPictures.len * 3 * 20, $cprlCompared
-  doAssert compared == 4460 + 9 * 2 * 20 + 9 * 2 * 20 + OrderedPictures.len * 3 * 20,
+  doAssert compared == 4620 + 9 * 2 * 20 + 9 * 2 * 20 + OrderedPictures.len * 3 * 20,
     $compared
   doAssert empty in 1 .. compared div 10, $empty
 
@@ -672,15 +672,6 @@ proc manyChannels() =
   ]:
     doAssert data.decode(options).r.status == j2LimitReached
 
-proc unlikeWavelets() =
-  ## Refused by name, and by the peek as well, which `decode` compares.
-  let
-    coc = "\xFF\x53\x00\x09\x01\x00\x01\x04\x04\x00\x00"
-    qcc = "\xFF\x5D\x00\x0C\x01\x42" & repeat("\x48\x00", 4)
-    packets = repeat(LowPacket, 2) & repeat(HighPacket, 2)
-    got = stream([Grey8, Grey8], packets, Quant & Coding & coc & qcc).toBytes.decode
-  doAssert got.r.feature == j2fCoc and got.r.written == 0, got.r.describe
-
 proc main*() =
   workedExample()
   referencePictures()
@@ -699,7 +690,6 @@ proc main*() =
   spacedThroughBoxes()
   leftOutComponents()
   manyChannels()
-  unlikeWavelets()
 
 when isMainModule:
   main()

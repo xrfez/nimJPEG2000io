@@ -43,7 +43,7 @@ func layersOf(r: Reference): int64 =
   elif r.file.has(
     [
       "lrcp", "rlcp", "rpcl", "pcrl", "cprl", "mixed", "tpl", "onetpr", "poc", "layers",
-      "ppm", "ppt", "sopeph", "termallparts",
+      "wave", "ppm", "ppt", "sopeph", "termallparts",
     ]
   ):
     2
@@ -172,7 +172,7 @@ proc referencePictures() =
     if entries > 0:
       doAssert decoded.ok, r.file & ": " & decoded.describe
     doAssert decoded.info.paletteEntries == entries, r.file & " decode palette entries"
-    if not name.has(["sub", "all2x2", "mixed", "depths"]):
+    if not name.has(["sub", "all2x2", "mixed", "depths", "539753", "mct97"]):
       # Those have other bytes in the manifest: planes of their own size, or 16 bits for all.
       doAssert size == r.byteLen, r.file
   doAssert whole > 60

@@ -112,6 +112,27 @@ proc clipRow[T: Sample](
       littleEndian64(addr bytes[i * step], addr value)
   {.pop.}
 
+proc carryRow*(
+    samples: openArray[int64], component: Component, carried: var openArray[float64]
+) =
+  ## Turns rebuilt samples into those that `clipRow` stores the same from a float64 plane. Both
+  ## arrays have one length.
+  # Any int64 has a nearest float64, and up to 2^53 it is the value itself. Only damaged data
+  # give larger ones. They stay far outside the 38 bits of a component and are clipped alike.
+  for i in 0 ..< samples.len:
+    carried[i] = float64(samples[i])
+
+proc carryRow*(
+    samples: openArray[float64], component: Component, carried: var openArray[int64]
+) =
+  ## The other way round: each sample is clipped and rounded here as `clipRow` would, which then
+  ## finds the whole number to be stored, but for the level shift.
+  let
+    clip = clipOf[float64](component.precision, component.signed)
+    shift = levelShift(component.precision, component.signed)
+  for i in 0 ..< samples.len:
+    carried[i] = clip.storedValue(samples[i], uint64) -% shift
+
 proc interleave*(
     Stored: typedesc,
     count: static int,
