@@ -27,27 +27,23 @@ Nim 2.4.2 or newer.
 ```nim
 import nimJPEG2000io
 
-let data = readFile("photo.jp2")
-let peek = peekJ2k(data.toOpenArrayByte(0, data.high)) # reads the headers only
-
-var pixels = newSeq[byte](outputSize(peek.info))
-let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
-if picture.written == 0:
-  quit picture.describe # no picture
-if not picture.ok:
-  echo "Only part of the picture: ", picture.describe
-elif picture.info.incomplete:
-  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
-
-let size = picture.info.output
-echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"
-# tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43 pixels in 7869 bytes
+let file = readFile("photo.jp2")
+let options = J2kOptions(pixels: j2pRgb8)
+template data: untyped = file.toOpenArrayByte(0, file.high)
+var pixels = newSeq[byte](outputSize(peekJ2k(data, options).info, options))
+let picture = decodeJ2k(data, pixels, options)
+if picture.written == 0: quit picture.describe
+if not picture.ok: echo picture.describe
+if picture.info.incomplete: echo "The file is missing some detail"
+echo picture.info.output.width, " x ", picture.info.output.height
+# tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43
 ```
 
 Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor with AVX2
 (most Intel since 2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
 
-[Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
+Each pixel in the example has three bytes in red, green, blue order. Use `j2pRgba8` for a
+fourth byte of opacity or `j2pStored` for the file's samples. [Decode a picture](docs/guide/decode.md#pixels-to-show).
 
 ## What is decoded
 
@@ -57,7 +53,7 @@ Build with `-d:release` for speed with Nim's runtime checks enabled. On a proces
   PCRL or CPRL order, which can change within a tile (POC). Any number of quality layers, precincts of any
   size, and the markers SOP and EPH between the packets.
 - When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
-  is zero wherever its samples would appear if another tile can be decoded.
+  is black in RGB and transparent in RGBA if another tile can be decoded.
 - Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
   [Sample storage](docs/guide/decode.md#what-comes-out) gives the byte widths and order.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
@@ -70,8 +66,7 @@ Build with `-d:release` for speed with Nim's runtime checks enabled. On a proces
   pixels. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
 - Palettes, components mapped to channels, colours in another order than R, G, B, and opacity, straight or
-  premultiplied. The channels come out as the file has them, nothing moved or blended, and `info.channels`
-  says [which is which](docs/guide/decode.md#which-channel-is-which).
+  premultiplied. With stored output, `info.channels` says [which is which](docs/guide/decode.md#which-channel-is-which).
 
 The words for the parts of a file (tile, tile-part, quality layer, precinct, packet order, code-block) are in
 [Words of the file](docs/limits.md#words-of-the-file).

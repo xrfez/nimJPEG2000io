@@ -6,6 +6,9 @@
   those of tile-parts. A reduced read consumes all packets of each such tile. `j2fPoc` is gone from `J2kFeature`.
 - Pictures with regions of interest (RGN, the Maxshift method) decode, with the marker in the main header or in
   that of a tile. `j2fRgn` is gone from `J2kFeature`.
+- Set `J2kOptions.pixels` to `j2pRgb8` or `j2pRgba8` for packed 8-bit pixels ready to display.
+  Peek describes the requested layout and names colour or opacity layouts that cannot be converted.
+  Missing tiles display as black in RGB and transparent in RGBA.
 
 ## 0.2.0 - 2026-12-30
 

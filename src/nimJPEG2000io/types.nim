@@ -26,7 +26,6 @@ type
 
   J2kFeature* = enum
     ## Feature named when a decoder cannot handle it.
-    ## No public call returns `j2fDisplayChannels` yet.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Functional and pointer marker segments (T.800 A.6 and A.7).
     j2fCoc = "component-specific coding styles (COC)"
@@ -63,8 +62,16 @@ const
     ## DefaultMaxSamples.
 
 type
+  J2kPixels* = enum
+    ## How the bytes in each output pixel are arranged.
+    j2pStored ## Keep the file's sample values, sizes and channel order.
+    j2pRgb8 ## One byte each for red, green and blue, in that order.
+    j2pRgba8 ## Red, green, blue and opacity, one byte each. Opacity 255 means solid.
+
   J2kOptions* = object
-    ## Selects the region, resolution, and resource limits for an operation.
+    ## Selects the region, resolution, pixel format and resource limits for an operation.
+    pixels*: J2kPixels
+      ## Choose packed colour bytes for display or keep the file's samples (the default).
     reduce*: int
       ## Highest resolution levels to skip. Each step halves width and height.
       ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
@@ -87,8 +94,9 @@ type
       ## setup of any position order and while reading packets, at least once for each 2^20
       ## units or 65,536 packets. Then it calls before each code-block, each component's wavelet
       ## transform and writing the tile's pixels. Once it returns true the call ends with
-      ## `j2Stopped`, does no more and does not call it again; `info` holds what the headers told,
-      ## and `J2kResult.written` whether a tile was written before. It is not called after the last
+      ## `j2Stopped` without decoding more tiles or asking again. Any display conversion of
+      ## pixels already decoded still finishes. `info` holds what the headers told, and
+      ## `J2kResult.written` says whether a tile was written before. It is not called after the last
       ## tile is written, so a decode that did all its work is never `j2Stopped`.
       ##
       ## A step that has begun is finished, so a call can end later than a deadline by the time of
@@ -99,7 +107,7 @@ type
       ## - while allocating the states of fewer than 2^20 precincts in a tile with several layers;
       ## - while the memory for the samples is made, before the first code-block;
       ## - during the wavelet of a component;
-      ## - while the pixels are written, after the last call.
+      ## - while the pixels are written or converted for display, after the last call.
       ## Those for the memory, a wavelet and the pixels take longer the more samples are asked
       ## for, which `maxSamples` bounds.
     maxWidth*: int64
@@ -110,7 +118,8 @@ type
       ## Maximum source height on the reference grid. Zero means DefaultMaxHeight.
       ## A negative value is an invalid request. Judged as maxWidth is.
     maxSamples*: int64
-      ## Maximum output samples across all channels. Zero means DefaultMaxSamples.
+      ## Maximum samples across all channels, in both the stored and requested layouts.
+      ## The larger count applies. Zero means DefaultMaxSamples.
       ## A negative value is an invalid request. Judged as maxWidth is.
     maxBytes*: int64
       ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
@@ -118,6 +127,7 @@ type
       ## output sample today (8 without a wavelet level), and up to 28 with the smallest
       ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
       ## Of a picture in several tiles only the samples of the largest tile count.
+      ## Display conversion also counts a buffer for the stored pixels of the whole request.
       ## A decode can reach the limit after a peek did not: the lists that grow with the packets
       ## are in no header. `J2kResult.written` tells whether a tile was written before.
     maxWork*: int64
@@ -186,7 +196,8 @@ type
     j2chPremultipliedOpacity ## Opacity that the colours are already multiplied by.
 
   J2kChannel* = object
-    ## One definition of a channel after any component mapping (T.800 I.5.3.6).
+    ## One definition of an output channel, after any component mapping (T.800 I.5.3.6)
+    ## or display conversion.
     index*: int64
       ## Zero-based channel index, as in `J2kInfo.outputChannels`. Several definitions may refer
       ## to one channel.
@@ -239,6 +250,8 @@ type
       ## first number. In a JPX file any ICC profile counts as defined. Empty for a bare
       ## codestream and for a file that names none.
     channels*: seq[J2kChannel]
+      ## RGB and RGBA output list red, green and blue as colours 1, 2 and 3, followed by
+      ## straight opacity for the whole pixel in RGBA. Otherwise these are the file's definitions.
       ## Never empty once the main header and the channel boxes were read. With no
       ## channel definition box in a JP2, one entry per channel: colour 1, 2, 3 in order
       ## (T.800 I.5.3.6), as many as the colour space has where that is known, and
@@ -246,9 +259,9 @@ type
       ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
       ## The entries are in no fixed order: `index` tells which channel each one is about.
     paletteEntries*: int64
-      ## Number of entries in the palette used by the output channels, known once the main
+      ## Number of entries in the palette used by the stored channels, known once the main
       ## header and channel mappings have been read. Zero before the headers are read that far,
-      ## for a bare codestream, or when no output channel uses a palette. `reduce` averages entry
+      ## for a bare codestream, or when no stored channel uses a palette. `reduce` averages entry
       ## numbers, which can give wrong colours.
     output*: J2kRect
       ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
@@ -257,10 +270,11 @@ type
       ## when only a tile shows it, by fewer levels than `reduce`. When something else refuses the
       ## picture, a reduction is judged by mainLevels alone.
     outputChannels*: seq[J2kOutputChannel]
-      ## One record per output channel, in output order, with the depth and sign of the component
-      ## or palette column it comes from. Told also for a picture that is refused.
+      ## One record per output channel, in output order. RGB and RGBA have unsigned, 8-bit
+      ## channels without repeats. Stored output and refused pictures describe the file's samples.
     pixelStride*: int64
       ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
+    storedChannelCount: int ## Set when the layout above is for display.
     incomplete*: bool
       ## A tile being decoded ran out of packet bytes in its last part despite complete part
       ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
@@ -285,8 +299,9 @@ type
       ## The tiles are written one after the other, from the top left. Once the first one is, this
       ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
       ## missing, whose header could not be read, or that was not reached is zero in every
-      ## channel: black in an unsigned grey or RGB picture, see-through where there is opacity,
-      ## and another colour in sYCC or signed samples. A channel that repeats its samples is zero
+      ## channel. RGB and RGBA output have black or transparent rectangles at those tiles.
+      ## In stored output, zero can mean another colour in sYCC or signed samples.
+      ## A stored channel that repeats its samples is zero
       ## in all pixels that show a sample of that tile, up to `xRepeat` - 1 columns and
       ## `yRepeat` - 1 rows past the seam.
       ##
