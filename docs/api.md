@@ -122,7 +122,7 @@ J2kFeature = enum
   j2fDisplayChannels = "this colour or opacity layout for RGB or RGBA output"
 ```
 
-Feature named when a decoder cannot handle it.
+Feature named when a decoder cannot handle it. No public call returns `j2fDisplayChannels` yet.
 
 ### `J2kRect`
 

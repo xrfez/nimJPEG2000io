@@ -1,6 +1,6 @@
 ## Converts a span of stored JPEG 2000 pixels to packed RGB or straight RGBA.
 
-import ./[source, types]
+import ./[jp2, types]
 
 type
   DisplayForm* = enum
@@ -15,6 +15,8 @@ type
   DisplayKernel = enum
     dkGeneral
     dkRgb8
+    dkRgb8ToRgba
+    dkRgba8
     dkGrey8
     dkRgb16
     dkGrey16
@@ -38,22 +40,6 @@ func sampleFormat(channel: J2kOutputChannel, stride: int64): DisplaySample =
       signBit: (if channel.signed: half else: 0),
     )
 
-func iccColours(data: openArray[byte], profile: J2kSpan): int =
-  # The ICC header's data colour space signature starts at byte 16.
-  var reader: Cursor
-  var signature = 0'u32
-  if initCursor(data, profile.offset, profile.len, reader) == j2Ok and
-      reader.skip(16) == j2Ok and reader.readU32(data, signature) == j2Ok:
-    case signature
-    of 0x4752_4159'u32:
-      result = 1
-    # 'GRAY'
-    of 0x5247_4220'u32:
-      result = 3
-    # 'RGB '
-    else:
-      discard
-
 func colourCount(info: J2kInfo, data: openArray[byte]): int =
   if info.colourSpaces.len > 0:
     let space = info.colourSpaces[0]
@@ -63,7 +49,13 @@ func colourCount(info: J2kInfo, data: openArray[byte]): int =
     of j2cSrgb, j2cSycc:
       result = 3
     of j2cIcc:
-      result = iccColours(data, space.iccProfile)
+      case profileColourSpace(data, space.iccProfile)
+      of 0x4752_4159'u32: # 'GRAY'
+        result = 1
+      of 0x5247_4220'u32: # 'RGB '
+        result = 3
+      else:
+        discard
     of j2cUnknown:
       discard
   elif info.wrapper == j2wCodestream:
@@ -80,6 +72,7 @@ func kernelFor(plan: DisplayPlan): DisplayKernel =
     Byte0 = DisplaySample(width: 1, maximum: 255)
     Byte1 = DisplaySample(offset: 1, width: 1, maximum: 255)
     Byte2 = DisplaySample(offset: 2, width: 1, maximum: 255)
+    Byte3 = DisplaySample(offset: 3, width: 1, maximum: 255)
     Word0 = DisplaySample(width: 2, maximum: 65535)
     Word1 = DisplaySample(offset: 2, width: 2, maximum: 65535)
     Word2 = DisplaySample(offset: 4, width: 2, maximum: 65535)
@@ -99,17 +92,29 @@ func kernelFor(plan: DisplayPlan): DisplayKernel =
         result = dkRgb16
     else:
       discard
+  elif not plan.sycc and plan.colours == [Byte0, Byte1, Byte2]:
+    # The three-byte output was handled above. Only straight RGBA can be copied.
+    case plan.storedStride
+    of 3:
+      if plan.opacity.width == 0:
+        result = dkRgb8ToRgba
+    of 4:
+      if plan.opacity == Byte3 and not plan.premultiplied:
+        result = dkRgba8
+    else:
+      discard
 
 proc planDisplay*(
     info: J2kInfo,
+    data: openArray[byte],
     form: DisplayForm,
     plan: var DisplayPlan,
     feature: var J2kFeature,
-    data: openArray[byte] = [],
 ): J2kStatus {.raises: [].} =
-  ## Plans conversion from the stored layout. For an ICC profile, pass the original file
-  ## bytes as `data` to identify its colour space. RGB and grey profile values are used as
-  ## stored. On failure, clears `plan` and names an unsupported layout in `feature`.
+  ## Plans conversion from the stored layout. Pass the original file bytes as `data`
+  ## when `info` describes an ICC profile. Other pictures can use an empty view.
+  ## RGB and grey profile values are used as stored. On failure, clears `plan` and
+  ## names an unsupported layout in `feature`.
   plan = DisplayPlan()
   feature = j2fDisplayChannels
   let count = colourCount(info, data)
@@ -123,7 +128,9 @@ proc planDisplay*(
     var opacity = -1
     var premultiplied = false
     for channel in info.channels:
-      if channel.kind != j2chUnspecified:
+      # A colour with no particular association claims nothing (T.800 Table I.17).
+      if channel.kind != j2chUnspecified and
+          not (channel.kind == j2chColour and channel.association == high(uint16)):
         if channel.index notin 0 ..< info.outputChannels.len:
           return j2UnsupportedFeature
         let index = int(channel.index)
@@ -282,6 +289,15 @@ proc convertPacked(
   when kernel == dkRgb8:
     for i in 0 ..< 3 * count:
       dst[i] = src[i]
+  elif kernel == dkRgb8ToRgba:
+    for i in 0 ..< count:
+      dst[4 * i] = src[3 * i]
+      dst[4 * i + 1] = src[3 * i + 1]
+      dst[4 * i + 2] = src[3 * i + 2]
+      dst[4 * i + 3] = 255
+  elif kernel == dkRgba8:
+    for i in 0 ..< 4 * count:
+      dst[i] = src[i]
   elif kernel == dkRgb16:
     for i in 0 ..< 3 * count:
       let word = int(src[2 * i]) + 256 * int(src[2 * i + 1])
@@ -317,6 +333,10 @@ proc convertDisplay*(
       convertPixels(plan, src, dst, count)
     of dkRgb8:
       convertPacked(src, dst, count, dkRgb8)
+    of dkRgb8ToRgba:
+      convertPacked(src, dst, count, dkRgb8ToRgba)
+    of dkRgba8:
+      convertPacked(src, dst, count, dkRgba8)
     of dkGrey8:
       convertPacked(src, dst, count, dkGrey8)
     of dkRgb16:

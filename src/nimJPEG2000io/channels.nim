@@ -18,7 +18,6 @@ const
   ClaimBytes = 12
     # A claim, and its share of the buffer half as long that `sort` allocates.
   HolderBits = 18 # Of a claim: a channel's number and its kind.
-  SpaceAt = 16'i64 # Where an ICC profile's header names its colour space.
 
 static:
   doAssert ord(high(J2kChannelKind)) < 4 # A claim gives the kind two bits.
@@ -292,30 +291,23 @@ proc readDefinitions(
 proc profileColours(data: openArray[byte], profile: Span): int {.raises: [].} =
   ## The number of colours of an ICC profile's colour space (T.800 Table I.18), or 0 if its
   ## header does not tell one that we know.
-  result = 0
-  var
-    reader: Cursor
-    space = 0'u32
-  # The cursor ends with the profile, so one too short for the field is not read past.
-  if initCursor(data, profile.offset, profile.len, reader) == j2Ok and
-      reader.skip(SpaceAt) == j2Ok and reader.readU32(data, space) == j2Ok:
-    case space
-    of 0x4752_4159'u32: # 'GRAY'
-      result = 1
-    of 0x5247_4220'u32, # 'RGB '
-        0x5859_5A20'u32, # 'XYZ '
-        0x4C61_6220'u32, # 'Lab '
-        0x4C75_7620'u32, # 'Luv '
-        0x5943_6272'u32, # 'YCbr'
-        0x5978_7920'u32, # 'Yxy '
-        0x4853_5620'u32, # 'HSV '
-        0x484C_5320'u32, # 'HLS '
-        0x434D_5920'u32: # 'CMY '
-      result = 3
-    of 0x434D_594B'u32: # 'CMYK'
-      result = 4
-    else:
-      discard
+  case profileColourSpace(data, profile)
+  of 0x4752_4159'u32: # 'GRAY'
+    result = 1
+  of 0x5247_4220'u32, # 'RGB '
+      0x5859_5A20'u32, # 'XYZ '
+      0x4C61_6220'u32, # 'Lab '
+      0x4C75_7620'u32, # 'Luv '
+      0x5943_6272'u32, # 'YCbr'
+      0x5978_7920'u32, # 'Yxy '
+      0x4853_5620'u32, # 'HSV '
+      0x484C_5320'u32, # 'HLS '
+      0x434D_5920'u32: # 'CMY '
+    result = 3
+  of 0x434D_594B'u32: # 'CMYK'
+    result = 4
+  else:
+    result = 0
 
 proc colourCount(data: openArray[byte], colour: Colour): int {.raises: [].} =
   ## The number of colours of the colour space (T.800 Tables I.10 and I.18, T.801 Tables M.25
