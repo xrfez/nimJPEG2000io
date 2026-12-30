@@ -45,6 +45,10 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   with the status `j2Ok`. When bytes of the tile are left behind the last volume, the status is `j2BadPacket`.
 - **SOP and EPH**: markers that a file can have before each packet and behind each packet header. They are read
   and checked, but a damaged tile is not taken up again at the next one: it ends at the fault.
+- **Packet headers that stand apart** (PPM, PPT): a file can keep the headers of its packets in its main header
+  or in those of tile-parts. They are read. Where a tile has them in several segments they are joined, and their
+  bytes count toward `maxBytes`. When they end before the last packet that is needed, the status is `j2CutData`.
+  Bytes left over behind it are not looked at.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
   1,024 samples per side and 4,096 samples in all. Its data can be cut into many segments (TERMALL and
   BYPASS); every style of Part 1 is read.
@@ -80,6 +84,7 @@ T.800 B.11 allows a tile to omit bytes from the end of its packets. A decode rep
 announced parts and part lengths are present, and the codestream ends at an EOC marker.
 The status is `j2Ok` if there is no fault. A damaged packet header that makes packets overrun
 the last part can look the same as a shortened tile.
+Packet headers that stand apart (PPM, PPT) are not among these bytes: a tile that lacks some is `j2CutData`.
 
 A last part with Psot zero runs to EOC and can qualify. If a bare codestream has no EOC
 and the decoder runs out of wanted packet bytes, it reports `j2CutData`. A bare

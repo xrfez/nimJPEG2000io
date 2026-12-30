@@ -27,8 +27,7 @@ import partstreams, refpics
 
 const
   PicturesRead = 149
-    ## All of them. No marker segment here refuses those with packet headers that stand apart: the
-    ## plan does. Those with a palette, channel definitions or opacity are told by the
+    ## All of them. Those with a palette, channel definitions or opacity are told by the
     ## wrapper's boxes only.
 
   # T.800 J.10.

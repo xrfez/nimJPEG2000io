@@ -3,8 +3,8 @@
 
 import
   ./[
-    budget, changes, channels, coding, grid, layout, output, packets, parts, passes,
-    pixels, rows, segments, synthesis, types,
+    budget, changes, channels, coding, grid, layout, output, packed, packets, parts,
+    passes, pixels, rows, segments, synthesis, types,
   ]
 
 const
@@ -96,12 +96,16 @@ func tileMemory(
     format: PixelFormat,
     sources: openArray[ChannelSource],
     changes: openArray[OrderChange],
+    headers: int64,
     bytes: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Counts what the stages hold together for one tile. See `checkTiles`.
+  ## Counts what the stages hold together for one tile, with the `joinedBytes` of its `headers`.
+  ## See `checkTiles`.
   var total = 0'i64
   result = packetMemory(components, total, feature, changes)
+  if result == j2Ok:
+    result = checkedAdd(total, headers, total)
   if result == j2Ok:
     result = checkedAdd(total, CoeffBytes + FlagBytes, total)
   for tc in components:
@@ -212,7 +216,15 @@ proc checkTile(
     result = checkWavelets(components, feature)
   if result == j2Ok:
     result = tileMemory(
-      canvas, plan, components, format, channels.sources, changes, bytes, feature
+      canvas,
+      plan,
+      components,
+      format,
+      channels.sources,
+      changes,
+      styles.joinedBytes(uint16(tile)),
+      bytes,
+      feature,
     )
   if result == j2Ok:
     for tc in components:
@@ -341,6 +353,8 @@ proc checkTiles*(
   ##   component and resolution it takes 8 bytes in LRCP and RLCP or 88 in RPCL, PCRL and CPRL,
   ##   plus 8 bytes with several layers. A tile that changes its order takes 16, or 104 when one
   ##   of the volumes is in RPCL, PCRL or CPRL, 2 for each precinct and 10 for each volume;
+  ## - what `joinedBytes` counts: the packet headers of a tile that has them in several segments
+  ##   apart from its packets. They too are given back before the planes are made;
   ## - the coefficients and the flags of one block, as the blocks of all components are decoded
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are

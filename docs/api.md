@@ -149,8 +149,6 @@ Outcome of a JPEG 2000 operation.
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
   j2fCoc = "component-specific coding styles (COC)",
-  j2fPpm = "packed packet headers in the main header (PPM)",
-  j2fPpt = "packed packet headers in a tile-part (PPT)",
   j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)",
   j2fJpx = "the JPX file format",
   j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)",

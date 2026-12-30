@@ -25,7 +25,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `coding.nim` holds the records of a header's settings, keeps those of single components in three lists sorted once a header, with the charge of their memory, and resolves coding, quantisation and the shift of a region of interest for each tile-component. Its records also hold the changes of the packet order and where the packet headers of a tile stand. It reads no bytes and imports only `budget.nim` and `types.nim`; every module that needs a setting imports it.
 - `codingbytes.nim` reads the segments COD, COC, QCD, QCC and RGN into those records. It imports `coding.nim`, which knows nothing of it. Only the readers of headers import it: `markers.nim` and `parts.nim` for these segments, and `changes.nim` for the opening of a segment and the width of a component's number.
 - `changes.nim` reads the changes of the packet order that a POC signals, each a volume of packets with an order of its own, and tells which of them a tile follows: its own, from all its parts, or those of the main header.
-- `packed.nim` reads the packet headers that stand apart from their packets, in PPM or PPT segments: it puts the segments in the order of their numbers, gives each tile-part its share of the PPM, and tells the headers of a tile as a list of spans of the file, with nothing copied.
+- `packed.nim` reads the packet headers that stand apart from their packets, in PPM or PPT segments: it puts the segments in the order of their numbers, gives each tile-part its share of the PPM, and tells the headers of a tile as a list of spans of the file. It joins them for the tile at hand when there are several, as one header can lie in two, and counts the memory of that for `tile.nim`.
 - `segments.nim` holds what a code-block consists of: its size and bit-planes, with those a region of interest adds, its byte spans, which passes make a codeword segment and where each segment lies, and its decoded coefficients.
 - `lift53.nim` undoes the lifting steps of the reversible 5/3 wavelet in place, one at a time on samples side by side.
 - `lift97.nim` undoes the lifting steps of the irreversible 9/7 wavelet in place, one at a time on samples side by side.
@@ -49,6 +49,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   which packets an earlier volume gave; those are passed over.
 - `packetmarkers.nim` steps over the markers among the packets, SOP before one and EPH behind its header, and
   checks that they are those of the packet at hand.
+- `packetsource.nim` tells where the next packet of a tile is read from, over all its tile-parts: header and body
+  one behind the other, or the header elsewhere when the headers stand apart.
 - `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes for a
   needed code-block, or for each piece of a codeword segment where the style ends segments inside a block
   (TERMALL, BYPASS). The lengths of those pieces wait in one list from a packet's header to its body. It takes
@@ -60,7 +62,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
   precincts and blocks it needs. It gives the precinct positions of any resolution of a tile-component on the reference grid.
-  It refuses a tile whose packet headers stand apart from its packets, and a component whose region of interest has a Part 2 style, by the resolved style, which every reading of packets starts from.
+  It refuses a component whose region of interest has a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told. One 64-bit word holds the significance and the signs of a column of four rows and of the samples around it. Each pass asks it for the set of rows that have work and visits only these. The three passes, and in `mq.nim` the two routines that bring in bytes and shift the registers, run without the compiler's checks in every build: `decodeBlock` first refuses each block and each `Coeff` that could lead an index or a shift out of range, and the comments beside the passes say what holds each one.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
@@ -103,7 +105,7 @@ set of the features it refuses. That a picture cannot be shown as RGB or RGBA is
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 such tiles and tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
 for each tile that the request touches, in raster order:
-1. `packets.nim` with `packetwalk.nim`, `packetbits.nim` and `packetmarkers.nim`: which code-blocks the request
+1. `packets.nim` with `packetwalk.nim`, `packetsource.nim`, `packetbits.nim` and `packetmarkers.nim`: which code-blocks the request
    needs, and where their bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,

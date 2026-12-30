@@ -32,8 +32,6 @@ type
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Functional and pointer marker segments (T.800 A.6 and A.7).
     j2fCoc = "component-specific coding styles (COC)"
-    j2fPpm = "packed packet headers in the main header (PPM)"
-    j2fPpt = "packed packet headers in a tile-part (PPT)"
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
     j2fJpx = "the JPX file format"

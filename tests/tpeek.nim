@@ -102,9 +102,11 @@ proc prefixes() =
     "rgb97raw.j2k": j2fUnspecified,
     "greyalpha53.jp2": j2fUnspecified,
     "pal53bgr.jp2": j2fUnspecified,
-    "grey53ppt.j2k": j2fPpt,
+    "grey53s1.j2k": j2fHighThroughput,
   }:
-    let data = reference(name, 0).fileBytes
+    var data = reference(name, 0).fileBytes
+    if feature == j2fHighThroughput:
+      data.highThroughput
     var before = J2kInfo().told
     for length in 0 .. data.len:
       let r = peekJ2k(data.toOpenArray(0, length - 1))
@@ -267,12 +269,11 @@ proc orderOfFaults() =
     j2UnsupportedFeature, j2fPart2AnnexB, options = J2kOptions(reduce: 9)
   )
   doAssert r.marker == 0xFF70
-  # So do packed packet headers come before a reduction and what the pixels refuse, but the
-  # tiles that they are refused with know no marker.
-  let ppm = "\xFF\x60" & be(8, 2) & "\x00" & be(1, 4) & "\xC7"
-  let packed = siz(1, 9, @[Deep, Deep]) & ppm & Quant & Coding & Tile
-  let c = packed.expect(j2UnsupportedFeature, j2fPpm, options = J2kOptions(reduce: 9))
-  doAssert c.marker == 0
+  # So do settings that no component can have come before a reduction, but the tiles that they are
+  # found with know no marker. One quantisation step is too few for a level.
+  let oneStep = "\xFF\x5C\x00\x04\x40\x40"
+  let short = siz(1, 9, @[Deep, Deep]) & oneStep & Coding & Tile
+  doAssert short.expect(j2BadHeader, options = J2kOptions(reduce: 9)).marker == 0
   # The settings of a single component are read, and stand in nobody's way.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
   (siz(1, 9, @[Grey8]) & coc & Quant & Coding & Tile).expect(j2Ok)
@@ -345,18 +346,18 @@ proc regionsOfInterest() =
       data.expect(j2Ok)
 
 proc packedHeaders() =
-  ## Packet headers in PPM or PPT are refused by the plan, which knows no marker.
+  ## Packet headers in PPM or PPT stand in nobody's way. A peek does not look into them.
   let start = siz(1, 9, @[Grey8]) & Coding & Quant
   let ppm = "\xFF\x60" & be(8, 2) & "\x00" & be(1, 4) & "\xC7"
-  # Also when the bytes of a count are missing: they may only cost a part of the picture.
-  for packed in [ppm, "\xFF\x60" & be(7, 2) & "\x00" & be(1, 4)]:
-    let r = (start & packed & Tile).expect(j2UnsupportedFeature, j2fPpm)
-    doAssert r.marker == 0 and r.info.output.height == 9
+  doAssert (start & ppm & Tile).expect(j2Ok).info.output.height == 9
+  # When the bytes of a count are missing, a part of the picture is.
+  let r = (start & "\xFF\x60" & be(7, 2) & "\x00" & be(1, 4) & Tile).expect(j2CutData)
+  doAssert r.info.output.height == 9
   doAssert (start & ppm & ppm & Tile).expect(j2BadHeader).marker == 0xFF60
   let tile = tileWith("\xFF\x61" & be(4, 2) & "\x00\xC7")
-  doAssert (start & tile).expect(j2UnsupportedFeature, j2fPpt).marker == 0
-  # Both are bad in the tile-part, which is told when nothing else is in the way.
-  (start & ppm & tile).expect(j2UnsupportedFeature, j2fPpm)
+  (start & tile).expect(j2Ok)
+  # Both are bad in the tile-part.
+  doAssert (start & ppm & tile).expect(j2BadHeader).marker == 0xFF61
 
 proc highThroughputStyles() =
   ## A block style with the bit of High-throughput blocks is refused also when no CAP announces

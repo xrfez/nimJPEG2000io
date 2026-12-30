@@ -74,6 +74,16 @@ func toBytes*(data: string): seq[byte] =
 proc fixture*(name: string): seq[byte] =
   reference(name, 0).fileBytes
 
+func highThroughput*(data: var seq[byte]) =
+  ## Sets the bit of High-throughput blocks in the style that the COD of the main header gives, so
+  ## that the picture is refused by name when its tiles are judged.
+  const StyleAt = 12 # Behind the marker and in COD.
+  for at in 0 ..< data.len - StyleAt:
+    if data[at] == 0xFF and data[at + 1] == 0x52:
+      data[at + StyleAt] = data[at + StyleAt] or 0x40
+      return
+  doAssert false, "no COD"
+
 type
   TilePart* = object ## One tile-part of a picture taken apart.
     tile*, number*, count*: int ## As SOT gives them (T.800 A.4.2).

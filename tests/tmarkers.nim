@@ -475,8 +475,8 @@ block partTwo:
     )
     var named = j2fUnspecified
     doAssert part2Feature(uint16(code), named) and named == feature, "lookup"
-  var untouched = j2fPpm
-  doAssert not part2Feature(MarkerCom, untouched) and untouched == j2fPpm,
+  var untouched = j2fJpx
+  doAssert not part2Feature(MarkerCom, untouched) and untouched == j2fJpx,
     "COM looked up"
   # A wavelet of its own is legal there, and nothing after the refusal is called damaged.
   var kernel = Cod
