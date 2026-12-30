@@ -125,6 +125,26 @@ When the result has an empty `info.outputChannels` list, `info.pixelStride` is z
 `info.colourSpaces` says what the channels mean. It is empty for a bare codestream. For an ICC profile
 (`j2cIcc`), `iccProfile.offset` and `iccProfile.len` say where the profile stands in the bytes you gave.
 
+## Size on paper
+
+`captureDensity` gives the original scan or photograph density in reference-grid points per metre.
+Divide the source dimensions by the respective densities to get metres at any reduction. Divide
+again by 0.0254 metres per inch to get inches.
+
+```nim
+import nimJPEG2000io
+
+let picture = peekJ2kFile("photo.jp2")
+let density = picture.info.captureDensity
+if picture.ok and density.x > 0:
+  let width = float64(picture.info.image.width) / density.x / 0.0254
+  let height = float64(picture.info.image.height) / density.y / 0.0254
+  echo width, " × ", height, " inches"
+```
+
+`displayDensity` is the file's suggested density for showing the picture. Each pair is zero on
+both axes if either value is missing or outside 1e-12 through 1e12 points per metre.
+
 ## Which channel is which
 
 `info.channels` says what each channel holds: `index` is its place in `info.outputChannels`, `kind` says

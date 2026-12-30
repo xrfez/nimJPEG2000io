@@ -50,6 +50,9 @@ fourth byte of straight opacity, `j2pStored` for the file's channels with any pa
 or `j2pComponents` for the original components, including palette entry numbers.
 [Decode a picture](docs/guide/decode.md#pixels-to-show).
 
+Peek and decode results include [capture and display density](docs/guide/decode.md#size-on-paper)
+when the file specifies it.
+
 ## What is decoded
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of

@@ -13,9 +13,13 @@
 ## The regions of interest: seen to fail with a shift refused in `layout.tileComponent`.
 ## The High-throughput styles: seen to fail with their bit read only behind a CAP.
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
+## Density checks fail without the resolution read in `readWrapper`, without the bounds on
+## the pair, or without recording the work limit from the resolution read.
 
-import std/[assertions, strutils]
+import std/[assertions, importutils, os, strutils, tempfiles]
 import nimJPEG2000io
+import nimJPEG2000io as entry {.all.}
+import nimJPEG2000io/[budget, jp2]
 import decoding except file, stream
 import peeking, refpics
 
@@ -243,6 +247,118 @@ proc jpxFiles() =
   doAssert outputSize(refused) == 0
   plain[0 .. 25].expect(j2CutData)
 
+func resolution(kind: string, x, y: int, xExponent = 0, yExponent = 0): string =
+  box(
+    kind,
+    be(y, 2) & be(1, 2) & be(x, 2) & be(1, 2) & be(yExponent, 1) & be(xExponent, 1),
+  )
+
+const
+  Capture = resolution("resc", 2, 3, 4, 4)
+  Display = resolution("resd", 4, 5)
+  Layered =
+    file(GreyColour & box("res ", Capture), brand = "jpx ") &
+    box("jplh", box("res ", Display))
+  Refused = file(GreyColour & box("res ", Capture), brand = "mjp2")
+  CaptureDensity = J2kDensity(x: 20_000, y: 30_000)
+  DisplayDensity = J2kDensity(x: 4, y: 5)
+
+func withResolution(content: string): string =
+  file(GreyColour & box("res ", content))
+
+proc densities() =
+  let
+    plain = file()
+    both = withResolution(Capture & Display)
+  for (data, capture, display) in [
+    (both, CaptureDensity, DisplayDensity),
+    (withResolution(Capture), CaptureDensity, J2kDensity()),
+    (withResolution(Display), J2kDensity(), DisplayDensity),
+    (plain, J2kDensity(), J2kDensity()),
+    (Example, J2kDensity(), J2kDensity()),
+    (Layered, J2kDensity(), DisplayDensity),
+  ]:
+    let info = data.expect(j2Ok).info
+    doAssert info.captureDensity == capture, "capture density"
+    doAssert info.displayDensity == display, "display density"
+  var info = both.expect(j2Ok).info
+  info.captureDensity = J2kDensity()
+  info.displayDensity = J2kDensity()
+  doAssert info == plain.expect(j2Ok).info
+  doAssert both.leastMemory == plain.leastMemory
+
+  doAssert Refused.expect(j2UnsupportedFeature, j2fMotionJpeg2000).info.captureDensity ==
+    CaptureDensity
+  let reduced = both.expect(j2Ok, options = J2kOptions(reduce: 1)).info
+  doAssert reduced.captureDensity == CaptureDensity and
+    reduced.displayDensity == DisplayDensity
+
+proc densityBounds() =
+  for invalid in [
+    resolution("resc", 0, 1),
+    resolution("resc", 1, 0),
+    resolution("resc", 1, 1, -128),
+    resolution("resc", 1, 1, 0, -20),
+    resolution("resc", 1, 1, 0, 127),
+    resolution("resc", 2, 1, 12),
+    box("resc", Capture[8 .. ^2]),
+  ]:
+    let info = withResolution(invalid & Display).expect(j2Ok).info
+    doAssert info.captureDensity == J2kDensity(), "unusable capture density"
+    doAssert info.displayDensity == DisplayDensity
+
+  let edges = withResolution(resolution("resc", 1, 1, -12, 12)).expect(j2Ok).info
+  doAssert edges.captureDensity == J2kDensity(x: 1e-12, y: 1e12)
+  let badLength = withResolution(Capture & be(7, 4) & "resd").expect(j2Ok).info
+  doAssert badLength.captureDensity == CaptureDensity
+  doAssert badLength.displayDensity == J2kDensity()
+
+proc densityWork() =
+  let data = withResolution(Capture & Display)
+  let wrapperWork = least(
+    proc(work: int64): bool =
+      var
+        budget: Budget
+        wrapper: Wrapper
+      doAssert initBudget(DefaultMaxBytes, work, DefaultMaxSamples, budget) == j2Ok
+      unwrap(data.toOpenArrayByte(0, data.high), budget, wrapper) == j2Ok
+  )
+  # Check the wrapper directly because the main header would also exhaust this work limit.
+  privateAccess(entry.Prepared)
+  var
+    made: entry.Prepared
+    wrapper: J2kResult
+  let work = wrapperWork + 1
+  doAssert initBudget(DefaultMaxBytes, work, DefaultMaxSamples, made.budget) == j2Ok
+  entry.readWrapper(made, data.toOpenArrayByte(0, data.high), wrapper)
+  doAssert wrapper.status == j2LimitReached, "work limit in the resolution box"
+
+  let limited = data.expect(j2LimitReached, options = J2kOptions(maxWork: work))
+  doAssert limited.info.captureDensity == CaptureDensity
+  doAssert limited.info.displayDensity == J2kDensity()
+
+proc densityDecodes() =
+  let folder = createTempDir("density-", "")
+  defer:
+    removeDir(folder)
+  let path = folder / "picture.jp2"
+  var
+    decoder: J2kDecoder
+    image: J2kImage
+  for data in [withResolution(Capture & Display), file(), Example, Layered, Refused]:
+    let peek = data.peek()
+    var pixels = newSeq[byte](outputSize(peek.info))
+    let reused = decoder.decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
+    doAssert reused.status == peek.status and reused.feature == peek.feature
+    doAssert reused.info == peek.info
+    let single = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
+    doAssert single == reused
+    let owned = decodeJ2k(data.toOpenArrayByte(0, data.high), image)
+    doAssert owned == reused and image.pixels == pixels
+    writeFile(path, data)
+    doAssert peekJ2kFile(path) == peek
+    doAssert readJ2kFile(path, image) == owned and image.pixels == pixels
+
 proc codestreamWins() =
   let other = box("ihdr", be(77, 4) & be(55, 4) & "\x00\x03\x0F\x07\x00\x00")
   let info = file(header = other).expect(j2Ok).info
@@ -442,6 +558,10 @@ proc main*() =
   channelLists()
   brands()
   jpxFiles()
+  densities()
+  densityBounds()
+  densityWork()
+  densityDecodes()
   codestreamWins()
   shortStreams()
   orderOfFaults()

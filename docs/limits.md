@@ -9,7 +9,7 @@
 | show CMYK, Lab or an unsupported colour or opacity layout as RGB or RGBA (`j2fDisplayChannels`), or apply an ICC profile | Ask for `j2pStored`. Use `info.colourSpaces` and convert the samples with colour management when needed. |
 | blend a picture with opacity over a background | The opacity is a channel of its own: [blend it yourself](guide/decode.md#opacity). |
 | decode directly from a stream | Read the stream into memory and pass the bytes to `decodeJ2k`. For a regular file, use `readJ2kFile` to decode or `peekJ2kFile` to inspect its headers. |
-| give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
+| give you XML or UUID boxes | Read those boxes with another program. |
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
 | keep the smallest value of a 38-bit sample in a single reversible 5/3 coefficient without a colour transform: Part 1 allows at most 37 magnitude bit-planes | Expect that sample to be one higher than in the source picture. If you make the file yourself, avoid the smallest value or use the reversible colour transform, which can keep it. |
 
