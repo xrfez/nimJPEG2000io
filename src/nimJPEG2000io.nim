@@ -283,6 +283,8 @@ proc decodeJ2k*(
   ## places, or the middle of the range where nothing is known.
   ## A tile cut right behind its header, with none of its data, gives one flat tone and
   ## `j2CutData`.
+  ## A tile whose packets were shortened within its own lengths gives what could be decoded,
+  ## with `info.incomplete` set. The status still tells the first fault, if any.
   ##
   ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
   ## of the largest. Once one is written, `written` is the size of the output also after
@@ -291,8 +293,9 @@ proc decodeJ2k*(
   ## read, `written` is 0 and `dst` is untouched.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
-  ## finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and
-  ## a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
+  ## finds out: shortened tiles, faults in the packets and the code-blocks, a limit reached or
+  ## a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek
+  ## calls cut or damaged.
   ##
   ## `decoder` changes nothing but the time a call takes.
   var made: Prepared
@@ -307,7 +310,8 @@ proc decodeJ2k*(
         feature = j2fUnspecified
       let status = decoder.work.decodeTiles(
         data, made.canvas, made.styles, made.index, made.plan, made.format,
-        made.channels, made.badTiles, options.stop, made.budget, dst, emitted, feature,
+        made.channels, made.badTiles, options.stop, made.budget, dst, emitted,
+        result.info.incomplete, feature,
       )
       if status in TileFaults:
         # What the headers told comes first.

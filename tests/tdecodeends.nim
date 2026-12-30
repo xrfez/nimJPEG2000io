@@ -14,6 +14,8 @@
 ## told. With the channels of a tile taken to cover the same pixels, `missingSpacedTiles`,
 ## `stopsBetweenTiles` and `workBetweenTiles` fail for the tiles of spaced channels.
 ## `memoryLimits` was seen to fail with the planes of a tile not given back.
+## `shortenedTile` failed when a shortened JP2 was still reported as cut and when the EOC
+## requirement was removed.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -471,14 +473,29 @@ proc firstFaultStays() =
   var bad, cut, both, swapped = picture
   bad.parts[1].packets = "\xFF\xFF" & bad.parts[1].packets
   cut.parts[2].packets.setLen 5
+  cut.parts[2].count = 2
+  cut.parts.add TilePart(tile: 2, number: 1, count: 2)
   both.parts[1] = bad.parts[1]
   both.parts[2] = cut.parts[2]
-  swapped.parts[1].packets = cut.parts[2].packets
+  both.parts.add cut.parts[^1]
+  swapped.parts[1] = cut.parts[2]
+  swapped.parts[1].tile = 1
   swapped.parts[2].packets = bad.parts[1].packets
+  swapped.parts.add TilePart(tile: 1, number: 1, count: 2)
   doAssert bad.toBytes.decode.r.status == j2BadPacket
   doAssert cut.toBytes.decode.r.status == j2CutData
   doAssert both.toBytes.decode.r.status == j2BadPacket
   doAssert swapped.toBytes.decode.r.status == j2CutData
+  var decoder: J2kDecoder
+  discard decoder.decode(picture.toBytes)
+  for (other, status) in [
+    (bad, j2BadPacket), (cut, j2CutData), (both, j2BadPacket), (swapped, j2CutData)
+  ]:
+    var mixed = other
+    mixed.parts[0].packets.setLen 5
+    let got = decoder.decode(mixed.toBytes)
+    doAssert got.r.status == status and got.r.info.incomplete,
+      "short tile beside " & $status & ": " & got.r.describe
   let whole = both.toBytes.decode
   let work = least(
     proc(limit: int64): bool =
@@ -486,6 +503,56 @@ proc firstFaultStays() =
   )
   let short = both.toBytes.decode(J2kOptions(maxWork: work - 1))
   doAssert short.r.status == j2LimitReached and short.tilesWritten(whole) == 2
+
+proc shortenedTile() =
+  ## The same prefix of packets in a shortened JP2 and in a cut codestream gives the same pixels.
+  let
+    whole = tiled("rgb53.jp2")
+    wrapped = fixture("rgb53.jp2").mapIt(char(it)).join
+    jp2c = wrapped.find("jp2c")
+    wrapper = wrapped[0 ..< jp2c - 4].toBytes
+    bare = whole.toBytes
+    part = whole.parts[0]
+  var decoder: J2kDecoder
+  let sound = decoder.decode(bare)
+  for n in countup(1, part.packets.len, 97):
+    var shortened = whole
+    shortened.parts[0].packets.setLen(part.packets.len - n)
+    let
+      data = shortened.toBytes
+      jp2 = wrapper & (be(8 + data.len, 4) & "jp2c").toBytes & data
+      crop = J2kOptions(reduce: 1, region: J2kRect(x: 4, y: 6, width: 28, height: 24))
+    for options in [J2kOptions(), crop]:
+      let
+        cut = decoder.decode(bare[0 ..< bare.len - 2 - n], options)
+        got = decoder.decode(jp2, options)
+      doAssert cut.r.status == j2CutData and not cut.r.info.incomplete,
+        "unchanged Psot: " & cut.r.describe
+      doAssert got.r.ok and got.pixels == cut.pixels, "short JP2: " & got.r.describe
+      if options.reduce == 0:
+        doAssert got.r.info.incomplete, "short JP2 lost incomplete"
+      else:
+        doAssert got.r.info.incomplete ==
+          (decoder.decode(data[0 ..< data.len - 2], options).r.status == j2CutData),
+          "reduced region must report only wanted packets"
+    let withoutEoc = decoder.decode(data[0 ..< data.len - 2])
+    doAssert withoutEoc.r.status == j2CutData and not withoutEoc.r.info.incomplete,
+      "without EOC: " & withoutEoc.r.describe
+    shortened.parts[0].count = 2
+    let missing = decoder.decode(shortened.toBytes)
+    doAssert missing.r.status == j2CutData and not missing.r.info.incomplete,
+      "announced part missing: " & missing.r.describe
+    doAssert decoder.decode(bare) == sound and not sound.r.info.incomplete,
+      "incomplete stayed in a used decoder"
+  var toEoc = bare[0 ..< bare.len - part.packets.len div 2]
+  let at = whole.lead.len + 6
+  toEoc[at ..< at + 4] = @[0'u8, 0, 0, 0]
+  let withoutEoc = decoder.decode(toEoc)
+  doAssert withoutEoc.r.status == j2CutData and not withoutEoc.r.info.incomplete
+  toEoc.add [0xFF'u8, 0xD9]
+  let withEoc = decoder.decode(toEoc)
+  doAssert withEoc.r.ok and withEoc.r.info.incomplete, "short Psot zero with EOC"
+  doAssert withEoc.pixels == withoutEoc.pixels
 
 proc prefixesOfTiles() =
   ## Every prefix of a file of six tiles: the tiles before the cut are there, that at the cut has
@@ -677,6 +744,7 @@ proc decoderIsUsedAgain() =
     doAssert decoder.decode(small, little).r.ok, "charged for the larger picture"
 
 proc main*() =
+  shortenedTile()
   prefixes()
   cutJpxFiles()
   damagedBytes()

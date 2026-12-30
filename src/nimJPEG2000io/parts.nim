@@ -75,6 +75,8 @@ type
       ## Zero when there was none to read. After a success EOC, or zero when it is missing.
     feature*: J2kFeature
       ## The refused feature when the status is `j2UnsupportedFeature`.
+    hasEoc*: bool
+      ## The walk reached EOC at a tile-part boundary. It stops before EOC if any part is cut.
     fault: J2kStatus
       ## The status of the first fault the walk went on behind, `j2Ok` for none.
     charged: int64 ## Bytes charged for the index. Not zero when `styleBytes` is not.
@@ -564,6 +566,8 @@ proc walkParts(
         result = check(sot, picture.tiles, index)
       if result == j2Ok:
         result = cursor.readPart(data, sot, picture, budget, styles, index)
+  # A recovered header fault can keep `index.marker` even after the walk reached EOC.
+  index.hasEoc = segment.marker == MarkerEoc
 
 func lacking(index: PartIndex, tileCount: int64): bool =
   ## Whether a tile has no part (T.800 B.11 wants one) or fewer than announced (A.4.2).
@@ -632,8 +636,9 @@ proc readParts*(
   ## against no tile, as nobody knows whose it is.
   ## The packet lengths in a PLT are passed over unread.
   ## Bytes behind EOC are not looked at, and a missing EOC is no fault when no tile is seen to lack
-  ## a part: `index.marker` is then zero. Three damaged streams cannot be told from whole ones
-  ## here, and only their packets tell the rest:
+  ## a part: `index.marker` is then zero if no earlier fault was recorded. `index.hasEoc`
+  ## records EOC even when `index.marker` names a fault. Three damaged streams cannot be told
+  ## from whole ones here, and only their packets tell the rest:
   ## - TNsot is zero in every part, and a part that is not the last has a Psot of zero: the parts
   ##   behind it count as its data;
   ## - TNsot is zero in every part, and the file ends exactly behind one of them;

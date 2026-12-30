@@ -30,6 +30,7 @@ proc decoded(
     emitted: var bool,
 ): J2kStatus =
   var feature: J2kFeature
+  var incomplete: bool
   doAssert picture.check.isAccepted # And no tile is bad, which the `{}` below says.
   dst = newSeq[byte](picture.format.totalBytes)
   result = work.decodeTiles(
@@ -45,6 +46,7 @@ proc decoded(
     budget,
     dst,
     emitted,
+    incomplete,
     feature,
   )
 
@@ -64,6 +66,7 @@ proc tileToPixels() =
       doAssert budget.freeMemory == Ample, "memory stays charged"
   # Half of the packets are gone.
   var picture = opened("rgb53.jp2")
+  picture.index.hasEoc = false
   picture.index.parts[0].data.len = picture.index.parts[0].data.len div 2
   var budget = budgetOf()
   doAssert picture.decoded(work, budget, dst, emitted) == j2CutData and emitted
@@ -163,6 +166,7 @@ proc wrongSymbol() =
   doAssert squaredError(dst, whole) * 2 < squaredError(sound.fromPackets(0), whole)
   doAssert budget.freeMemory == Ample, "memory stays charged"
   # Packets that end early are told first.
+  damaged.index.hasEoc = false
   damaged.index.parts[0].data.len -= 30
   doAssert damaged.decoded(work, budget, dst, emitted) == j2CutData and emitted
 
@@ -221,10 +225,12 @@ proc onlyPlanesAreHeld() =
   let whole = opened("rgb53mct.jp2")
   doAssert whole.check.isAccepted # As in `decoded`; `cut` has the same settings.
   var cut = whole
+  cut.index.hasEoc = false
   cut.index.parts[0].data.len = cut.index.parts[0].data.len div 2
   var
     dst = newSeq[byte](whole.format.totalBytes)
     emitted: bool
+    incomplete: bool
     budget = budgetOf()
     feature: J2kFeature
 
@@ -242,6 +248,7 @@ proc onlyPlanesAreHeld() =
       budget,
       dst,
       emitted,
+      incomplete,
       feature,
     )
     doAssert emitted

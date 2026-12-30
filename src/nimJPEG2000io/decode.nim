@@ -55,6 +55,17 @@ func findData(index: PartIndex, tile: int64, data: var PartSpans): int =
         data[result] = part.data
         inc result
 
+func endsInLastSpan(spans: openArray[Span], past: PacketPlace): bool =
+  ## Finds the span in which the next packet failed. At a boundary, `readPackets` advances
+  ## past empty spans until it reaches bytes or the last span.
+  var span = past.span
+  if past.offset == spans[span].offset + spans[span].len:
+    for next in span + 1 .. spans.high:
+      span = next
+      if spans[span].len > 0:
+        break
+  result = span == spans.high
+
 proc keepFitting[T: Sample](
     planes: var seq[WaveScratch[T]], components: openArray[TileComponent]
 ) =
@@ -231,6 +242,7 @@ proc decodeTile(
     budget: var Budget,
     dst: var openArray[byte],
     emitted: var bool,
+    incomplete: var bool,
     feature: var J2kFeature,
 ): J2kStatus =
   ## Decodes one tile as `decodeTiles` tells. Its pixels are written as the last step, `emitted`
@@ -247,7 +259,7 @@ proc decodeTile(
         past: PacketPlace
       result = work.start(canvas, styles, plan, tile, budget, feature)
       if result == j2Ok:
-        result = fault.goOn readPackets(
+        var step = readPackets(
           data,
           packets.toOpenArray(0, parts - 1),
           work.components,
@@ -258,6 +270,14 @@ proc decodeTile(
           past,
           feature,
         )
+        if step == j2CutData and index.hasEoc:
+          # T.800 B.11 allows a tile's last part to omit packet bytes. EOC rules out partCut.
+          let found = index.tiles[index.find(uint16(tile))]
+          if parts == int(found.count) and found.announced <= found.count and
+              endsInLastSpan(packets.toOpenArray(0, parts - 1), past):
+            incomplete = true
+            step = j2Ok
+        result = fault.goOn(step)
       if result == j2Ok:
         # `checkTiles` refuses components of different wavelets.
         result =
@@ -292,6 +312,7 @@ proc decodeTiles*(
     budget: var Budget,
     dst: var openArray[byte],
     emitted: var bool,
+    incomplete: var bool,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Decodes the tiles that the request touches, one after the other in raster order, and writes
@@ -306,6 +327,7 @@ proc decodeTiles*(
   ## the caller tells it. Other tiles hold what their bytes gave: a missing block has zero
   ## coefficients, and one whose bytes end early or are damaged has what `decodeBlock` says. Any
   ## failure outside `TileFaults` ends the decode at once and is returned in place of a fault.
+  ## `incomplete` is set if packets in a tile end early at a boundary allowed by T.800 B.11.
   ##
   ## `stop` is asked in each tile while its packets are read, as `readPackets` tells, before each
   ## code-block, before the wavelet of each component and before the pixels are written, and not
@@ -316,12 +338,13 @@ proc decodeTiles*(
   ## budget lacks either, and `j2BufferTooSmall` for a `dst` shorter than the picture.
   var fault = j2Ok
   emitted = false
+  incomplete = false
   result = j2Ok
   for tile in plan.touched:
     if uint16(tile) notin badTiles:
       result = fault.goOn work.decodeTile(
         data, canvas, styles, index, plan, format, channels, tile, stop, budget, dst,
-        emitted, feature,
+        emitted, incomplete, feature,
       )
       if result != j2Ok:
         return

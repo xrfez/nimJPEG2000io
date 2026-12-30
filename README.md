@@ -38,6 +38,8 @@ if picture.written == 0:
   quit picture.describe # no picture
 if not picture.ok:
   echo "Only part of the picture: ", picture.describe
+if picture.info.incomplete:
+  echo "Some tiles have fewer packet bytes than expected"
 
 let size = picture.info.output
 echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"

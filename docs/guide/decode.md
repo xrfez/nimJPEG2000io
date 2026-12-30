@@ -22,6 +22,8 @@ if picture.written == 0:
   quit picture.describe
 if not picture.ok:
   echo "Only part of the picture: ", picture.describe
+if picture.info.incomplete:
+  echo "Some tiles have fewer packet bytes than expected"
 
 let info = picture.info
 echo info.output.width, " x ", info.output.height # 61 x 43
@@ -38,6 +40,9 @@ for channel in info.outputChannels:
 ```
 
 ## What comes out
+
+`info.incomplete` can be true even when `ok` is true. The decoder keeps the detail present
+in the tiles it reads. A peek reads only headers and always reports `incomplete` false.
 
 `pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
 `info.outputChannels`: for the file above R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,

@@ -54,7 +54,7 @@ The status says what happened.
 | `j2BadBox` | The wrapper of a JP2 or JPX file holds a value that cannot be. | No. | Get the file again. |
 | `j2BadHeader` | A header of the picture holds a value that cannot be. | Sometimes: usable tiles are shown when another has invalid settings, or when part of the file is damaged. | Look at `written`. Get the file again. |
 | `j2BadPacket` | A piece of the coded picture is damaged. | Often. | Look at `written`. Show it as damaged, or reject it. |
-| `j2CutData` | The file, or a piece of the picture in it, ends too early, or a tile is missing. | Often: blurred, in one flat tone, or 0 where a tile is missing. | Look at `written`. Get the whole file. |
+| `j2CutData` | The file ends before a required length, a tile or an announced part is missing, or packet bytes run out without meeting the shortening rule below. | Often: blurred, in one flat tone, or 0 where a tile is missing. | Look at `written`. Get the whole file. |
 | `j2DamagedData` | A part of the picture fails its own check. Only some files carry such checks. | Often. | Look at `written`. Show it as damaged, or reject it. |
 | `j2UnsupportedFeature` | The file uses something that is not decoded. `feature` names it. | No. | Use another decoder. |
 | `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |
@@ -62,6 +62,16 @@ The status says what happened.
 | `j2BufferTooSmall` | `dst` is shorter than the output. | No. | Make it `outputSize` bytes. |
 | `j2IoFailed` | No call returns it today. | No. | Nothing. |
 | `j2Stopped` | Your `stop` callback returned true. | As for `j2LimitReached`. | Nothing, you asked for it. |
+
+T.800 B.11 allows a tile to omit bytes from the end of its packets. A decode reports
+`info.incomplete` when it runs out of packet bytes in the tile's last part, all the tile's
+announced parts and part lengths are present, and the codestream ends at an EOC marker.
+The status is `j2Ok` if there is no fault. A damaged packet header that makes packets overrun
+the last part can look the same as a shortened tile.
+
+A last part with Psot zero runs to EOC and can qualify. If a bare codestream has no EOC
+and the decoder runs out of wanted packet bytes, it reports `j2CutData`. A bare
+codestream missing only EOC can still decode with `j2Ok` and `info.incomplete` false.
 
 ## Common mistakes
 
