@@ -53,6 +53,11 @@ const Pictures = [
   ("rgb53tpl.j2k", 0),
   ("rgb53onetpl.j2k", 0),
   ("rgb53onetpr.j2k", 0),
+  ("grey53bypasslayers.j2k", 0),
+  ("grey53termalllayers.j2k", 0),
+  ("grey53termallparts.j2k", 0),
+  ("grey53termallparts.j2k", 1),
+  ("grey53termallparts.j2k", 2),
 ] ## Those of several layers and nothing else that is not built, at each reduction.
 
 proc testPicturesFound() =
@@ -152,4 +157,6 @@ testPrefixesOfAPicture("rgb53layers.jp2", 3)
 testPrefixesOfAPicture("rgb53rlcp.jp2", 2)
 testPrefixesOfAPicture("rgb53rpcl.jp2", 2)
 testPrefixesOfAPicture("rgb53pcrl.jp2", 2)
+testPrefixesOfAPicture("grey53bypasslayers.j2k", 2)
+testPrefixesOfAPicture("grey53termalllayers.j2k", 2)
 testNearerWithEveryResolution()

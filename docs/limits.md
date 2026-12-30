@@ -39,7 +39,8 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   per component and visited resolution slot for the precinct state offsets when there are several layers.
   Setup and advancing the heap count toward `maxWork`.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
-  1,024 samples per side and 4,096 samples in all.
+  1,024 samples per side and 4,096 samples in all. Its data can be cut into many segments (TERMALL and
+  BYPASS); every style of Part 1 is read.
 
 ## Statuses
 

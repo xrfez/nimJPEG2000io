@@ -11,9 +11,8 @@
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim, resolutions of
 ## several precincts in tpacketprecincts.nim, the reference pictures in tpacketpictures.nim.
-## `testSeveralLengths` fails with each name of `severalLengths` taken out alone. Without
-## j2fTermAll the tile was read as j2Ok; so it was without j2fBypass once `split` took that too.
-## With the block coder asked last, TERMALL in a high-throughput block was named j2fTermAll.
+## `testBlockCoders` was seen to fail with `split` asked after the markers in `checkStyle`: the
+## name was then j2fSop. Styles of several lengths are checked in tpacketsegments.nim.
 ## `testExponentsPastTheirBound` was seen to fail with the check for too many planes taken out of
 ## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
 ## The reduced RLCP tile failed with RLCP refused, with higher resolutions walked or counted,
@@ -424,14 +423,6 @@ proc testRefusals() =
   )
   names.incl refused(
     proc(s: var Style) =
-      s.coding.blockFlags = {flagTerminateAll}
-  )
-  names.incl refused(
-    proc(s: var Style) =
-      s.coding.blockFlags = {flagBypass}
-  )
-  names.incl refused(
-    proc(s: var Style) =
       s.coding.blockCoder = blockHt
   )
   doAssert names == PacketsUnsupportedFeatures, $names
@@ -520,34 +511,18 @@ proc testReducedPositionOrder(order: ProgressionOrder) =
     let table = if layers == 1: 176 else: 192
     doAssert reducedCounts.table == table, $order & " tables include all resolutions"
 
-proc testSeveralLengths() =
-  # A block of two passes and three bytes, with a length for each pass (T.800 B.10.7.2). Read
-  # as one length, or as two that are added, it would be j2Ok and give a wrong picture.
-  let sound = tile(packed("1 1 1" & passCode(2) & "0 001 010") & body(3))
-  for (flags, coder, name) in [
-    ({flagTerminateAll}, blockMq, j2fTermAll),
-    ({flagTerminateAll, flagPredictable}, blockMq, j2fTermAll),
-    ({flagBypass}, blockMq, j2fBypass),
-    ({flagBypass, flagTerminateAll}, blockMq, j2fBypass),
-    ({}, blockHt, j2fHighThroughput),
-    ({}, blockHtMixed, j2fHighThroughput),
-    ({flagTerminateAll}, blockHt, j2fHighThroughput),
-  ]:
-    # `split` is asked after the markers. A name that came from it alone would be j2fSop here.
+proc testBlockCoders() =
+  # The block coder has the name also when a marker is refused beside it.
+  for coder in [blockHt, blockHtMixed]:
     for sop in [false, true]:
-      var stream = sound
-      stream.components[0].style.coding.blockFlags = flags
+      var stream = opened(Example)
+      stream.components[0].style.coding.blockFlags = {flagTerminateAll}
       stream.components[0].style.coding.blockCoder = coder
       stream.components[0].style.packets.sop = sop
       let got = stream.read()
-      doAssert got.status == j2UnsupportedFeature, $name & ": " & $got.status
-      doAssert got.feature == name, $name & ": " & $got.feature
-      doAssert got.blocks.list.len == 0, $name
-  # The other flags leave a block one length.
-  var others = sound
-  others.components[0].style.coding.blockFlags =
-    {flagReset, flagCausal, flagPredictable, flagSegmentation}
-  doAssert others.read().status == j2Ok
+      doAssert got.status == j2UnsupportedFeature, $coder & ": " & $got.status
+      doAssert got.feature == j2fHighThroughput, $coder & ": " & $got.feature
+      doAssert got.blocks.list.len == 0, $coder
 
 proc testInvalidRequests() =
   let sound = opened(Example)
@@ -640,7 +615,7 @@ testReducedPositionOrder(progCprl)
 testPositionMemory(progRpcl)
 testPositionMemory(progPcrl)
 testPositionMemory(progCprl)
-testSeveralLengths()
+testBlockCoders()
 testInvalidRequests()
 testExponentsPastTheirBound()
 testTileInTwoParts(progLrcp)

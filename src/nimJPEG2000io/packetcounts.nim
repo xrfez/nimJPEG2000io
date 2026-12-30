@@ -6,11 +6,9 @@
 import
   ./[budget, coding, grid, layout, packetbits, positionorder, segments, tables, types]
 
-const PacketsUnsupportedFeatures* =
-  {j2fSop, j2fEph, j2fPart2AnnexA, j2fTermAll, j2fBypass, j2fHighThroughput}
+const PacketsUnsupportedFeatures* = {j2fSop, j2fEph, j2fPart2AnnexA, j2fHighThroughput}
   ## The features this module refuses. `j2fPart2AnnexA` for a quantiser whose bit-planes
-  ## T.800 does not give. `j2fTermAll`, `j2fBypass` and `j2fHighThroughput` because a packet
-  ## can then give a block several lengths, and only one is stored.
+  ## T.800 does not give, `j2fHighThroughput` because `split` refuses its blocks.
 
 type
   TileBlock* = object ## A code-block that a packet includes and the request needs.
@@ -34,7 +32,7 @@ type
   BlockState* = object
     ## What the packet headers of a precinct say of one block, kept from layer to layer.
     ## packets.nim fills it.
-    length*: int64 ## Bytes in the packet at hand.
+    length*: int64 ## Bytes in the packet at hand, of all its segments together.
     entry*: uint32
       ## Its place in the list of blocks plus one, zero while it is not there.
     lengthBits*: uint8 ## Lblock (T.800 B.10.7.1).
@@ -263,40 +261,21 @@ func addWanted(tc: TileComponent, r: int, wanted: var int64): J2kStatus =
     if result != j2Ok:
       return
 
-func severalLengths(coding: CodingParams, feature: var J2kFeature): bool =
-  ## Whether a packet can give a block more than one length (T.800 B.10.7.2), and the feature
-  ## that is the reason. The block coder is asked first, as segments.nim and passes.nim do, so
-  ## that a style with two such features has one name.
-  # `readLength` of packets.nim adds the lengths up and `keep` stores one span, so the ends of
-  # the segments would be lost and the picture wrong without an error. That `split` can cut a
-  # style is not enough to read it. A name goes from here when its lengths are read and stored
-  # one by one: `split`, then `add` for each run in order, also for a length of zero.
-  result = true
-  if coding.blockCoder != blockMq:
-    feature = j2fHighThroughput
-  elif flagBypass in coding.blockFlags:
-    feature = j2fBypass
-  elif flagTerminateAll in coding.blockFlags:
-    feature = j2fTermAll
-  else:
-    result = false
-
 func checkStyle(style: Style, layers: uint16, feature: var J2kFeature): J2kStatus =
   ## `layers` are those of the tile: no component has a number of its own (T.800 A.6.1).
+  # What `split` refuses it refuses for any block, so that no packet has to be read first. It
+  # is asked before the markers, so that a style with two such features has one name.
   var runs: Runs
-  if severalLengths(style.coding, feature):
-    result = j2UnsupportedFeature
-  elif layers == 0 or style.packets.layers != layers:
-    result = j2InvalidRequest
-  elif style.packets.sop:
-    feature = j2fSop
-    result = j2UnsupportedFeature
-  elif style.packets.eph:
-    feature = j2fEph
-    result = j2UnsupportedFeature
-  else:
-    # What `split` refuses it refuses for any block, so that no packet has to be read first.
-    result = split(style, 0, 1, runs, feature)
+  result = split(style, 0, 1, runs, feature)
+  if result == j2Ok:
+    if layers == 0 or style.packets.layers != layers:
+      result = j2InvalidRequest
+    elif style.packets.sop:
+      feature = j2fSop
+      result = j2UnsupportedFeature
+    elif style.packets.eph:
+      feature = j2fEph
+      result = j2UnsupportedFeature
 
 func tableBytes(
     order: ProgressionOrder, components, levels: int, layers: uint16
@@ -370,8 +349,9 @@ func packetMemory*(
   ## every resolution between layers.
   ## In RLCP and RPCL it ends after all layers of the highest wanted resolution, and the
   ## tables end there too. In PCRL and CPRL the walk and tables cover all resolutions.
-  ## `components` are all of the tile, in codestream order. The spans of the blocks grow with
-  ## the packets and are not in the count.
+  ## `components` are all of the tile, in codestream order. The spans of the blocks and, in a
+  ## style of `severalSegments`, the lengths that one packet gives grow with the packets and are
+  ## not in the count.
   ## Returns `j2UnsupportedFeature` with the name in `feature` for one of
   ## `PacketsUnsupportedFeatures` and for what `split` refuses, `j2InvalidRequest` without
   ## components, for a style that is not from `resolve` and for components that differ in their

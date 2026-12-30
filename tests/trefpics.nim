@@ -92,7 +92,7 @@ block every_sample_is_inside_its_depth:
       doAssert channel.depth in 1 .. r.bits, r.file
       doAssert min(got[c]) >= lowest and max(got[c]) <= highest, r.file
       # an exact picture of one depth holds both ends of it
-      if r.file.startsWith("grey53") and r.file.endsWith(".j2k"):
+      if r.reduction == 0 and r.file.startsWith("grey53") and r.file.endsWith(".j2k"):
         doAssert min(got[c]) == lowest and max(got[c]) == highest, r.file
 
 block depth_sign_and_spacing_of_each_channel:
@@ -322,6 +322,18 @@ block styles_of_the_code_blocks:
     doAssert parts.len == 1, name
     doAssert parts[0].data notin seen, name
     seen.add parts[0].data
+
+block styles_of_the_code_blocks_in_tiles:
+  # the style byte, the layers, and the tile-parts of each of the four tiles
+  for (name, style, layers, partsOfTile) in [
+    ("grey53bypasstiles", 1, 1, 1), ("grey53termallparts", 4, 2, 2)
+  ]:
+    let
+      r = reference(name & ".j2k", 0)
+      cod = r.mainHeader.bodies(Cod)[0]
+    doAssert (cod.number(2, 2), cod[8].int) == (layers, style), name
+    doAssert r.tileParts.mapIt(it.tile).deduplicate == @[0, 1, 2, 3], name
+    doAssert r.tileParts.len == 4 * partsOfTile, name
 
 block resync_markers:
   for (name, sop, eph, layers, tiles, partsOfTile) in [

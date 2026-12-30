@@ -88,7 +88,12 @@ type
       ## `decodeBlock` leaves at most the band's own Mb, also with a region of interest: it is
       ## then the Nb of T.800 H-2. Wider than a byte for the up to 292 planes before that.
 
-proc grow[T](storage: var seq[T], needed: int64, budget: var Budget): J2kStatus =
+proc grow*[T](
+    storage: var seq[T], needed: int64, budget: var Budget
+): J2kStatus {.raises: [].} =
+  ## Makes room for `needed` entries, at least twice as many as before when there are too few.
+  ## The memory is charged first; a refused charge leaves `storage` as it is. What stays charged
+  ## is that of all entries.
   if needed <= storage.len:
     result = j2Ok
   else:
@@ -244,7 +249,7 @@ proc release*(list: var BlockSpans, budget: var Budget): J2kStatus {.raises: [].
   if result == j2Ok:
     list = BlockSpans()
 
-func severalSegments*(flags: set[BlockFlag]): bool {.raises: [].} =
+func severalSegments*(flags: set[BlockFlag]): bool {.inline, raises: [].} =
   ## Whether the style can end a segment before the block's last pass.
   flags * {flagTerminateAll, flagBypass} != {}
 

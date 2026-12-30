@@ -199,6 +199,12 @@ grey53causal64.j2k grey53causal64.r0.raw 31 40 1 16 0 exact u12@1x1
 grey53allstyles64.j2k grey53allstyles64.r0.raw 64 64 1 16 0 exact u12@1x1
 grey53bypasslayers.j2k grey53bypasslayers.r0.raw 31 40 1 16 0 exact u12@1x1
 grey53termalllayers.j2k grey53termalllayers.r0.raw 31 40 1 16 0 exact u12@1x1
+grey53bypasstiles.j2k grey53bypasstiles.r0.raw 31 23 1 16 0 exact u12@1x1 5,3
+grey53bypasstiles.j2k grey53bypasstiles.r1.raw 15 11 1 16 1 exact u12@1x1 3,2
+grey53bypasstiles.j2k grey53bypasstiles.r2.raw 7 6 1 16 2 exact u12@1x1 2,1
+grey53termallparts.j2k grey53termallparts.r0.raw 31 23 1 16 0 exact u12@1x1 5,3
+grey53termallparts.j2k grey53termallparts.r1.raw 15 11 1 16 1 exact u12@1x1 3,2
+grey53termallparts.j2k grey53termallparts.r2.raw 7 6 1 16 2 exact u12@1x1 2,1
 grey53sop.j2k grey53sop.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53eph.j2k grey53eph.r0.raw 31 23 1 8 0 exact u8@1x1
 grey53sopeph.j2k grey53sopeph.r0.raw 31 23 1 8 0 exact u8@1x1

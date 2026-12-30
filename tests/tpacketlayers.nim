@@ -13,8 +13,7 @@
 ## entry in the list for each layer, or one made before its bytes had room; what is known of a
 ## precinct lost with the next layer; and one state for all precincts of a resolution.
 ## In packetwalk.nim: the last layer read whole, not at all, or the others cut at the
-## wanted resolution. Passing the previous passes to `split` matters only for styles with
-## several lengths, which are refused.
+## wanted resolution. Styles with several lengths are checked in tpacketsegments.nim.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io/[budget, coding, grid, layout, packets, segments, types]

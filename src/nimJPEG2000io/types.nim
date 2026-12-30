@@ -29,8 +29,6 @@ type
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Coding style and progression (T.800 A.6.1 and A.6.6).
     j2fPoc = "packet order changes (POC)"
-    j2fBypass = "selective arithmetic coding bypass (BYPASS)"
-    j2fTermAll = "termination after every coding pass (TERMALL)"
     # Functional, pointer, and packet marker segments (T.800 A.6 to A.8).
     j2fCoc = "component-specific coding styles (COC)"
     j2fRgn = "regions of interest encoded with Maxshift (RGN)"

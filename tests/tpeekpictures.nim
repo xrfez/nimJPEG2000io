@@ -3,8 +3,7 @@
 ## regions and spacings of them.
 ## Seen to fail with each of these taken out of the entry module alone: that a reduction above the
 ## levels leaves no output, and is not valid for a tile with more of them. Also with the tiles
-## across and down swapped, and with one of the block styles that are read refused by the passes,
-## or one of the others let through by the packets.
+## across and down swapped, and with one of the block styles refused by the passes.
 ## The pictures with palettes, channel definitions and opacity: seen to fail, with the name of the
 ## file, with one of these refused again in channels.nim; and, in a copy of the manifest, with two
 ## meanings of rgb53bgr.jp2 swapped, with the opacity of rgb53alpha.jp2 called premultiplied, and
@@ -22,21 +21,9 @@ import peeking, refpics
 
 const Refused = {
   # What stands in the way of each reference picture that cannot be decoded.
-  # Of the block styles only the bypass and TERMALL do, also in a picture that has others too.
   "rgb53poc2": j2fPoc,
   "rgb53poc3": j2fPoc,
   "rgb53pocmain": j2fPoc,
-  "grey53bypass": j2fBypass,
-  "grey53bypass64": j2fBypass,
-  "grey53bypasslayers": j2fBypass,
-  "grey53bypasstermall": j2fBypass,
-  "grey53allstyles": j2fBypass,
-  "grey53allstyles64": j2fBypass,
-  "grey53termall": j2fTermAll,
-  "grey53termalllayers": j2fTermAll,
-  "grey53termallcausal": j2fTermAll,
-  "grey53termallpterm": j2fTermAll,
-  "grey53resettermall": j2fTermAll,
   "grey53sop": j2fSop,
   "grey53eph": j2fEph,
   "grey53sopeph": j2fSop,
@@ -76,7 +63,7 @@ func layersOf(r: Reference): int64 =
   elif r.file.has(
     [
       "lrcp", "rlcp", "rpcl", "pcrl", "cprl", "mixed", "tpl", "onetpr", "poc", "layers",
-      "ppm", "ppt", "sopeph",
+      "ppm", "ppt", "sopeph", "termallparts",
     ]
   ):
     2
