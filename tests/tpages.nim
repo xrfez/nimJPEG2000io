@@ -7,6 +7,13 @@
 ## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong status in a doAssert of
 ## docs/guide/untrusted.md, the row of `j2Stopped` taken out of docs/limits.md, in
 ## docs/architecture.md a second entry for coding.nim and none for tile.nim, and an entry for gone.nim.
+## The standalone checks failed with the programs absent, an unlinked file in examples/,
+## and each command-line or read-failure check removed in turn.
+## The lines of identify.nim and untrusted.nim failed with: `maxSamples` removed or at 1_000_000,
+## the loop over `gaps` gone, the `incomplete` test always false or true, and in identify.nim
+## the info printed always or only when `ok`, and the `describe` taken out.
+## The bad-file checks failed without each zero-byte check, and the occupied thumbnail path failed
+## without the write-error handler.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
 ## reader copies it. One program imports them all and runs in a folder with the example pictures.
@@ -127,6 +134,147 @@ proc checkModules(root: string) =
         "docs/architecture.md has an entry for " & parts[1] &
           ", which is not a module of src/"
 
+proc checkRun(exe, work: string, args: seq[string], expected: string, status = 0) =
+  var (output, code) = execCmdEx(quoteShellCommand(@[exe] & args), workingDir = work)
+  output.stripLineEnd()
+  doAssert code == status and output == expected,
+    exe.extractFilename & " " & args.join(" ") & " expected exit " & $status & " and " &
+      expected & ", got exit " & $code & " and " & output
+
+proc checkUntrusted(exe, work, cut, tiled, large, overLimit: string) =
+  ## What examples/untrusted.nim says of pictures within and beyond the size limit,
+  ## of one with its end lost, and of one that was shortened on purpose.
+  checkRun(exe, work, @[large], "The operation succeeded. 1080000 RGB bytes.")
+  checkRun(exe, work, @[overLimit], "The image exceeds a decoding limit.", 1)
+  let short = work / "short.j2k"
+  checkRun(
+    exe,
+    work,
+    @[cut],
+    "The file is cut short. 7869 RGB bytes.\nmissing: 29 x 19 pixels at 32, 24",
+  )
+  # The codestream alone, half of the last tile's data gone: its length (Psot, 6 bytes into
+  # the SOT segment) is set to 0, "to the end", and the end marker put back.
+  let
+    stream = tiled.substr(tiled.find("\xff\x4f\xff\x51"))
+    last = stream.rfind("\xff\x90")
+    data = stream.find("\xff\x93", last) + 2
+  var shortened =
+    stream.substr(0, data + (stream.len - 2 - data) div 2 - 1) & "\xff\xd9"
+  for i in last + 6 .. last + 9:
+    shortened[i] = '\0'
+  writeFile(short, shortened)
+  checkRun(
+    exe,
+    work,
+    @[short],
+    "The operation succeeded. 7869 RGB bytes.\nSome parts of the picture have less detail.",
+  )
+
+proc checkBadInputs(exe, work, name: string) =
+  let missing =
+    if name == "memory":
+      "Cannot read missing.jp2"
+    else:
+      "The image data could not be read."
+  checkRun(exe, work, @["missing.jp2"], missing, 1)
+  checkRun(exe, work, @["text.jp2"], "This is not a JPEG 2000 image.", 1)
+  checkRun(exe, work, @["empty.jp2"], "The file is cut short.", 1)
+
+proc checkThumbnail(exe, work, preview: string) =
+  let ppm = work / "thumbnail.ppm"
+  doAssert readFile(ppm) == "P6\n256 128\n255\n" & "\x20\x60\xa0".repeat(256 * 128),
+    "thumbnail.ppm differs from the expected RGB preview"
+  removeFile(ppm)
+  createDir(ppm)
+  checkRun(exe, work, @[preview], "Cannot write thumbnail.ppm", 1)
+
+proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[string]) =
+  type Program = object
+    name, fixture, line, partial: string
+
+  const
+    Preview = "tests/exampledata/example-preview.jp2"
+    Large = "tests/exampledata/example-large.jp2"
+    OverLimit = "tests/exampledata/example-over-limit.jp2"
+    Tiled = "tests/fixtures/rgb53tiles.jp2"
+    Pixels = "61 x 43, 7869 RGB bytes. The operation succeeded."
+    PartialPixels = "61 x 43, 7869 RGB bytes. The file is cut short."
+    Programs = [
+      Program(name: "pixels", fixture: Fixture, line: Pixels, partial: PartialPixels),
+      Program(
+        name: "thumbnail",
+        fixture: Preview,
+        line: "256 x 128 written to thumbnail.ppm. The operation succeeded.",
+      ),
+      Program(
+        name: "region",
+        fixture: Preview,
+        line: "24 x 16, 1152 RGB bytes. The operation succeeded.",
+        partial: "24 x 16, 1152 RGB bytes. The file is cut short.",
+      ),
+      Program(
+        name: "identify",
+        fixture: Fixture,
+        line: "JP2, 61 x 43 pixels, 3 channels of 8 bits, sRGB",
+      ),
+      Program(name: "memory", fixture: Fixture, line: Pixels, partial: PartialPixels),
+      Program(
+        name: "untrusted",
+        fixture: Fixture,
+        line: "The operation succeeded. 7869 RGB bytes.",
+      ),
+    ]
+  for file in walkDirRec(root / "examples"):
+    doAssert file in linked, file.relativePath(root) & " has no link from a page"
+  let
+    work = scratch / "run"
+    partial = work / "partial.jp2"
+    tiled = readFile(root / Tiled)
+    compiler =
+      @[getCurrentCompilerExe(), "c", "--hints:off", "--warnings:off"] & paths &
+      parseCmdLine(getEnv("NIM_TEST_FLAGS"))
+  # Drop the last tile at its SOT marker and leave the JP2 box length as written.
+  writeFile(partial, tiled.substr(0, tiled.rfind("\xff\x90") - 1))
+  writeFile(work / "text.jp2", "This is a text file.\n")
+  writeFile(work / "empty.jp2", "")
+  writeFile(work / "thumbnail.ppm", "An older preview.")
+  for program in Programs:
+    let
+      name = program.name
+      file = root / "examples" / (name & ".nim")
+      source = scratch / (name & " source") / file.extractFilename
+      exe = scratch / addFileExt(name, ExeExt)
+    createDir(source.parentDir)
+    copyFile(file, source)
+    let (output, code) = execCmdEx(
+      quoteShellCommand(
+        compiler & @["--nimcache:" & scratch / "program-cache", "--out:" & exe, source]
+      ),
+      workingDir = source.parentDir,
+    )
+    doAssert code == 0, file.relativePath(root) & " does not build:\n" & output
+    checkRun(exe, work, @[root / program.fixture], program.line)
+    checkRun(exe, work, @[], "Usage: " & name & " FILE", 1)
+    checkBadInputs(exe, work, name)
+    if program.partial.len > 0:
+      checkRun(exe, work, @[partial], program.partial)
+    if name == "thumbnail":
+      checkThumbnail(exe, work, root / Preview)
+    if name == "identify":
+      # Cut after the size and colour, before the picture's own headers.
+      let cut = work / "cut.jp2"
+      writeFile(cut, readFile(root / Fixture).substr(0, 79))
+      checkRun(
+        exe,
+        work,
+        @[cut],
+        "JP2, 61 x 43 pixels, unknown channels, sRGB\nThe file is cut short.",
+        1,
+      )
+    if name == "untrusted":
+      checkUntrusted(exe, work, partial, tiled, root / Large, root / OverLimit)
+
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir
   let index = root / "docs" / "index.md"
@@ -135,6 +283,7 @@ proc main*() =
     if page.endsWith(".md"):
       pages.add page
 
+  var linked: HashSet[string]
   for page in pages:
     for link in page.links:
       let parts = link.split('#')
@@ -145,6 +294,7 @@ proc main*() =
           page.parentDir / parts[0]
       doAssert fileExists(target) or dirExists(target),
         page.relativePath(root) & " links to " & link & ", which is not there"
+      linked.incl normalizedPath(target)
       if parts.len == 2 and target.endsWith(".md"):
         doAssert parts[1] in target.headings,
           page.relativePath(root) & " links to " & link & ", a heading that is not there"
@@ -191,6 +341,7 @@ proc main*() =
     removeDir(scratch)
   copyFile(root / Fixture, scratch / "run" / Photo)
   copyFile(root / IndexedFixture, scratch / "run" / Indexed)
+  checkPrograms(root, scratch, paths, linked)
   for i, page in pages:
     var program = ""
     for k, code in page.examples:

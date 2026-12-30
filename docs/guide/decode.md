@@ -21,6 +21,10 @@ Use `decodeJ2k(data, image, options)` when you already have the bytes, or `peekJ
 when you only need the headers. `echo picture.info` tells in one line what was read:
 `JP2, 61 x 43 pixels, RGB of 8 bits, sRGB`. These calls return a status and raise no exceptions.
 
+The [standalone decoding examples](../../examples/) exit with status 1 when no pixels
+are available. When decoding yields a partial picture, they keep it and report the
+decoder's status.
+
 Request `j2pRgb8` for three bytes per pixel in red, green, blue order, or `j2pRgba8` for a
 fourth byte of straight opacity. The rows are tightly packed, from top to bottom.
 
