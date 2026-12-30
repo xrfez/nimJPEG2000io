@@ -9,9 +9,9 @@
 ## docs/architecture.md a second entry for coding.nim and none for tile.nim, and an entry for gone.nim.
 ## The standalone checks failed with the programs absent, an unlinked file in examples/,
 ## and each command-line or read-failure check removed in turn.
-## The lines of identify.nim and untrusted.nim failed with: `maxSamples` at 1_000_000, the loop over
-## `gaps` gone, the `incomplete` test always false or true, and in identify.nim the info printed
-## always or only when `ok`, and the `describe` taken out.
+## The lines of identify.nim and untrusted.nim failed with: `maxSamples` removed or at 1_000_000,
+## the loop over `gaps` gone, the `incomplete` test always false or true, and in identify.nim
+## the info printed always or only when `ok`, and the `describe` taken out.
 ## The bad-file checks failed without each zero-byte check, and the occupied thumbnail path failed
 ## without the write-error handler.
 ##
@@ -141,10 +141,11 @@ proc checkRun(exe, work: string, args: seq[string], expected: string, status = 0
     exe.extractFilename & " " & args.join(" ") & " expected exit " & $status & " and " &
       expected & ", got exit " & $code & " and " & output
 
-proc checkUntrusted(exe, work, cut, tiled, large: string) =
-  ## What examples/untrusted.nim says of a large picture, of one with its end lost, and of one
-  ## that was shortened on purpose.
+proc checkUntrusted(exe, work, cut, tiled, large, overLimit: string) =
+  ## What examples/untrusted.nim says of pictures within and beyond the size limit,
+  ## of one with its end lost, and of one that was shortened on purpose.
   checkRun(exe, work, @[large], "The operation succeeded. 1080000 RGB bytes.")
+  checkRun(exe, work, @[overLimit], "The image exceeds a decoding limit.", 1)
   let short = work / "short.j2k"
   checkRun(
     exe,
@@ -192,12 +193,10 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
   type Program = object
     name, fixture, line, partial: string
 
-  # The preview fixture is a lossless 512 x 256 RGB field of (32, 96, 160),
-  # encoded with opj_compress -n 3 -t 256,128. The large one is the same colour in 600 x 600,
-  # encoded with opj_compress without options.
   const
-    Preview = "tests/fixtures/example-preview.jp2"
-    Large = "tests/fixtures/example-large.jp2"
+    Preview = "tests/exampledata/example-preview.jp2"
+    Large = "tests/exampledata/example-large.jp2"
+    OverLimit = "tests/exampledata/example-over-limit.jp2"
     Tiled = "tests/fixtures/rgb53tiles.jp2"
     Pixels = "61 x 43, 7869 RGB bytes. The operation succeeded."
     PartialPixels = "61 x 43, 7869 RGB bytes. The file is cut short."
@@ -274,7 +273,7 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
         1,
       )
     if name == "untrusted":
-      checkUntrusted(exe, work, partial, tiled, root / Large)
+      checkUntrusted(exe, work, partial, tiled, root / Large, root / OverLimit)
 
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir

@@ -1,6 +1,7 @@
 ## Guard test: config.nims and every Nim file of `folders` are formatted as `nim fmt` leaves them
 ## (nph). As a test it only checks: fix a failure with `nim fmt`, which is this program with
 ## `--write`. The nimble file is left out: atlas.lock holds a copy of it.
+## Seen to fail with an extra space in an example.
 ##
 ## nph 0.7 cannot read syntax new in Nim 2.4, and skips a file whose result it cannot read back:
 ## name such a file in `unreadable`. (Its own `exclude` settings do nothing in 0.7.0.)
@@ -8,7 +9,7 @@
 import std/[os, osproc, strutils]
 
 const
-  folders = ["src", "tests", "tools", "bench"]
+  folders = ["src", "tests", "tools", "bench", "examples"]
   unreadable: seq[string] = @[]
     ## Files nph cannot format, from the project's folder with `/`, and beside each why.
 
