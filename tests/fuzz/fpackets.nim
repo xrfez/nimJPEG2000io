@@ -1,8 +1,12 @@
-## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose the size of
-## the tile, its components, levels, block and precinct sizes, the wavelet, the block style, the
-## bit-planes, the number of layers, the packet style, the request, the limits, the question that
-## `stop` answers with true, where the packets end and in how many tile-parts they lie. The rest
-## are the length of each part but the last, a byte each, and the packets.
+## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose, by byte:
+## 0 and 1 the width and height of the tile; 2 where it starts; 3 the number of components (the low
+## two bits) and the order of the packets (the high three: LRCP for 0 to 3, then RLCP, RPCL, PCRL
+## and CPRL); 4 the levels, the settings of single components and the reduction; 5 the block size;
+## 6 the precinct size; 7 the guard bits and exponents; 8 the wavelet and the block style; 9 the
+## number of layers and the packet style; 10 and 11 the request; 12 where the packets end; 13 and
+## 14 the limits and the question that `stop` answers with true; 15 whether they are read twice
+## and in how many tile-parts they lie. The rest are the length of each part but the last, a byte
+## each, and the packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold
@@ -10,7 +14,9 @@
 ## `twenty-layers` are small tiles whose packets bring no bytes, so all of them are headers.
 ## `stopped` walks the trees of 32,768 blocks in each of 30 layers, until `stop` says true.
 ## `parts-between` and `parts-inside` are `three-layers` in four parts, one of them empty, divided
-## between two packets and inside one.
+## between two packets and inside one. `rgb53rlcp`, `rgb53rpcl`, `rgb53pcrl` and `rgb53cprl` hold
+## all packets of the third tile (40 by 3) of these pictures in tests/fixtures, whole, in the order
+## that each is named for.
 ## From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
@@ -78,7 +84,8 @@ func quantOf(code: uint8, levels: int, reversible: bool): Quantisation {.raises:
 
 func layersOf(code: uint8): uint16 {.raises: [].} =
   ## One layer for a quarter of the codes, up to 8 and up to 64 for the next two, and then more,
-  ## up to the most that a COD can tell. The last three codes choose another packet style.
+  ## up to the most that a COD can tell. One layer too for 0xFD to 0xFF, the first two of which
+  ## choose another packet style.
   case code
   of 0x00 .. 0x3F, 0xFD .. 0xFF:
     1
@@ -90,6 +97,15 @@ func layersOf(code: uint8): uint16 {.raises: [].} =
     uint16(code)
   else:
     high(uint16)
+
+func orderOf(code: uint8): ProgressionOrder {.raises: [].} =
+  ## LRCP for codes below 128, so for zero too, then 32 codes for each other order.
+  case code shr 5
+  of 4: progRlcp
+  of 5: progRpcl
+  of 6: progPcrl
+  of 7: progCprl
+  else: progLrcp
 
 func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].} =
   let flags = options[8]
@@ -113,7 +129,7 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     cod: Cod(
       packets: PacketStyle(
         layers: layersOf(options[9]),
-        progression: if options[9] == 0xFF: progRlcp else: progLrcp,
+        progression: orderOf(options[3]),
         sop: options[9] == 0xFE,
         eph: options[9] == 0xFD,
       ),

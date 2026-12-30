@@ -14,9 +14,10 @@
 ##   bin/fcalls -max_len=4096 -max_total_time=60 corpus
 ## A release build keeps every check on, and runs many times as many inputs as a debug one.
 ## 24 zero bytes are the default options, no stop, and a buffer as long as the output. The files in
-## seeds/fcalls are what none of the reference pictures is: one with a colour profile, and a JPX
+## seeds/fcalls are what none of the reference pictures is: one with a colour profile, a JPX
 ## file that is refused for a box behind its codestream, with another height in its ihdr box than
-## in SIZ.
+## in SIZ, and `comment-overrun`, a JP2 file of four tiles whose main header has bytes behind its
+## comment that are no marker.
 
 import nimJPEG2000io
 
