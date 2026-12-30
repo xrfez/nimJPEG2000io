@@ -281,6 +281,11 @@ proc below*(
         lower = tree.nodes[index].lower
       found = lower < threshold
 
+func knownValue*(tree: Tree, leaf: int): int {.inline, raises: [].} =
+  ## The value of a leaf that `readValue` has read since the tree was made or cleared. Charges no
+  ## work. Of any other leaf it is only a lower bound.
+  tree.nodes[leaf].lower
+
 proc readValue*(
     bits: var Bits,
     tree: var Tree,

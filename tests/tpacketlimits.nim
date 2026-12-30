@@ -296,8 +296,7 @@ proc spanBytes(): int64 =
     budget = budgetOf()
     list: BlockSpans
     spec: BlockSpec
-    feature: J2kFeature
-  doAssert initBlock(4, 4, LL, 8, spec, feature) == j2Ok
+  doAssert initBlock(4, 4, LL, 8, 0, spec) == j2Ok
   doAssert list.add(spec, 1, span(0, 1), budget) == j2Ok
   Ample - budget.freeMemory
 

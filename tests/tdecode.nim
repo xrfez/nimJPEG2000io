@@ -261,8 +261,8 @@ proc referencePictures() =
         r.file & ": " & peek.describe
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 218, $decoded
-  doAssert refused == 9, $refused
+  doAssert decoded == 225, $decoded
+  doAssert refused == 5, $refused
   doAssert spaced == 48, $spaced
 
 proc jpxFiles() =
@@ -341,7 +341,7 @@ proc regions() =
               if part.pixels.len == 0:
                 inc empty
   doAssert cprlCompared == CprlPictures.len * 3 * 20, $cprlCompared
-  doAssert compared == 4060 + 9 * 2 * 20 + 9 * 2 * 20 + OrderedPictures.len * 3 * 20,
+  doAssert compared == 4260 + 9 * 2 * 20 + 9 * 2 * 20 + OrderedPictures.len * 3 * 20,
     $compared
   doAssert empty in 1 .. compared div 10, $empty
 

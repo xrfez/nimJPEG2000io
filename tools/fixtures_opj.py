@@ -45,10 +45,10 @@ What OpenJPEG cannot do, and what the pictures look like because of it:
   tile holds the headers of both.
 - opj_compress shifts every coefficient of a component given to -ROI, so it writes no
   background beside a region; grey53roiwholecomponent is such a picture, and a decoder that
-  ignores RGN gives its samples too. For the other three a picture without RGN is given one and
+  ignores RGN gives its samples too. For the other four a picture without RGN is given one and
   every second code-block with data is made background: the headers of its packets are written
   anew with more zero bit-planes, and the bodies stay. opj_decompress has to give the computed
-  samples, and other ones without the RGN or with a shift one less.
+  samples, with the 9/7 wavelet samples near them, and other ones without the RGN or with a shift one less.
 - Left out: a shift that needs more than 31 bit-planes. opj_compress writes "-ROI c=0,U=24", but
   opj_decompress says "unsupported bpno_plus_one = 32 >= 31" and "Failed to decode".
 """
@@ -320,9 +320,11 @@ def take_turns(folder, file):
     save(folder, file, header + b"".join(turns) + marker(EOC))
 
 
-def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None, origin=(0, 0)):
+def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, change=None, origin=(0, 0),
+             kind="exact"):
     """A picture of unsigned components, coded and its packets arranged as the options say, and
-    then the file changed by `change`."""
+    then the file changed by `change`. The samples of an exact one are the source, those of a
+    lossy one what opj_decompress gives, which is near the source."""
     width, height = size
     source = [picture(width, height, depth, False, channel) for channel in range(channels)]
     compress(folder, name + ".j2k", source, size, depth, *options)
@@ -335,9 +337,15 @@ def arranged(out, folder, name, channels, *options, size=(61, 43), depth=8, chan
         assert at + 2 < len(part), f"{name}: a tile-part without packets"
     # a raw file holds one component after another, the reference samples are interleaved
     decoded = decode(folder, name + ".j2k", depth, False)
-    assert decoded == [value for plane in source for value in plane], name
-    samples = [value for pixel in zip(*source) for value in pixel]
-    return take(out, folder, name, samples, width, height, layout, "exact", origin)
+    wanted = [value for plane in source for value in plane]
+    if kind == "exact":
+        assert decoded == wanted, name
+    else:
+        assert max(abs(a - b) for a, b in zip(decoded, wanted, strict=True)) <= 2, name
+    count = width * height
+    planes = [decoded[start:start + count] for start in range(0, len(decoded), count)]
+    samples = [value for pixel in zip(*planes) for value in pixel]
+    return take(out, folder, name, samples, width, height, layout, kind, origin)
 
 
 def arrangements(out, folder):
@@ -577,7 +585,9 @@ def packed_headers(out, folder):
 def most_planes(header):
     """The largest Mb of the bands: guard bits and exponent less 1 (T.800 E.1, equation E-2)."""
     qcd = dict(header)[QCD]
-    return (qcd[0] >> 5) + max(value >> 3 for value in qcd[1:]) - 1
+    # a step is a byte without quantisation, else two, and starts with the exponent (Table A.28)
+    exponents = qcd[1:] if qcd[0] & 31 == 0 else qcd[1::2]
+    return (qcd[0] >> 5) + max(value >> 3 for value in exponents) - 1
 
 
 def with_background(part, siz, cod, shifts):
@@ -669,7 +679,7 @@ def needs_shift(folder, name, depth=8):
 
 
 def regions(out, folder):
-    """Regions of interest (Maxshift, T.800 Annex H): three with a background beside the region,
+    """Regions of interest (Maxshift, T.800 Annex H): four with a background beside the region,
     whose samples need the shift, and one whose whole component opj_compress shifted."""
     options = ["-EPH", "-PLT"]
     lines = [
@@ -677,17 +687,20 @@ def regions(out, folder):
                  size=(WIDTH, HEIGHT)),
     ]
     large, blocks = (61, 43), ["-b", "16,16"]
-    for name, channels, size, made, change in (
-        ("grey53roi", 1, large, blocks, backgrounds),
+    for name, channels, size, made, change, kind in (
+        ("grey53roi", 1, large, blocks, backgrounds, "exact"),
         ("grey53roitile", 1, large, [*blocks, *TILES],
-         lambda folder, file: backgrounds(folder, file, tile=1)),
+         lambda folder, file: backgrounds(folder, file, tile=1), "exact"),
         # a smaller picture, with smaller blocks so that its bands still have several
         ("rgb53roi", 3, (WIDTH, HEIGHT), ["-b", "8,8"],
-         lambda folder, file: backgrounds(folder, file, component=1)),
+         lambda folder, file: backgrounds(folder, file, component=1), "exact"),
+        ("grey97roi", 1, large, [*blocks, "-I"], backgrounds, "lossy"),
     ):
         lines.append(arranged(out, folder, name, channels, *options, *made, size=size,
-                              change=change))
+                              change=change, kind=kind))
         needs_shift(folder, name)
+        if name == "grey53roi":
+            lines += reduced(out, folder, name, *size, [(8, False, 1, 1)], kind)
     return lines
 
 

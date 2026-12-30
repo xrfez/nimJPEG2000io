@@ -19,7 +19,10 @@ type
 
   BandShape* = object ## The part of a precinct that lies in one band.
     band*: SubBand
-    planes*: int ## Mb (T.800 E-2).
+    planes*: int ## Mb (T.800 E-2), without the planes of a region of interest.
+    shift*: int
+      ## The scaling value s of the component's region of interest, zero without one. A block has
+      ## Mb + s bit-planes (T.800 H-3).
     nodes*: int64 ## Of both tag trees.
     blocks*: CodeBlockGrid
     wanted*: Rect ## Columns and rows of the blocks to keep.
@@ -36,10 +39,12 @@ type
     entry*: uint32
       ## Its place in the list of blocks plus one, zero while it is not there.
     lengthBits*: uint8 ## Lblock (T.800 B.10.7.1).
-    zeroPlanes*: uint8
-    passes*: uint8 ## Passes in the packet at hand, zero when it leaves the block out.
-    before*: uint8
-      ## Passes of the packets before. While zero, none has included the block.
+    passes*: uint8
+      ## Passes in the packet at hand, at most `MaxPacketPasses`. Zero when it leaves the block
+      ## out.
+    before*: uint16
+      ## Passes of the packets before, at most `MaxPasses`. While zero, none has included the
+      ## block. Its empty bit-planes are in the tree `BandState.zeroPlanes`.
 
   BandState* = object
     ## What the headers of a precinct say of the blocks in one band, kept from layer to layer.
@@ -103,8 +108,7 @@ func bandPlanes(
   elif index >= style.quant.count:
     result = j2InvalidRequest
   else:
-    # The one place that both the counts and the reading of packets have the planes from. They
-    # are Mb alone (T.800 E-2): layout.nim refuses the shift of a region of interest (H-3).
+    # The one place that both the counts and the reading of packets have the planes from.
     planes = style.quant.bitPlanes(index)
     result = if planes > MaxPlanes: j2InvalidRequest else: j2Ok
 
@@ -139,7 +143,7 @@ func measure*(
   result = tc.precinctGrid(r, precincts)
   if result == j2Ok:
     for band in bandsOf(r):
-      var part = BandShape(band: band)
+      var part = BandShape(band: band, shift: int(tc.style.region.shift))
       result = bandPlanes(tc.style, r, band, part.planes, feature)
       if result == j2Ok:
         result = tc.codeBlocksTouched(precincts, r, band, k, part.blocks, part.wanted)

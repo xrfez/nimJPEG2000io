@@ -64,6 +64,8 @@ Build with `-d:release` for speed with Nim's runtime checks enabled. On a proces
   components, as long as all have the same wavelet.
 - Every code-block style of Part 1: BYPASS, RESET, TERMALL, vertically causal contexts, predictable
   termination and segmentation symbols, alone or together.
+- Regions of interest (RGN, the Maxshift method), of the whole picture, one component or one tile. They come out
+  like the rest of the picture.
 - Components at different spacings, as colour at half size (4:2:0, 4:2:2): each sample is repeated over its
   pixels. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
@@ -76,9 +78,9 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-The decoder refuses Maxshift regions of interest with a nonzero shift, packed packet headers, mixed
-wavelets within a tile, Part 2 coding extensions, Motion JPEG 2000 (Part 3), High-throughput JPEG 2000
-(Part 15), and JPX files outside the first-picture subset above.
+The decoder refuses packed packet headers (PPM, PPT), mixed wavelets within a tile, Part 2 coding
+extensions, Motion JPEG 2000 (Part 3), High-throughput JPEG 2000 (Part 15), and JPX files outside the
+first-picture subset above.
 
 `peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
 for writing JPEG 2000 and other operations outside the decoder's scope.

@@ -101,9 +101,8 @@ proc checksum(shift: int): uint64 =
       spec: BlockSpec
       feature: J2kFeature
       data, damaged: seq[byte]
-    doAssert initBlock(
-      source.width, source.height, source.band, Planes, spec, feature, shift
-    ) == j2Ok
+    doAssert initBlock(source.width, source.height, source.band, Planes, shift, spec) ==
+      j2Ok
     let joined = spec.join(style, encoded, data)
     damaged = if joined.copied: joined.storage else: data
     for i in 0 ..< damaged.len:

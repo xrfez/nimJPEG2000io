@@ -258,13 +258,14 @@ proc readBlock(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Reads what a header says of a block (T.800 B.10.8). One that a packet before has included
-  ## takes a bit, any other the tag trees (B.10.4 and B.10.5).
+  ## takes a bit, any other the tag trees (B.10.4 and B.10.5). `planes` counts those of a region
+  ## of interest too.
   var
     included = false
-    empty = int(entry.zeroPlanes)
-    passes = 0
+    empty, passes = 0
   if entry.before > 0:
     result = bits.bit(data, budget, included)
+    empty = zeroPlanes.knownValue(leaf)
   else:
     result = bits.below(inclusion, data, leaf, layer + 1, budget, included)
     if result == j2Ok and included:
@@ -275,9 +276,7 @@ proc readBlock(
       # `segments.add` says the same, but only of the blocks that are kept.
       result = j2BadPacket
     if result == j2Ok:
-      # Both fit: a band has at most `MaxPlanes` planes and `MaxPasses` passes.
-      entry.zeroPlanes = uint8(empty)
-      entry.passes = uint8(passes)
+      entry.passes = uint8(passes) # `readPasses` gives at most `MaxPacketPasses`.
       result = bits.raiseLengthBits(data, budget, entry.lengthBits)
     if result == j2Ok:
       result = bits.readLength(data, style, entry, hand, budget, feature)
@@ -326,9 +325,10 @@ proc readBand(
     if result == j2Ok and state.included:
       result = state.prepare(part, budget, hand.questions)
   if result == j2Ok and state.included:
+    let planes = part.planes + part.shift # T.800 H-3.
     for leaf, entry in state.blocks.mpairs:
       result = bits.readBlock(
-        data, style, leaf, layer, part.planes, state.inclusion, state.zeroPlanes, entry,
+        data, style, leaf, layer, planes, state.inclusion, state.zeroPlanes, entry,
         hand, budget, feature,
       )
       if result == j2Ok:
@@ -371,12 +371,7 @@ func wants(part: BandShape, leaf: int64): bool =
     y < part.wanted.y1
 
 proc startBlock(
-    key: PacketKey,
-    part: BandShape,
-    leaf: int64,
-    state: BlockState,
-    kept: var TileBlock,
-    feature: var J2kFeature,
+    key: PacketKey, part: BandShape, leaf: int64, zeroPlanes: int, kept: var TileBlock
 ): J2kStatus =
   ## Starts the entry of a block that a packet includes for the first time.
   kept = TileBlock(component: int(key.component), resolution: int(key.resolution))
@@ -385,9 +380,9 @@ proc startBlock(
     let
       width = kept.bounds.x1 - kept.bounds.x0
       height = kept.bounds.y1 - kept.bounds.y0
-    result = initBlock(width, height, part.band, part.planes, kept.spec, feature)
+    result = initBlock(width, height, part.band, part.planes, part.shift, kept.spec)
   if result == j2Ok:
-    result = kept.spec.setZeroPlanes(int(state.zeroPlanes))
+    result = kept.spec.setZeroPlanes(zeroPlanes)
 
 func pieceCount(flags: set[BlockFlag], state: BlockState): int =
   ## How many entries of `Hand.lengths` are the block's.
@@ -430,18 +425,18 @@ proc keep(
     key: PacketKey,
     part: BandShape,
     leaf: int64,
+    zeroPlanes: int,
     state: var BlockState,
     flags: set[BlockFlag],
     lengths: openArray[int64],
     bytes: Span,
     budget: var Budget,
-    feature: var J2kFeature,
 ): J2kStatus =
   ## Adds what a packet brings of a block that is wanted to its entry in the list, which the
   ## first such packet makes.
   if state.entry == 0:
     var kept: TileBlock
-    result = startBlock(key, part, leaf, state, kept, feature)
+    result = startBlock(key, part, leaf, zeroPlanes, kept)
     if result == j2Ok:
       result = blocks.spans.addPieces(kept.spec, state, flags, lengths, bytes, budget)
     if result == j2Ok:
@@ -461,7 +456,6 @@ proc readBody(
     hand: Hand,
     budget: var Budget,
     blocks: var TileBlocks,
-    feature: var J2kFeature,
 ): J2kStatus =
   ## Steps over the body of a packet and keeps the blocks that are wanted. Where the data end
   ## inside a block, the bytes that are there are kept, and the blocks after it are left out.
@@ -486,12 +480,12 @@ proc readBody(
               key,
               part,
               leaf,
+              precinct.bands[i].zeroPlanes.knownValue(leaf),
               entry,
               flags,
               hand.lengths.toOpenArray(first, past - 1),
               bytes,
               budget,
-              feature,
             )
           entry.before += entry.passes # At most `MaxPasses`, as `readBlock` checks.
           entry.passes = 0
@@ -546,7 +540,7 @@ proc readPacket(
     result = cursor.skipEph(data)
   if result == j2Ok and filled:
     result = precinct.readBody(
-      shape, cursor, key, tc.style.coding.blockFlags, hand, budget, blocks, feature
+      shape, cursor, key, tc.style.coding.blockFlags, hand, budget, blocks
     )
   if result == j2Ok:
     past = cursor.position
@@ -754,9 +748,10 @@ proc readPackets*(
   ##   before it in the packet. Also for a span that is not all inside `data`, before any packet
   ##   is read;
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
-  ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
-  ##   this module: T.800 sets none (B.10.7.1). And for an SOP whose length or counter is not
-  ##   that of the packet, or an EPH that is missing. Nothing of that packet is kept;
+  ##   empty bit-planes or passes than the band has with its region of interest. Also for an
+  ##   Lblock above 48, a bound of this module: T.800 sets none (B.10.7.1). And for an SOP whose
+  ##   length or counter is not that of the packet, or an EPH that is missing. Nothing of that
+  ##   packet is kept;
   ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` does, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;
   ## - `j2Stopped` when `stop` said true, including setup of any position order. A stop in a

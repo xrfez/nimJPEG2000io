@@ -10,8 +10,8 @@
 ## The spacing test fails if either `plan` or the writer's `refusal` rejects a spaced component.
 ## `testAllSpaced` and `testPixels` were seen to fail with the output left on the reference grid,
 ## and `testPixels` also with its reduction left out.
-## The test of regions of interest was seen to fail without the refusal of a shift, without that of
-## a style of Part 2, and with a region without a shift refused. That of the other refusals was
+## The test of regions of interest was seen to fail with a shift refused, and without the refusal of
+## a style of Part 2. That of the other refusals was
 ## seen to fail without the one of packet headers in tile-parts.
 ## The test of a hand-built reduction was seen to fail with that check of `tileComponent` removed.
 ## `testBetweenSamples`, `testSpacings` and `testRandomWindows` were seen to fail with the window cut
@@ -857,22 +857,21 @@ proc testRefusals() =
       doAssert got == j2UnsupportedFeature and feature == j2fPpt
 
 proc testRegionsOfInterest() =
-  # Nothing here undoes a shift yet, so that no component with one gets a plan, whatever part of
-  # the picture is asked for.
+  # A component with a shift gets its plan, with the shift in its style. No stage undoes a region
+  # of Part 2.
   let image = rect(0, 0, 16, 16)
   let canvas = oneTile(image, components = 3)
   func withRegion(region: Region): CodingSet =
     result = styled(coding(1, wave53))
     result.main.regions = @[ComponentRegion(id: 2, region: region)]
 
-  for shift in [1'u8, 37, 255]:
-    checkRefused(canvas, withRegion(Region(shift: shift)), j2fRgn)
+  for shift in [0'u8, 1, 37, 255]:
+    doAssert status(canvas, withRegion(Region(shift: shift))) == j2Ok, $shift
   let other = Region(kind: regionPart2, kindId: 1)
   checkRefused(canvas, withRegion(other), j2fPart2AnnexL)
   doAssert status(
-    canvas, withRegion(Region(shift: 1)), request(image, rect(3, 3, 4, 4), reduce = 1)
+    canvas, withRegion(other), request(image, rect(3, 3, 4, 4), reduce = 1)
   ) == j2UnsupportedFeature
-  doAssert status(canvas, withRegion(Region())) == j2Ok, "No shift, nothing to undo"
 
   # Each tile is asked with its own settings: tile 1 takes the region away, tile 2 brings one.
   var tiled = canvas
@@ -892,13 +891,15 @@ proc testRegionsOfInterest() =
       var feature: J2kFeature
       let got =
         wanted.tileComponent(tiled, styles, tile, component, budget, tc, feature)
-      let shifted = (component == 2 and tile != 1) or (component == 0 and tile == 2)
+      let shift =
+        if component == 2 and tile != 1:
+          9
+        elif component == 0 and tile == 2:
+          5
+        else:
+          0
       let message = "tile " & $tile & ", component " & $component
-      if shifted:
-        doAssert got == j2UnsupportedFeature and feature == j2fRgn, message
-        doAssert tc == TileComponent(), message & ": a refused one was given"
-      else:
-        doAssert got == j2Ok, message
+      doAssert got == j2Ok and int(tc.style.region.shift) == shift, message
 
 proc testOrderOfOutcomes() =
   # Each picture has two things wrong, and the one that `plan` promises to tell first wins.

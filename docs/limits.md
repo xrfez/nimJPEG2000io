@@ -49,6 +49,10 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   1,024 samples per side and 4,096 samples in all. Its data can be cut into many segments (TERMALL and
   BYPASS); every style of Part 1 is read.
 
+- **Region of interest** (RGN): a part of the picture whose detail comes first in the file, by the Maxshift
+  method. It is read, and where the region lies is not told. A block of it has up to 255 bit-planes more, and
+  each pass over them counts toward `maxWork`. This is not the `region` of the options.
+
 ## Statuses
 
 `written` says whether there is a picture: it is 0 and your buffer is as it was, or it is the whole output.

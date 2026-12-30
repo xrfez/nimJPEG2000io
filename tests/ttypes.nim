@@ -119,8 +119,8 @@ proc limitsInOneCall() =
 
 proc featureNames() =
   const required = [
-    "j2fUnspecified", "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fHighThroughput",
-    "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF",
+    "j2fUnspecified", "j2fCoc", "j2fPpm", "j2fPpt", "j2fHighThroughput", "j2fJpx",
+    "j2fPart2AnnexA", "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF",
     "j2fPart2AnnexH", "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL",
     "j2fMotionJpeg2000", "j2fDisplayChannels",
   ]

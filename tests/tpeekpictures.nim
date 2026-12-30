@@ -26,10 +26,6 @@ const Refused = {
   "grey53pptsplit": j2fPpt,
   "grey53pptparts": j2fPpt,
   "grey53pptsop": j2fPpt,
-  "grey53roi": j2fRgn,
-  "grey53roitile": j2fRgn,
-  "grey53roiwholecomponent": j2fRgn,
-  "rgb53roi": j2fRgn,
 }.toTable
 
 func has(name: string, parts: openArray[string]): bool =

@@ -83,9 +83,7 @@ proc makeSource(
     result.values.add value
 
 proc makeSpec(source: Source, planes, zeroPlanes, passes: int): BlockSpec =
-  var feature: J2kFeature
-  doAssert initBlock(source.width, source.height, source.band, planes, result, feature) ==
-    j2Ok
+  doAssert initBlock(source.width, source.height, source.band, planes, 0, result) == j2Ok
   doAssert result.setZeroPlanes(zeroPlanes) == j2Ok
   result.passes = int16(passes)
 
@@ -819,10 +817,8 @@ func realigned(bits: PlaneSet, decoded, planes, shift: int): Realigned =
     result = (rest, max(0, decoded - shift))
 
 proc regionSpec(source: Source, planes, shift, coded, passes: int): BlockSpec =
-  var feature: J2kFeature
-  doAssert initBlock(
-    source.width, source.height, source.band, planes, result, feature, shift
-  ) == j2Ok
+  doAssert initBlock(source.width, source.height, source.band, planes, shift, result) ==
+    j2Ok
   doAssert result.setZeroPlanes(planes + shift - coded) == j2Ok
   result.passes = int16(passes)
 

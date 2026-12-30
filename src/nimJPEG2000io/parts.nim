@@ -619,8 +619,8 @@ proc readParts*(
   ## `styles.tiles`, which is filled anew in ascending order of tile; `styles.main` stays. The
   ## changes of the packet order that later parts of a tile bring stand behind those of its first;
   ## those of a later part that is unusable are not kept. A region of interest is not refused here:
-  ## `resolve` tells it, and `tileComponent` refuses it. The same goes for packet headers that stand
-  ## apart: `styles.packed` is filled anew with those of the usable parts, from
+  ## `resolve` tells it, and `tileComponent` refuses one of Part 2. The same goes for all packet
+  ## headers that stand apart: `styles.packed` is filled anew with those of the usable parts, from
   ## `styles.ppm`, which `readMainHeader` filled and which stays, or from the PPT of the parts.
   ##
   ## `index.decodable` tells which tiles can be decoded, whatever the status is, and

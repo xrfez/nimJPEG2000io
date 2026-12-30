@@ -515,7 +515,7 @@ proc whatStandsInTheWay() =
   doAssert plain.told(0, j2InvalidRequest) == j2InvalidRequest
   doAssert plain.told(0) == j2LimitReached
   var other = plain.styles.main
-  other.regions = @[ComponentRegion(region: Region(shift: 7))]
+  other.regions = @[ComponentRegion(region: Region(kind: regionPart2, kindId: 1))]
   for tile in 0 .. 2:
     let changed = plain.withOwn(tile, other)
     doAssert changed.told(0, j2InvalidRequest) == j2UnsupportedFeature, $tile

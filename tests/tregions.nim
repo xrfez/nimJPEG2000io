@@ -2,7 +2,7 @@
 ## of the headers once they are released.
 ## `ownRegions` and `regionPictures` were seen to fail with RGN refused in either header, with the
 ## main header's put over the tile's, with a tile that has only an RGN left without styles, and
-## with a shift that layout.nim does not refuse.
+## with a shift that layout.nim refuses.
 ## `oneOwner` was seen to fail with the charge of a tile's lists left in the tile's header too,
 ## `reusedRecords` without the refusal of a charged index.
 ## `releasedRecords` was seen to fail with `release` of a header emptying the lists alone, with
@@ -76,13 +76,14 @@ block ownRegions:
         doAssert budget.left(costMemory, Ample) == Ample - 3 * sizeof(Component)
 
 block regionPictures:
-  # The shifts of the four pictures with a region of interest, by tile and component, and their
-  # refusal on the way to a decode.
+  # The shifts of the pictures with a region of interest, by tile and component, as the plan of a
+  # decode gives them to the reading of packets.
   for (name, shifts) in {
     "grey53roi": @[@[11]],
     "grey53roiwholecomponent": @[@[12]],
     "grey53roitile": @[@[11], @[14], @[11], @[11]],
     "rgb53roi": @[@[0, 11, 0]],
+    "grey97roi": @[@[12]],
   }:
     let data = reference(name & ".j2k", 0).fileBytes
     let span = Span(len: data.len)
@@ -109,10 +110,7 @@ block regionPictures:
         feature = default(J2kFeature)
         let status =
           wanted.tileComponent(canvas, styles, tile, component, budget, tc, feature)
-        if shift == 0:
-          doAssert status == j2Ok, message
-        else:
-          doAssert status == j2UnsupportedFeature and feature == j2fRgn, message
+        doAssert status == j2Ok and tc.style.region.shift == uint8(shift), message
 
 block oneOwner:
   # The index alone gives back what the lists of a tile take, also after their own `release`.
@@ -178,12 +176,13 @@ block releasedRecords:
       feature: J2kFeature
     doAssert readMainHeader(data, span, budget, canvas, styles, header) == j2Ok
     doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok
+    var tc: TileComponent
     template ofTile(): J2kStatus =
-      var tc: TileComponent
+      tc = TileComponent()
       wanted.tileComponent(canvas, styles, 0, 1, budget, tc, feature)
 
     doAssert plan(canvas, J2kOptions(), limitsOf(), wanted) == j2Ok
-    doAssert ofTile() == j2UnsupportedFeature and feature == j2fRgn, $released
+    doAssert ofTile() == j2Ok and tc.style.region.shift == 7, $released
     let status =
       case released
       of mainHeader:
@@ -198,8 +197,7 @@ block releasedRecords:
     if released == wholeIndex:
       # Read again, the tiles are there again.
       doAssert readParts(data, span, canvas, header, budget, styles, index) == j2Ok
-      doAssert ofTile() == j2UnsupportedFeature and feature == j2fRgn,
-        "tiles stay released"
+      doAssert ofTile() == j2Ok and tc.style.region.shift == 7, "tiles stay released"
 
 block anotherBudget:
   # A budget that the index is not charged to gives nothing back, and the index keeps its charge.

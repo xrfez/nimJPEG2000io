@@ -7,11 +7,10 @@
 import ./[budget, coding, grid, lift53, lift97, sampling, tables, types]
 
 const
-  LayoutUnsupportedFeatures* = {j2fPpm, j2fPpt, j2fRgn, j2fPart2AnnexA, j2fPart2AnnexL}
+  LayoutUnsupportedFeatures* = {j2fPpm, j2fPpt, j2fPart2AnnexA, j2fPart2AnnexL}
     ## What `tileComponent` refuses. A Part 2 wavelet is named by Annex A, whose marker segments
     ## define its filter. `j2fPpm` and `j2fPpt` are for a tile whose packet headers stand apart from
-    ## its packets. The region of interest of a component is `j2fRgn` when it has a shift, and
-    ## `j2fPart2AnnexL` when its style is one of Part 2.
+    ## its packets, `j2fPart2AnnexL` for a component whose region of interest has a style of Part 2.
 
   # What a tile-component is charged beyond the reading of its settings: for all that is worked out
   # and asked of it before a packet is read, so that a unit takes as long there as elsewhere.
@@ -133,7 +132,7 @@ func waveletReach(
 
 func styleRefusal(style: Style, feature: var J2kFeature): J2kStatus =
   ## Refuses the packet headers that stand apart, which nothing reads yet, and the regions of
-  ## interest that no stage undoes.
+  ## interest of Part 2, which no stage undoes.
   ## Every reading of a component's packets starts from its `TileComponent`, so that none gets past
   ## this.
   result = j2UnsupportedFeature
@@ -143,8 +142,6 @@ func styleRefusal(style: Style, feature: var J2kFeature): J2kStatus =
     feature = j2fPpt
   elif style.region.kind == regionPart2:
     feature = j2fPart2AnnexL
-  elif style.region.shift != 0:
-    feature = j2fRgn
   else:
     result = j2Ok
 
@@ -218,7 +215,8 @@ proc tileComponent*(
   ##
   ## An absent tile or component, fewer levels than the plan skips, or a `plan.pixelSpacing` that
   ## does not divide the component's spacing, return `j2InvalidRequest`. A tile with packet headers
-  ## in PPM or PPT, a Part 2 wavelet and a region of interest, with a shift or of Part 2, return `j2UnsupportedFeature` with the name in `feature`. A bad tile
+  ## in PPM or PPT, a Part 2 wavelet and a region of interest of Part 2 return
+  ## `j2UnsupportedFeature` with the name in `feature`. A bad tile
   ## lattice, a bad spacing or depth of this component and a style that does not resolve return
   ## `j2BadHeader`, a budget without the work to resolve it `j2LimitReached`. On failure `tc` is
   ## unchanged.
