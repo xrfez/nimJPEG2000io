@@ -18,6 +18,8 @@
 ## from README.md, one digit changed in either file in NIM_VERSION, NIM_NIGHTLY, any of the three
 ## checksums of Nim, nph's version or nph's checksum, one character changed in any address of Nim,
 ## and one digit added to a checksum in both files.
+## Every workflow job carries the public-only condition and a timeout. Seen to fail
+## with CI's Linux condition, conformance's timeout, or the conformance run step removed.
 
 import std/[os, strutils]
 
@@ -73,6 +75,47 @@ proc wrongSize(text: string): seq[string] =
     if words[0].startsWith("NIM_") and "SHA256" in words[0] and words.len == 2:
       if words[1].len != 64 or not words[1].allCharsInSet(HexDigits):
         result.add line.strip
+
+iterator jobs(text: string): tuple[name, fields: string] =
+  ## Workflows use two spaces per level. Read job keys directly under jobs.
+  var inJobs = false
+  var job: tuple[name, fields: string]
+  for line in text.splitLines:
+    let key = line.strip
+    if key.len > 0 and not key.startsWith("#"):
+      if not line.startsWith(" "):
+        if job.name.len > 0:
+          yield job
+          job = ("", "")
+        inJobs = key == "jobs:"
+      elif inJobs:
+        if line == "  " & key:
+          if job.name.len > 0:
+            yield job
+          job = (key.split(':', maxsplit = 1)[0], "")
+        else:
+          job.fields.add line & "\n"
+  if job.name.len > 0:
+    yield job
+
+proc checkWorkflows(folder: string) =
+  const PublicOnly =
+    "${{ !github.event.repository.private }}   # free on public repositories only"
+  for path in walkFiles(folder / "*"):
+    if path.splitFile.ext in [".yml", ".yaml"]:
+      let workflow = page(path)
+      for (name, fields) in workflow.jobs:
+        let job = path.extractFilename & " job " & name
+        doAssert fields.setting("    if: ") == PublicOnly,
+          job & " lacks the public-only if"
+        let timeout =
+          fields.setting("    timeout-minutes: ").split('#', maxsplit = 1)[0]
+        doAssert not timeout.isEmptyOrWhitespace, job & " lacks timeout-minutes"
+  let weekly = page(folder / "conformance.yml")
+  let runTool =
+    "- run: docker exec -w /work dev nim c -d:release -r tools/conformance.nim "
+  doAssert weekly.linesWith(runTool) == 1,
+    "conformance.yml does not run tools/conformance.nim"
 
 proc main() =
   let root = currentSourcePath().parentDir.parentDir
@@ -155,5 +198,6 @@ proc main() =
     let command = line.split('#')[0]
     built = built or "docker build" in command and "contrib/devcontainer" in command
   doAssert built, "no job of ci.yml runs `docker build` on contrib/devcontainer"
+  checkWorkflows(root / ".github" / "workflows")
 
 main()
