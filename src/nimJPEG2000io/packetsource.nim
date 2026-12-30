@@ -83,10 +83,12 @@ proc startBody*(
 ): J2kStatus {.raises: [].} =
   ## Steps over an SOP that stands before the body of a packet whose header stands apart, on the
   ## terms of `skipSop`. A packet may lack its SOP (T.800 A.8.1), and one whose body `isEmpty`
-  ## then leaves nothing in the data: what stands there is left for the packets behind it.
+  ## then leaves a whole marker that is not its own for the packets behind it. A marker that the
+  ## end of the span cuts belongs to nobody whole, so that stays `j2CutData`. An FF alone at the
+  ## end is what `skipSop` leaves, unread, for whoever comes next.
   var ahead = source.body
   result = ahead.skipSop(data, packet)
   if result == j2Ok:
     source.body = ahead
-  elif isEmpty:
+  elif isEmpty and result == j2BadPacket:
     result = j2Ok

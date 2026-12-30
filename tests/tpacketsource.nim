@@ -4,7 +4,8 @@
 ## tpackedpictures.nim has the same as whole codestreams.
 ## Each of these was changed alone, and a test here failed. In packetsource.nim: the SOP looked for
 ## before the header; one that is not the packet's own refused before an empty body, or passed over
-## before another; EPH not stepped over; the headers not asked for in `isUsedUp`. In packets.nim:
+## before another; a span-cut SOP before an empty body turned into `j2Ok`; EPH not stepped over; the
+## headers not asked for in `isUsedUp`. In packets.nim:
 ## the SOP not looked for before the body, or also within the packets; either half of what tells a
 ## body, and `hasBody` left from the packet before.
 ## `hugeLengths` ended in an
@@ -197,6 +198,31 @@ const
   Again = @[0b1100_0000'u8] ## Behind `Two`: one more pass, in no byte.
   Body = @[5'u8, 6]
 
+proc cutBeforeEmpty() =
+  ## A span that ends inside an SOP before an empty body is cut data, in one part and between two,
+  ## with an empty packet and a filled one behind it. An empty packet with no marker at the end of
+  ## the data is whole. An FF alone is not a marker `skipSop` can judge, so a cut of one byte stays
+  ## `j2Ok` when every packet behind is empty, and that byte is left for whoever comes next.
+  ## Seen to fail: `startBody` turned `skipSop`'s `j2CutData` into `j2Ok` before an empty body.
+  let marker = sop(0)
+  for item in [(2, Empty & Empty), (3, Empty & Empty & Two)]:
+    let
+      layers = item[0]
+      headers = item[1]
+      filled = layers == 3
+    for kept in 1 .. 5:
+      let want = if kept == 1 and not filled: j2Ok else: j2CutData
+      let one = made(headers, marker[0 ..< kept], layers, sop = true).read()
+      doAssert one.status == want,
+        "one part, " & $kept & " of " & $layers & ": " & $one.status
+      var split = made(headers, marker, layers, sop = true)
+      split.spans = @[span(0, kept), span(kept, marker.len - kept)]
+      let two = split.read()
+      doAssert two.status == want,
+        "between two, " & $kept & " of " & $layers & ": " & $two.status
+  let bare = made(Empty, @[], 1, sop = true).read()
+  doAssert bare.status == j2Ok and bare.past == 0, $bare.status
+
 proc markersOfOthers() =
   ## T.800 A.8.1: a packet can lack its SOP. When it has no body either, the next marker is that of
   ## a packet behind it.
@@ -276,6 +302,7 @@ for file in [
 cutHeaders()
 cutData()
 partsWithoutData()
+cutBeforeEmpty()
 markersOfOthers()
 hugeLengths()
 packetsOfNoVolume()
