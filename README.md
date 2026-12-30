@@ -3,11 +3,11 @@
 Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your Nim program.
 
 - Plain Nim. The standard library is the only dependency, so there is no C library to install.
-- Whole pictures decode faster than with OpenJPEG on the measured lossless and lossy files, with
-  Nim's runtime checks on. See [How fast](#how-fast).
-- Read a file into packed RGB or RGBA in one call.
-- Decode a region, or a preview by its longer side with `atLeast`, without first making the whole
-  picture.
+- With Nim's runtime checks on, whole-picture decoding took about four fifths of OpenJPEG's time
+  on the measured lossless files and two thirds on the lossy files compressed ten to one. See
+  [How fast](#how-fast).
+- Read a file into packed RGB or RGBA in one call. Decode a region or a preview sized by its
+  longer side (`atLeast`) without first decoding the whole picture.
 - Decodes all 23 of the standard's own Part 1 test pictures (ITU-T T.803) within its class 1
   tolerances, 15 of them exactly. GitHub [checks this](.github/workflows/conformance.yml) every
   week.
