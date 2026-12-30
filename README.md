@@ -1,16 +1,13 @@
 # nimJPEG2000io
 
-A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be trusted.
+Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your Nim program.
 
-Use it when a Nim program gets a JPEG 2000 file from somewhere else, such as a scan or a picture out of a PDF.
-
-- No C library and no package to add: the standard library only.
-- No call raises, on any input. A result has a status, and `describe` puts it into a sentence.
-- Size, samples, memory and work have limits, which you can set. A file cannot claim its way past them.
-- Decodes a region, or a size reduced by powers of two, without first making the whole picture.
-- Reports the palette entry count in `info.paletteEntries` so previews can avoid averaging palette indices.
-
-It does not write JPEG 2000, and it decodes only part of the standard so far: see below.
+- Plain Nim. The standard library is the only dependency, so there is no C library to install.
+- For untrusted files, set limits on image size, samples, decoder memory and work. The decoder
+  returns a status you can read with `describe`. See [decoding untrusted files](docs/guide/untrusted.md).
+- Decode a region or a smaller preview without first making the whole picture.
+- Whole-image decoding beat OpenJPEG on the measured lossless and lossy files with Nim's
+  runtime checks enabled. See [the benchmark](#how-fast).
 
 ## Install
 
@@ -46,9 +43,8 @@ echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"
 # tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43 pixels in 7869 bytes
 ```
 
-Build with `-d:release`: a debug build takes about seven times as long. On a processor with AVX2 (Intel since
-2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` is faster still, but takes out Nim's own
-checks, which are a second net for files you do not trust.
+Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor that supports x86-64-v3,
+add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
 
 [Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
 
@@ -68,7 +64,7 @@ checks, which are a second net for files you do not trust.
 - Every code-block style of Part 1: BYPASS, RESET, TERMALL, vertically causal contexts, predictable
   termination and segmentation symbols, alone or together.
 - Components at different spacings, as colour at half size (4:2:0, 4:2:2): each sample is repeated over its
-  pixels, not smoothed. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
+  pixels. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
 - Palettes, components mapped to channels, colours in another order than R, G, B, and opacity, straight or
   premultiplied. The channels come out as the file has them, nothing moved or blended, and `info.channels`
@@ -79,25 +75,29 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-Changes of packet order (POC) are refused, along with regions of interest,
-packed packet headers, High-throughput (Part 15), and the extensions of Part 2.
+The decoder refuses changes of packet order (POC), Maxshift regions of interest with a nonzero shift,
+packed packet headers, mixed wavelets within a tile, Part 2 coding extensions, Motion JPEG 2000
+(Part 3), High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
 
-A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
+`peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
+for writing JPEG 2000 and other operations outside the decoder's scope.
 
 ## How fast
 
+On this picture, a whole decode with `-d:release` and Nim's runtime checks enabled takes about four
+fifths of OpenJPEG's time for lossless 5/3 and two thirds for lossy 9/7 compressed ten to one.
+
 | 2048 x 2048 RGB, user time | 5/3: here | 5/3: OpenJPEG | 9/7: here | 9/7: OpenJPEG | memory here |
 |---|---|---|---|---|---|
-| whole picture | 1748 ms | 1151 ms | 499 ms | 494 ms | 235 MB |
-| 64 x 64 region | 87 ms | 48 ms | 34 ms | 22 ms | 0.5 MB |
-| `reduce` 3 (256 x 256) | 30 ms | 20 ms | 27 ms | 18 ms | 3.7 MB |
+| whole picture | 941 ms | 1156 ms | 335 ms | 488 ms | 235 MB |
+| 64 x 64 region | 46 ms | 50 ms | 25 ms | 26 ms | 0.5 MB |
+| `reduce` 3 (256 x 256) | 15 ms | 21 ms | 16 ms | 20 ms | 3.7 MB |
 
-Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger` for `-d:release`, the whole pictures took
-1458 and 435 ms. A time is that of a whole program, which reads the file and writes a PPM. The memory leaves
-out the file and the caller's buffer. A picture in tiles takes the memory of its largest tile: this one in 64
-tiles of 256 x 256 needs 3.8 MB, in about the same time. The 9/7 file is compressed ten to one; lossless and
-lightly compressed files cost more here than in OpenJPEG. One thread, Ryzen 9 3950X under load, 2026-12-25,
-Nim 2.4.4, GCC 12.2, OpenJPEG 2.5.0. [How it is measured](tools/bench.nim).
+Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger`, whole decodes took 927 ms (5/3)
+and 306 ms (9/7). Each time is the best of seven runs and includes reading the file and writing
+a PPM. Memory is the smallest accepted `maxBytes`, excluding the file and the caller's buffer.
+Measured on 2026-12-30 at commit `7cacc89`, on one thread of a Ryzen 9 3950X under load, using
+Nim 2.4.4, GCC 12.2 and OpenJPEG 2.5.0. [Benchmark source](tools/bench.nim).
 
 ## Documentation
 
