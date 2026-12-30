@@ -502,7 +502,7 @@ Reports the outcome and the image information obtained.
 func `$`(info: J2kInfo): string
 ```
 
-Summarizes the wrapper, dimensions, output channels and declared colour space on one line. Pixels asked for as RGB or RGBA are named so, and "from" stands before a colour space that they were converted from. Uses the source dimensions when the output rectangle is unavailable.
+Summarizes the wrapper, dimensions, output channels and declared colour space on one line. When a request for RGB or RGBA succeeds, its pixels are named so, and "from" stands before a colour space that they were converted from. A refused one still describes the file's pixels. Uses the source dimensions when the output rectangle is unavailable.
 
 Raises nothing.
 
