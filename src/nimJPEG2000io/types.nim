@@ -28,8 +28,6 @@ type
     ## Feature named when a decoder cannot handle it.
     ## No public call returns `j2fDisplayChannels` yet.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
-    # Coding style and progression (T.800 A.6.1 and A.6.6).
-    j2fPoc = "packet order changes (POC)"
     # Functional and pointer marker segments (T.800 A.6 and A.7).
     j2fCoc = "component-specific coding styles (COC)"
     j2fRgn = "regions of interest encoded with Maxshift (RGN)"

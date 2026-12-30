@@ -32,16 +32,21 @@ func clip(extent: Extent, size: int64): Extent =
   let first = clamp(extent.first, 0, size)
   Extent(first: first, past: clamp(extent.past, first, size))
 
+func clip*(
+    bounds: PacketBounds, layers, resolutions, components: int64
+): PacketBounds {.raises: [].} =
+  ## The part of `bounds` that lies in a tile of so many layers, resolutions and components.
+  PacketBounds(
+    layers: clip(bounds.layers, layers),
+    resolutions: clip(bounds.resolutions, resolutions),
+    components: clip(bounds.components, components),
+  )
+
 func startWithin*(progression: var Progression, bounds: PacketBounds) {.raises: [].} =
   ## Starts again at the first packet within `bounds`, whatever the bounds were before.
   ## What lies outside the tile has no packets. Packets given before are given again.
-  ## A progression order change (T.800 B.12.2) is more than new bounds: it also names an order
-  ## and starts each precinct at its own next layer.
-  var clipped = PacketBounds(
-    layers: clip(bounds.layers, progression.layers),
-    resolutions: clip(bounds.resolutions, progression.rows),
-    components: clip(bounds.components, progression.components),
-  )
+  var clipped =
+    bounds.clip(progression.layers, progression.rows, progression.components)
   if clipped.resolutions.first == clipped.resolutions.past or
       clipped.components.first == clipped.components.past:
     # Without an entry to look at there is no layer to walk.
@@ -53,6 +58,14 @@ func startWithin*(progression: var Progression, bounds: PacketBounds) {.raises: 
     component: clipped.components.first,
   )
   progression.populated = false
+
+func startWithin*(
+    progression: var Progression, order: ProgressionOrder, bounds: PacketBounds
+) {.raises: [].} =
+  ## Starts again within `bounds` as above, and in `order` from now on, which is LRCP or RLCP. The
+  ## table of either serves both when it has a row for every resolution within the bounds.
+  progression.order = order
+  progression.startWithin(bounds)
 
 proc prepareCounts*(
     order: ProgressionOrder, slots, levels: int, budget: var Budget

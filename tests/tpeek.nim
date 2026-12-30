@@ -268,11 +268,11 @@ proc orderOfFaults() =
     j2UnsupportedFeature, j2fPart2AnnexB, options = J2kOptions(reduce: 9)
   )
   doAssert r.marker == 0xFF70
-  # So does a change of the packet order come before a reduction and what the pixels refuse,
-  # but the tiles that it is refused with know no marker.
-  let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
-  let changed = siz(1, 9, @[Deep, Deep]) & poc & Quant & Coding & Tile
-  let c = changed.expect(j2UnsupportedFeature, j2fPoc, options = J2kOptions(reduce: 9))
+  # So does a region of interest come before a reduction and what the pixels refuse, but the
+  # tiles that it is refused with know no marker.
+  let rgn = "\xFF\x5E\x00\x05\x00\x00\x07"
+  let shifted = siz(1, 9, @[Deep, Deep]) & rgn & Quant & Coding & Tile
+  let c = shifted.expect(j2UnsupportedFeature, j2fRgn, options = J2kOptions(reduce: 9))
   doAssert c.marker == 0
   # The settings of a single component are read, and stand in nobody's way.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"

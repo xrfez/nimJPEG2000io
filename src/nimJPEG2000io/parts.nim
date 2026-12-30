@@ -618,9 +618,9 @@ proc readParts*(
   ## the same span, with the first SOT reached. The COD, COC, QCD, QCC, RGN and POC of a tile go to
   ## `styles.tiles`, which is filled anew in ascending order of tile; `styles.main` stays. The
   ## changes of the packet order that later parts of a tile bring stand behind those of its first;
-  ## those of a later part that is unusable are not kept. Neither they nor a region of interest are
-  ## refused here: `resolve` tells them, and `tileComponent` refuses them. The same goes for packet
-  ## headers that stand apart: `styles.packed` is filled anew with those of the usable parts, from
+  ## those of a later part that is unusable are not kept. A region of interest is not refused here:
+  ## `resolve` tells it, and `tileComponent` refuses it. The same goes for packet headers that stand
+  ## apart: `styles.packed` is filled anew with those of the usable parts, from
   ## `styles.ppm`, which `readMainHeader` filled and which stays, or from the PPT of the parts.
   ##
   ## `index.decodable` tells which tiles can be decoded, whatever the status is, and

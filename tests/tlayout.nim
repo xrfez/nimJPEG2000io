@@ -12,7 +12,7 @@
 ## and `testPixels` also with its reduction left out.
 ## The test of regions of interest was seen to fail without the refusal of a shift, without that of
 ## a style of Part 2, and with a region without a shift refused. That of the other refusals was
-## seen to fail without the one of a change of the packet order.
+## seen to fail without the one of packet headers in tile-parts.
 ## The test of a hand-built reduction was seen to fail with that check of `tileComponent` removed.
 ## `testBetweenSamples`, `testSpacings` and `testRandomWindows` were seen to fail with the window cut
 ## from the samples that stand in the region, which lacks the one before it, and the last also with
@@ -820,11 +820,11 @@ proc testRefusals() =
   var tiles = oneTile(image)
   tiles.tileWidth = 8
   checkRefused(oneTile(image), styled(coding(1, wavePart2)), j2fPart2AnnexA)
-  # A change of the packet order refuses the tiles it is for, and comes before the others.
+  # A change of the packet order refuses nothing.
   var changed = styled(coding(1, wavePart2))
   changed.main.changes = @[OrderChange()]
-  checkRefused(oneTile(image), changed, j2fPoc)
-  # Packet headers that stand apart come before that: those in the main header are for every
+  checkRefused(oneTile(image), changed, j2fPart2AnnexA)
+  # Packet headers that stand apart come before the others: those in the main header are for every
   # tile, the others for the tiles that have some.
   changed.packed = @[PackedSpan(span: Span(len: 1))]
   checkRefused(oneTile(image), changed, j2fPpt)
@@ -842,10 +842,7 @@ proc testRefusals() =
       feature: J2kFeature
     let got =
       wholeOf(tiles).tileComponent(tiles, ofOneTile, tile, 0, budget, tc, feature)
-    if tile == 0:
-      doAssert got == j2Ok, "another tile's change"
-    else:
-      doAssert got == j2UnsupportedFeature and feature == j2fPoc
+    doAssert got == j2Ok and tc.style.hasChanges == (tile == 1), "a change for one tile"
   var apart = styles
   apart.packed = @[PackedSpan(id: 1, span: Span(len: 1))]
   for tile in 0 .. 1:

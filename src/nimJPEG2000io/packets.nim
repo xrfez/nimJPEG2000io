@@ -61,8 +61,7 @@ type
     ## before the new one is built. With several layers the states of all precincts live side
     ## by side to the end of the tile, and the next tile starts without any.
     precinct: PrecinctState ## The precinct at hand of a tile with one layer.
-    precincts: seq[PrecinctState]
-      ## Of a tile with several layers, as `Walk.starts` tells.
+    precincts: seq[PrecinctState] ## Of a tile with several layers, as `placeOf` tells.
     hand: Hand
 
   PacketPlace* = object ## A place between two packets of a tile.
@@ -553,14 +552,13 @@ proc readPacket(
     past = cursor.position
 
 func stateOf(
-    scratch: var PacketScratch, walk: Walk, key: PacketKey, components: int
+    scratch: var PacketScratch, walk: Walk, key: PacketKey
 ): var PrecinctState =
   ## The state of the precinct that a packet belongs to.
-  if walk.starts.len == 0:
-    result = scratch.precinct
+  if scratch.precincts.len > 0:
+    result = scratch.precincts[walk.placeOf(key)]
   else:
-    let first = walk.starts[int(key.resolution) * components + int(key.component)]
-    result = scratch.precincts[int(first + key.precinct)]
+    result = scratch.precinct
 
 func moveOn(spans: openArray[Span], place: var PacketPlace, limit: var int64) =
   ## Leaves a span that is used up for the next one that has bytes, or for the last one, and
@@ -574,6 +572,7 @@ proc walkPackets(
     data: openArray[byte],
     spans: openArray[Span],
     components: openArray[TileComponent],
+    changes: openArray[OrderChange],
     budget: var Budget,
     scratch: var PacketScratch,
     blocks: var TileBlocks,
@@ -589,21 +588,19 @@ proc walkPackets(
     key: PacketKey
     done = false
     packets = 0'i64 # Those read, so the number of the next one.
-  result = startWalk(components, budget, scratch.hand.questions, walk)
+  result = startWalk(components, changes, budget, scratch.hand.questions, walk)
   while result == j2Ok and not done:
-    result = walk.next(budget, key, done)
+    result = walk.next(budget, scratch.hand.questions, key, done)
     if result == j2Ok and not done:
-      if place.offset == limit:
-        spans.moveOn(place, limit)
-      let rest = Span(offset: place.offset, len: limit - place.offset)
+      spans.moveOn(place, limit)
       result = readPacket(
         data,
-        rest,
+        Span(offset: place.offset, len: limit - place.offset),
         components[int(key.component)],
         key,
         packets,
         budget,
-        scratch.stateOf(walk, key, components.len),
+        scratch.stateOf(walk, key),
         scratch.hand,
         blocks,
         place.offset,
@@ -615,6 +612,10 @@ proc walkPackets(
         result = scratch.hand.questions.askWhenDue(
           budget, anyway = packets mod PacketsPerQuestion == 0
         )
+  if result == j2Ok and walk.lacksPackets:
+    spans.moveOn(place, limit)
+    if place.offset < limit:
+      result = j2BadPacket # Of an order that the headers do not tell.
 
 func charged(blocks: TileBlocks): int64 =
   ## All that `release` gives back.
@@ -694,18 +695,17 @@ proc readPackets*(
     blocks: var TileBlocks,
     past: var PacketPlace,
     feature: var J2kFeature,
+    changes: openArray[OrderChange] = [],
 ): J2kStatus {.raises: [].} =
   ## Reads the packets of a tile and fills `blocks` anew. `components` are all of the tile, in
   ## codestream order. `spans` hold the packets with their headers: what follows the SOD marker
   ## in each tile-part of the tile, in the order of the parts. Some may be empty. Parts divide
-  ## between two packets (T.800 B.11), so each packet has to end in the span it starts in, and
-  ## the next one starts where the next span does when that span is used up.
+  ## between two packets (T.800 B.11), so each packet has to end in the span it starts in.
   ##
   ## A block gets what each layer brings of it, joined by `join`: a span a layer, or in a style of
   ## `severalSegments` one for each piece of a segment that has bytes.
-  ## In LRCP order, the layers before the last are read whole, and the last stops at the highest
-  ## resolution a component wants. In RLCP and RPCL, all layers stop at that resolution.
-  ## In PCRL and CPRL, every packet of the tile is read.
+  ## `startWalk` tells which packets are read in each order, and with `changes`, from `changesOf`.
+  ## Those that no volume holds are not missed, but bytes in their place are `j2BadPacket`.
   ##
   ## `stop` is asked, unless it is nil, each time that `WorkPerQuestion` more units of work are
   ## done, during setup of any position order, between packets, inside packets with many blocks,
@@ -716,9 +716,8 @@ proc readPackets*(
   ##
   ## `past` is the place after the last packet that was read as a whole, in the span of that
   ## packet, and the start of the first span when there is none. An SOP behind it is no part of
-  ## it. It is not the end of the tile when packets were left unread: the lengths of the
-  ## tile-parts give that. The bytes from `past` on are not looked at after a success, so data
-  ## that ends there or later is `j2Ok`, whether or not the file was cut.
+  ## it, nor are packets left unread. The bytes from `past` on are not looked at after a
+  ## success, so data that ends there or later is `j2Ok`, whether or not the file was cut.
   ##
   ## Charges, before the first packet, the list of blocks and the tables and any heap of the order;
   ## trees and states as they are built; and, as they come, the spans and, in a style of
@@ -779,13 +778,14 @@ proc readPackets*(
     past = PacketPlace()
     if spans.len > 0:
       past.offset = spans[0].offset
-    result = countPackets(components, counts, feature)
+    result = countPackets(components, counts, feature, changes)
   if result == j2Ok:
     result = scratch.fit(blocks, counts, budget)
   if result == j2Ok:
     result = budget.charge(costMemory, counts.table)
     if result == j2Ok:
-      result =
-        walkPackets(data, spans, components, budget, scratch, blocks, past, feature)
+      result = walkPackets(
+        data, spans, components, changes, budget, scratch, blocks, past, feature
+      )
       discard budget.releaseMemory(counts.table) # Charged just above.
   scratch.hand.questions = Questions() # The callback is not kept beyond the call.

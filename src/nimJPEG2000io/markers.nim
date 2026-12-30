@@ -372,8 +372,8 @@ proc readMainHeader*(
   ## is empty or valid. The memory of its components stays charged to the budget whenever the
   ## canvas is filled, on success and on failure alike. So does that of the lists of `styles.main`
   ## and of `styles.ppm`, until the `release` of each returns it.
-  ## A region of interest (RGN), a change of the packet order (POC) and packed packet headers
-  ## (PPM) are read and not refused here: `resolve` tells them, and `plan` refuses them.
+  ## A region of interest (RGN) and packed packet headers (PPM) are read and not refused here:
+  ## `resolve` tells them, and `tileComponent` refuses them.
   ## The places of CAP and PRF right after SIZ (T.800 A.5.2 and A.5.3) are not enforced, but for
   ## CAP before COD, COC, QCD and QCC: what CAP signals changes how those are read, while no
   ## other reading here depends on either place.

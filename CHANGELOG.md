@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Pictures whose packets change their order within a tile (POC) decode, with the change in the main header or in
+  those of tile-parts. A reduced read consumes all packets of each such tile. `j2fPoc` is gone from `J2kFeature`.
+
 ## 0.2.0 - 2026-12-30
 
 Open more JPEG 2000 images, including tiled scans, images with palettes or opacity, and samples up to

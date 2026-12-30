@@ -1,10 +1,11 @@
 ## Reads files as far as the packets of their tiles, and those packets with `readPackets`, for
-## tpackets.nim and tpacketpictures.nim.
+## the tests of packets, and takes a tile apart into its packets.
 
 import std/assertions
 import
   nimJPEG2000io/[
-    budget, coding, grid, jp2, layout, markers, packets, parts, segments, tables, types
+    budget, changes, coding, grid, jp2, layout, markers, packets, parts, segments,
+    tables, types,
   ]
 
 const Ample = 1'i64 shl 40
@@ -14,6 +15,7 @@ type
     components*: seq[TileComponent]
     data*: seq[byte]
     spans*: seq[Span] ## One for each tile-part.
+    changes*: seq[OrderChange] ## Of the order of its packets.
 
   Opening* = object ## The tiles of a file, or the features that refuse it by name.
     tiles*: seq[Tile]
@@ -25,6 +27,10 @@ type
     past*: int64 ## The offset in the data. -1 when it was left as it is.
     inSpan*: int ## The span it lies in.
     blocks*: TileBlocks
+
+  Bounds* = object ## A packet in the data.
+    span*: int ## The tile-part it lies in.
+    first*, body*, past*: int64
 
   Piece* = object ## A block and its bytes, for comparing two readings.
     component*, resolution*, planes*, zeroPlanes*, passes*: int
@@ -111,6 +117,7 @@ proc tilesOf*(file: openArray[byte], options = J2kOptions(), name = ""): Opening
           components:
             planned(canvas, styles, result.refused, options, int64(tile.tile), name),
           data: @file,
+          changes: styles.changesOf(tile.tile),
         )
         for part in index.partsOf(tile.tile):
           stream.spans.add part.data
@@ -129,7 +136,7 @@ proc read*(tile: Tile, budget: var Budget): Outcome =
     past = PacketPlace(offset: -1)
   result.status = readPackets(
     tile.data, tile.spans, tile.components, nil, budget, scratch, result.blocks, past,
-    result.feature,
+    result.feature, tile.changes,
   )
   result.past = past.offset
   result.inSpan = past.span
@@ -156,3 +163,44 @@ func pieces*(blocks: TileBlocks): seq[Piece] =
 func size*(piece: Piece): int64 =
   for part in piece.spans:
     result += part.len
+
+proc bounds*(tile: Tile): seq[Bounds] =
+  ## The packets of a tile without markers. The place told for a tile that lacks its last byte is
+  ## the end of the packet before.
+  let whole = tile.read()
+  doAssert whole.status == j2Ok
+  var bodies: seq[int64]
+  for piece in whole.blocks.pieces:
+    for span in piece.spans:
+      bodies.add span.offset
+  var cut = tile
+  while cut.spans.len > 0:
+    let last = cut.spans[^1]
+    if last.len == 0:
+      cut.spans.setLen(cut.spans.len - 1)
+    else:
+      dec cut.spans[^1].len
+      let
+        got = cut.read()
+        past = last.offset + last.len
+        first = if got.inSpan == cut.spans.high: got.past else: last.offset
+      doAssert got.status == j2CutData
+      var body = past
+      for at in bodies:
+        if at in first ..< past:
+          body = min(body, at)
+      result.insert(
+        Bounds(span: cut.spans.high, first: first, body: body, past: past), 0
+      )
+      cut.spans[^1].len = first - last.offset
+
+func contents*(tile: Tile, got: Outcome): seq[(Piece, seq[byte])] =
+  ## The blocks with their bytes in place of where these lie.
+  for piece in got.blocks.pieces:
+    var
+      bytes: seq[byte]
+      plain = piece
+    for i, span in piece.spans:
+      bytes.add tile.data[int(span.offset) ..< int(span.offset + span.len)]
+      plain.spans[i].offset = 0
+    result.add (plain, bytes)

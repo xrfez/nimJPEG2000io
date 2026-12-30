@@ -103,7 +103,6 @@ Outcome of a JPEG 2000 operation.
 ```nim fragment
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
-  j2fPoc = "packet order changes (POC)",
   j2fCoc = "component-specific coding styles (COC)",
   j2fRgn = "regions of interest encoded with Maxshift (RGN)",
   j2fPpm = "packed packet headers in the main header (PPM)",

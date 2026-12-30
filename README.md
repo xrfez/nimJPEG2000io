@@ -54,8 +54,8 @@ Build with `-d:release` for speed with Nim's runtime checks enabled. On a proces
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
 - Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP, RLCP, RPCL,
-  PCRL or CPRL order. Any number of quality layers, precincts of any size, and the markers SOP and EPH
-  between the packets.
+  PCRL or CPRL order, which can change within a tile (POC). Any number of quality layers, precincts of any
+  size, and the markers SOP and EPH between the packets.
 - When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
   is zero wherever its samples would appear if another tile can be decoded.
 - Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
@@ -76,9 +76,9 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-The decoder refuses changes of packet order (POC), Maxshift regions of interest with a nonzero shift,
-packed packet headers, mixed wavelets within a tile, Part 2 coding extensions, Motion JPEG 2000
-(Part 3), High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
+The decoder refuses Maxshift regions of interest with a nonzero shift, packed packet headers, mixed
+wavelets within a tile, Part 2 coding extensions, Motion JPEG 2000 (Part 3), High-throughput JPEG 2000
+(Part 15), and JPX files outside the first-picture subset above.
 
 `peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
 for writing JPEG 2000 and other operations outside the decoder's scope.

@@ -4,8 +4,8 @@
 
 import
   ./[
-    budget, channels, coding, grid, layout, output, packets, parts, passes, pixels,
-    quant, segments, synthesis, tables, tile, types,
+    budget, changes, channels, coding, grid, layout, output, packets, parts, passes,
+    pixels, quant, segments, synthesis, tables, tile, types,
   ]
 
 export StopAsked
@@ -269,6 +269,7 @@ proc decodeTile(
           work.blocks,
           past,
           feature,
+          styles.changesOf(uint16(tile)),
         )
         if step == j2CutData and index.hasEoc:
           # T.800 B.11 allows a tile's last part to omit packet bytes. EOC rules out partCut.

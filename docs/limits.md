@@ -38,6 +38,11 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   need 88 bytes of position tables and heap per component and visited resolution, plus 8 bytes
   per component and visited resolution slot for the precinct state offsets when there are several layers.
   Setup and advancing the heap count toward `maxWork`.
+- **Change of packet order** (POC): a tile can give its packets in several volumes, each with an order of its
+  own and limits for layers, resolutions and components. A volume brings what those before it left out. Such a
+  tile is read to its end at every output size, with 2 more bytes for each precinct. Packets that a volume
+  passes over count toward `maxWork`. Packets that no volume holds are not in the file: the tile lacks their detail,
+  with the status `j2Ok`. When bytes of the tile are left behind the last volume, the status is `j2BadPacket`.
 - **SOP and EPH**: markers that a file can have before each packet and behind each packet header. They are read
   and checked, but a damaged tile is not taken up again at the next one: it ends at the fault.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most

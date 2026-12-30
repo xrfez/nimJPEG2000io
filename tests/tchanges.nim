@@ -1,5 +1,6 @@
 ## Reads the changes of the packet order, POC, from single segments, from the main header and from
-## the parts of tiles, and follows each to its refusal.
+## the parts of tiles, and follows each to the tile whose packets it orders. tpacketchanges.nim
+## reads the packets.
 ## Without changes.nim the import fails. Each of these was taken out alone, and a test here failed.
 ## In changes.nim: every check of a field and of the length, the 256 that a zero stands for, the
 ## refusal of a second POC and of a budget without the memory, the main header's volumes for a
@@ -8,7 +9,7 @@
 ## an unusable part and of those behind it are dropped; the charge of the volumes a later part adds
 ## and the release of its own; and the settings of a tile that has nothing but a POC. In coding.nim:
 ## that `resolve` tells the changes, and that `reserve` gives back the room it had, not only that of
-## its entries. In layout.nim: their refusal.
+## its entries. In tile.nim: the work for the volumes of each tile.
 
 import std/[assertions, sequtils]
 import nimJPEG2000io
@@ -268,15 +269,6 @@ proc hasChanges(h: var Headers, tile: int): bool =
   doAssert resolve(h.styles, uint16(tile), 0, h.budget, style) == j2Ok
   style.hasChanges
 
-proc refusal(h: var Headers, tile: int): J2kFeature =
-  ## What refuses the tile on the way to its packets, `j2fUnspecified` for nothing.
-  var tc: TileComponent
-  let whole = h.canvas.image
-  let wanted = Plan(region: whole, output: whole, pixelSpacing: 1)
-  let status = wanted.tileComponent(h.canvas, h.styles, tile, 0, h.budget, tc, result)
-  doAssert status == (if result == j2fUnspecified: j2Ok else: j2UnsupportedFeature),
-    $status
-
 block mainAndTile:
   # T.800 A.6.6: the POC of a tile beats that of the main header, and either beats any COD.
   for present in 0 .. 7:
@@ -308,8 +300,6 @@ block mainAndTile:
     for (tile, wanted) in {0: ofMain, 1: ofTile}:
       doAssert h.styles.changesOf(uint16(tile)).layers == wanted, message
       doAssert h.hasChanges(tile) == (wanted.len > 0), message
-      doAssert h.refusal(tile) == (if wanted.len > 0: j2fPoc else: j2fUnspecified),
-        message
     h.close()
 
 block widths:
@@ -558,15 +548,15 @@ block pictures:
     let got = h.styles.changesOf(0)
     doAssert got == wanted[0][1], name & ": " & $got
     doAssert got.mapIt(it.progression) == orders, name
-    doAssert h.refusal(0) == j2fPoc, name
+    doAssert h.hasChanges(0), name
     for other in 1 ..< h.index.tiles.len:
       # Only the first tile of rgb53poc2 changes its order.
       doAssert h.styles.changesOf(uint16(other)).len == 0, name
-      doAssert h.refusal(other) == j2fUnspecified, name
+      doAssert not h.hasChanges(other), name
     h.close()
 
 block peeks:
-  # A peek refuses a POC wherever it stands, also beside damage and cuts.
+  # A peek takes a POC wherever it stands, and tells the damage and the cuts beside it.
   let own = poc(layersTo(1))
   let tile = part(0, 0, 1, @[0'u8], own)
   let turns = part(0, 0, 2, header = own) & part(0, 1, 2, header = own)
@@ -581,31 +571,56 @@ block peeks:
   let unknown = segment(0xFF52, @[0'u8, 5, 0, 1, 0, 1, 4, 4, 0, 1])
   doAssert peekJ2k(picture(1, unknown, plain)).status == j2BadHeader
   for cod in [rpcl, cprl]:
-    doAssert peekJ2k(picture(1, own & cod, plain)).feature == j2fPoc
-  for data in [
-    picture(1, own & SmallCod, plain),
-    picture(1, SmallCod & own, plain),
-    picture(1, own & SmallCod, tile),
-    picture(1, SmallCod, tile),
-    picture(1, SmallCod, turns),
-    picture(1, own & SmallCod, plain)[0 .. ^4],
-    picture(1, SmallCod, part(0, 0, 2, header = own) & part(0, 1, 2, header = BadCod)),
-    picture(1, own & SmallCod, part(0, 0, 1, header = BadCod)),
-    picture(1, own & SmallCod, part(0, 0, 1, header = Cod)),
-    picture(1, SmallCod, part(0, 0, 1, header = Cod & own)),
-  ]:
-    for options in [J2kOptions(), J2kOptions(reduce: 1), J2kOptions(reduce: 9)]:
+    doAssert peekJ2k(picture(1, own & cod, plain)).ok
+  for (data, status) in {
+    picture(1, own & SmallCod, plain): j2Ok,
+    picture(1, SmallCod & own, plain): j2Ok,
+    picture(1, own & SmallCod, tile): j2Ok,
+    picture(1, SmallCod, tile): j2Ok,
+    picture(1, SmallCod, turns): j2Ok,
+    picture(1, own & SmallCod, plain)[0 .. ^4]: j2CutData,
+    picture(1, SmallCod, part(0, 0, 2, header = own) & part(0, 1, 2, header = BadCod)):
+      j2BadHeader,
+    picture(1, own & SmallCod, part(0, 0, 1, header = BadCod)): j2BadHeader,
+    picture(1, own & SmallCod, part(0, 0, 1, header = Cod)): j2Ok,
+    picture(1, SmallCod, part(0, 0, 1, header = Cod & own)): j2Ok,
+  }:
+    for options in [J2kOptions(), J2kOptions(reduce: 1)]:
       let peek = peekJ2k(data, options)
-      doAssert (peek.status, peek.feature) == (j2UnsupportedFeature, j2fPoc),
-        peek.describe
+      doAssert peek.status == status, peek.describe
+    doAssert not peekJ2k(data, J2kOptions(reduce: 9)).ok
   # The first part of the tile has none.
   let late = part(0, 0, 2) & part(0, 1, 2, header = own)
   let peek = peekJ2k(picture(1, Cod, late))
   doAssert peek.status != j2Ok
   # Without the memory or the work for the volumes no picture is called sound.
-  for data in [picture(1, own & Cod, plain), picture(1, Cod, tile)]:
-    for limit in 1'i64 .. 3000:
-      doAssert peekJ2k(data, J2kOptions(maxBytes: limit)).status in
-        {j2LimitReached, j2UnsupportedFeature}
-      doAssert peekJ2k(data, J2kOptions(maxWork: limit)).status in
-        {j2LimitReached, j2UnsupportedFeature}
+  proc least(data: seq[byte], ofWork: bool): int64 =
+    result = 1
+    while true:
+      let options =
+        if ofWork:
+          J2kOptions(maxWork: result)
+        else:
+          J2kOptions(maxBytes: result)
+      let status = peekJ2k(data, options).status
+      if status == j2Ok:
+        break
+      doAssert status == j2LimitReached
+      inc result
+
+  for ofWork in [false, true]:
+    let without = least(picture(1, SmallCod, plain), ofWork)
+    for data in [picture(1, own & SmallCod, plain), picture(1, SmallCod, tile)]:
+      doAssert least(data, ofWork) > without
+
+block volumesOfManyTiles:
+  # Each tile has the volumes of the main header looked through.
+  const Tiles = 300
+  let main = poc(newSeqWith(MostVolumes, layersTo(1))) & SmallCod
+  var parts: seq[byte]
+  for tile in 0 ..< Tiles:
+    parts.add part(tile, 0, 1, @[0'u8])
+  let data = picture(Tiles, main, parts)
+  doAssert peekJ2k(data).ok
+  doAssert peekJ2k(data, J2kOptions(maxWork: Tiles * MostVolumes)).status ==
+    j2LimitReached

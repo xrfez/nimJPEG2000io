@@ -32,17 +32,21 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
 - `order.nim` walks the precinct count table lazily in LRCP or RLCP order. Both use the same linked
   runs of empty entries. In RLCP each resolution row repeats for every layer and an empty row is
-  passed once.
+  passed once. A walk can start again within bounds, and in the other order.
 - `positionorder.nim` merges the raster of precinct positions for each component and resolution in
   RPCL, PCRL or CPRL order. A binary heap holds the next precinct of each nonempty raster and
   compares heads by (resolution, y, x, component) for RPCL, (y, x, component, resolution) for PCRL,
   and (component, y, x, resolution) for CPRL.
   It advances after the precinct's last layer. The walk charges for setup, each packet and each advance.
+  It can start again within bounds and in another of these orders, with the rasters it has.
 - `packetcounts.nim` tells what the codestream's headers say of a tile's packets before one is read: the blocks and bit-planes of a precinct, the memory that reading takes, and what is refused. It also declares the records of what is known of a block, a band and a precinct, because it counts their sizes; `packets.nim` fills them. All of it follows from the headers alone, so it sees no byte of a packet, allocates nothing and never imports `packets.nim`.
 - `packetwalk.nim` selects the tile's walk and maps each resolution and component to its first
   precinct state for a tile with several layers. An LRCP walk can stop early in its last layer.
   RLCP and RPCL walks end after all layers of the highest wanted resolution. PCRL and CPRL walk
   every resolution in the tile at every output size.
+  It also walks a tile whose packets change their order: the volumes that `changes.nim` gives, one after the
+  other, each by `order.nim` or `positionorder.nim` within its bounds. The next layer of each precinct tells
+  which packets an earlier volume gave; those are passed over.
 - `packetmarkers.nim` steps over the markers among the packets, SOP before one and EPH behind its header, and
   checks that they are those of the packet at hand.
 - `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes for a
@@ -56,7 +60,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
   precincts and blocks it needs. It gives the precinct positions of any resolution of a tile-component on the reference grid.
-  It refuses a tile whose packet headers stand apart from its packets or whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
+  It refuses a tile whose packet headers stand apart from its packets, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told. One 64-bit word holds the significance and the signs of a column of four rows and of the samples around it. Each pass asks it for the set of rows that have work and visits only these. The three passes, and in `mq.nim` the two routines that bring in bytes and shift the registers, run without the compiler's checks in every build: `decodeBlock` first refuses each block and each `Coeff` that could lead an index or a shift out of range, and the comments beside the passes say what holds each one.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
