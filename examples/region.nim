@@ -1,4 +1,4 @@
-# nim r --path:src examples/region.nim tests/fixtures/example-preview.jp2
+# nim r region.nim photo.jp2
 ## Decodes a 24 by 16 RGB region starting at (20, 10) relative to the image origin.
 
 import std/cmdline

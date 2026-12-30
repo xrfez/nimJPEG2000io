@@ -1,4 +1,4 @@
-# nim r --path:src examples/memory.nim tests/fixtures/rgb53.jp2
+# nim r memory.nim photo.jp2
 ## Decodes bytes already in memory, such as the body of a download, into packed RGB.
 
 import std/cmdline

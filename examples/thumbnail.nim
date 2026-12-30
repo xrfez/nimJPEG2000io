@@ -1,4 +1,4 @@
-# nim r --path:src examples/thumbnail.nim tests/fixtures/example-preview.jp2
+# nim r thumbnail.nim photo.jp2
 ## Writes the smallest available RGB preview with a longer side of at least 256 pixels.
 ## A smaller source is written at full size.
 

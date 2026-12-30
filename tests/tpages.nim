@@ -9,6 +9,9 @@
 ## docs/architecture.md a second entry for coding.nim and none for tile.nim, and an entry for gone.nim.
 ## The standalone checks failed with the programs absent, an unlinked file in examples/,
 ## and each command-line or read-failure check removed in turn.
+## The lines of identify.nim and untrusted.nim failed with: `maxSamples` at 1_000_000, the loop over
+## `gaps` gone, the `incomplete` test always false or true, and in identify.nim the info printed
+## always or only when `ok`, and the `describe` taken out.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
 ## reader copies it. One program imports them all and runs in a folder with the example pictures.
@@ -136,15 +139,51 @@ proc checkRun(exe, work: string, args: seq[string], expected: string, status = 0
     exe.extractFilename & " " & args.join(" ") & " expected exit " & $status & " and " &
       expected & ", got exit " & $code & " and " & output
 
+proc checkUntrusted(exe, work, tiled, large: string) =
+  ## What examples/untrusted.nim says of a large picture, of one with its end lost, and of one
+  ## that was shortened on purpose.
+  checkRun(exe, work, @[large], "The operation succeeded. 1080000 RGB bytes.")
+  let
+    cut = work / "cut.jp2"
+    short = work / "short.j2k"
+  # Drop the last tile at its SOT marker and leave the JP2 box length as written.
+  writeFile(cut, tiled.substr(0, tiled.rfind("\xff\x90") - 1))
+  checkRun(
+    exe,
+    work,
+    @[cut],
+    "The file is cut short. 7869 RGB bytes.\nmissing: 29 x 19 pixels at 32, 24",
+  )
+  # The codestream alone, half of the last tile's data gone: its length (Psot, 6 bytes into
+  # the SOT segment) is set to 0, "to the end", and the end marker put back.
+  let
+    stream = tiled.substr(tiled.find("\xff\x4f\xff\x51"))
+    last = stream.rfind("\xff\x90")
+    data = stream.find("\xff\x93", last) + 2
+  var shortened =
+    stream.substr(0, data + (stream.len - 2 - data) div 2 - 1) & "\xff\xd9"
+  for i in last + 6 .. last + 9:
+    shortened[i] = '\0'
+  writeFile(short, shortened)
+  checkRun(
+    exe,
+    work,
+    @[short],
+    "The operation succeeded. 7869 RGB bytes.\nSome parts of the picture have less detail.",
+  )
+
 proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[string]) =
   type Program = object
     name, fixture, line, refused: string
     refusedExit: int
 
   # The preview fixture is a lossless 512 x 256 RGB field of (32, 96, 160),
-  # encoded with opj_compress -n 3 -t 256,128.
+  # encoded with opj_compress -n 3 -t 256,128. The large one is the same colour in 600 x 600,
+  # encoded with opj_compress without options.
   const
     Preview = "tests/fixtures/example-preview.jp2"
+    Large = "tests/fixtures/example-large.jp2"
+    Tiled = "tests/fixtures/rgb53tiles.jp2"
     Pixels = "61 x 43, 7869 RGB bytes. The operation succeeded."
     Refused = "0 x 0, 0 RGB bytes. The image data could not be read."
     Programs = [
@@ -165,7 +204,7 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
       Program(
         name: "identify",
         fixture: Fixture,
-        line: "j2wJp2, 61 x 43, 3 components",
+        line: "JP2, 61 x 43 pixels, 3 channels of 8 bits, sRGB",
         refused: "The image data could not be read.",
         refusedExit: 1,
       ),
@@ -179,8 +218,8 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
       Program(
         name: "untrusted",
         fixture: Fixture,
-        line: "The operation succeeded. 7869 bytes, gaps @[], incomplete false",
-        refused: "The image data could not be read. 0 bytes, gaps @[], incomplete false",
+        line: "The operation succeeded. 7869 RGB bytes.",
+        refused: "The image data could not be read. 0 RGB bytes.",
       ),
     ]
   for file in walkDirRec(root / "examples"):
@@ -208,19 +247,19 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
       doAssert readFile(work / "thumbnail.ppm") ==
         "P6\n256 128\n255\n" & "\x20\x60\xa0".repeat(256 * 128),
         "thumbnail.ppm differs from the expected RGB preview"
-    if name == "untrusted":
-      let
-        cut = work / "cut.jp2"
-        tiled = readFile(root / Preview)
-      # Drop the last tile at its SOT marker and leave the JP2 box length as written.
-      writeFile(cut, tiled.substr(0, tiled.rfind("\xff\x90") - 1))
+    if name == "identify":
+      # Cut after the size and colour, before the picture's own headers.
+      let cut = work / "cut.jp2"
+      writeFile(cut, readFile(root / Fixture).substr(0, 79))
       checkRun(
         exe,
         work,
         @[cut],
-        "The file is cut short. 393216 bytes, gaps @[(x: 256, y: 128, width: 256, height: 128)], " &
-          "incomplete false",
+        "JP2, 61 x 43 pixels, unknown channels, sRGB\nThe file is cut short.",
+        1,
       )
+    if name == "untrusted":
+      checkUntrusted(exe, work, readFile(root / Tiled), root / Large)
 
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir

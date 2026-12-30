@@ -1,4 +1,4 @@
-# nim r --path:src examples/pixels.nim tests/fixtures/rgb53.jp2
+# nim r pixels.nim photo.jp2
 ## Decodes a JPEG 2000 file into packed RGB bytes.
 
 import std/cmdline
