@@ -1,7 +1,25 @@
 ## Reads integers and takes sub-spans by offset within the caller's bytes.
 ## Failed operations leave the cursor and output arguments unchanged.
+## Also copies the bytes that a `J2kSpan` names.
 
 import ./types
+
+func holds(data: openArray[byte], span: J2kSpan): bool =
+  # Subtracted, not added: the end of a span can pass high(int64).
+  span.offset >= 0 and span.len >= 0 and span.len <= data.len - span.offset
+
+func bytes*(data: openArray[byte], span: J2kSpan): seq[byte] {.raises: [].} =
+  ## Copies the bytes of `span`. Empty when the span has a negative offset or length, or does
+  ## not lie wholly within `data`.
+  if data.holds(span):
+    result = @(data.toOpenArray(int(span.offset), int(span.offset + span.len) - 1))
+
+func text*(data: openArray[byte], span: J2kSpan): string {.raises: [].} =
+  ## Copies the bytes of `span` as text, without checking the encoding. Empty as for `bytes`.
+  if data.holds(span):
+    result = newString(int(span.len))
+    for i in 0 ..< result.len:
+      result[i] = char(data[int(span.offset) + i])
 
 type Cursor* = object
   ## Byte position and exclusive end of a span within a caller-supplied buffer.

@@ -30,8 +30,8 @@ proc openRegular(path: string, file: var File, size: var int64): bool =
         if not result:
           close(file)
 
-proc readSized(file: File, size: int, data: var string): J2kStatus =
-  var bytes = newStringUninit(size)
+proc readSized(file: File, size: int, data: var seq[byte]): J2kStatus =
+  var bytes = newSeqUninit[byte](size)
   try:
     let got =
       if size == 0:
@@ -48,7 +48,15 @@ proc readSized(file: File, size: int, data: var string): J2kStatus =
   except IOError, OSError:
     result = j2IoFailed
 
-proc loadFile*(path: string, options: J2kOptions, data: var string): J2kStatus =
+proc readJ2kBytes*(
+    path: string, data: var seq[byte], options = J2kOptions()
+): J2kStatus {.raises: [].} =
+  ## Reads a regular file whole, for `decodeJ2k` and every `J2kSpan`. `maxBytes` bounds its
+  ## size: a larger file returns `j2LimitReached`, and a negative limit in `options` returns
+  ## `j2InvalidRequest`. An open or read failure, a non-regular file, or a change in size while
+  ## reading returns `j2IoFailed`. `data` is empty after a failure. Later calls do not count
+  ## these bytes.
+  data = @[]
   var limits: J2kLimits
   result = limitsInForce(options, limits)
   if result == j2Ok:
@@ -60,8 +68,8 @@ proc loadFile*(path: string, options: J2kOptions, data: var string): J2kStatus =
     else:
       defer:
         close(file)
-      # The string also needs its terminating byte.
-      if size > min(limits.maxBytes, int64(high(int)) - 1):
+      # The seq also holds its capacity, beside the bytes.
+      if size > min(limits.maxBytes, int64(high(int) - sizeof(int))):
         result = j2LimitReached
       else:
         result = readSized(file, int(size), data)

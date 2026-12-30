@@ -13,7 +13,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   messages, plus byte spans.
 - `budget.nim` checks count arithmetic, enforces limits on live bytes, work, and output samples, and asks the
   caller's `stop` in step with the work.
-- `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes.
+- `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes, and copies what a `J2kSpan` names, as bytes or text.
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
 - `jp2.nim` finds the codestream in a bare stream, a JP2 file or a JPX file with a plain first picture, records what the header boxes say, those of the first layer and codestream in place of the JP2 header box's, tells when the file ends too early, and walks their colours, with the numbers of a CIELab one, without a list. It reads the ICC data colour space signature for channel definitions and display planning.

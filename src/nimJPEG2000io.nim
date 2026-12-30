@@ -8,7 +8,7 @@ import std/[options, sequtils]
 import
   nimJPEG2000io/[
     budget, channels, coding, decode, displayoutput, files, gaps, grid, jp2, layout,
-    markers, metadata, parts, pixels, tile, types,
+    markers, metadata, parts, pixels, source, tile, types,
   ]
 
 export
@@ -17,7 +17,8 @@ export
   types.J2kColourSpace, types.J2kComponent, types.J2kChannelKind, types.J2kChannel,
   types.J2kOutputChannel, types.J2kDensity, types.J2kInfo, types.J2kResult,
   types.DefaultMaxWidth, types.DefaultMaxHeight, types.DefaultMaxSamples,
-  types.DefaultMaxBytes, types.DefaultMaxWork, types.ok, types.describe, types.`$`
+  types.DefaultMaxBytes, types.DefaultMaxWork, types.ok, types.describe, types.`$`,
+  files.readJ2kBytes, source.bytes, source.text
 
 const
   # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
@@ -602,10 +603,10 @@ proc readJ2kFile*(
   ## An open or read failure, a non-regular file, or a change in size while reading returns
   ## `j2IoFailed` and clears the image.
   ## `maxBytes` counts the file size checked before reading, the decode workspace and the output bytes.
-  var data: string
-  result.status = loadFile(path, options, data)
+  var data: seq[byte]
+  result.status = readJ2kBytes(path, data, options)
   if result.ok:
-    result = decodeImage(data.toOpenArrayByte(0, data.high), image, options, data.len)
+    result = decodeImage(data, image, options, data.len)
   else:
     image.clear()
 
@@ -614,13 +615,11 @@ proc peekJ2kFile*(path: string, options = J2kOptions()): J2kResult {.raises: [].
   ## the file cannot be read or its size changes while reading.
   ## `maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the
   ## workspace that the headers show and the output bytes.
-  var data: string
-  result.status = loadFile(path, options, data)
+  var data: seq[byte]
+  result.status = readJ2kBytes(path, data, options)
   if result.ok:
     var made: Prepared
-    made.prepare(
-      data.toOpenArrayByte(0, data.high), options, result, data.len, ownsOutput = true
-    )
+    made.prepare(data, options, result, data.len, ownsOutput = true)
 
 func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
   ## Makes the simplest picture of the size and pixel spacing in `info`: one component in one tile.

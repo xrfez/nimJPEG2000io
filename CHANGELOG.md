@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `readJ2kBytes` reads a regular file whole, and `bytes` and `text` copy what a `J2kSpan`, such
+  as a colour profile, names in those bytes.
+
 - JPM and JP3D refusals now report `j2fJpm` and `j2fJp3d`. Add the new names or an
   `else` branch to exhaustive cases over `J2kFeature`.
 

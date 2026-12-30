@@ -31,6 +31,8 @@ const
   Fixture = "tests/fixtures/rgb53.jp2"
   Indexed = "indexed.jp2" ## The file the palette example reads.
   IndexedFixture = "tests/fixtures/pal53rgb.jp2"
+  Profiled = "profiled.jp2" ## The file the profile example reads.
+  ProfiledFixture = "tests/fuzz/seeds/fcalls/grey53profile.jp2"
 
 type Place = enum
   text ## an ordinary line
@@ -341,6 +343,7 @@ proc main*() =
     removeDir(scratch)
   copyFile(root / Fixture, scratch / "run" / Photo)
   copyFile(root / IndexedFixture, scratch / "run" / Indexed)
+  copyFile(root / ProfiledFixture, scratch / "run" / Profiled)
   checkPrograms(root, scratch, paths, linked)
   for i, page in pages:
     var program = ""

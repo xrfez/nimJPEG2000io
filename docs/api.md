@@ -176,6 +176,45 @@ components with fewer levels than `info.mainLevels`.
 
 Raises nothing.
 
+## nimJPEG2000io/files
+
+### `readJ2kBytes`
+
+```nim fragment
+proc readJ2kBytes(path: string; data: var seq[byte]; options = J2kOptions()): J2kStatus
+```
+
+Reads a regular file whole, for `decodeJ2k` and every `J2kSpan`. `maxBytes` bounds its
+size: a larger file returns `j2LimitReached`, and a negative limit in `options` returns
+`j2InvalidRequest`. An open or read failure, a non-regular file, or a change in size while
+reading returns `j2IoFailed`. `data` is empty after a failure. Later calls do not count
+these bytes.
+
+Raises nothing.
+
+## nimJPEG2000io/source
+
+### `bytes`
+
+```nim fragment
+func bytes(data: openArray[byte]; span: J2kSpan): seq[byte]
+```
+
+Copies the bytes of `span`. Empty when the span has a negative offset or length, or does
+not lie wholly within `data`.
+
+Raises nothing.
+
+### `text`
+
+```nim fragment
+func text(data: openArray[byte]; span: J2kSpan): string
+```
+
+Copies the bytes of `span` as text, without checking the encoding. Empty as for `bytes`.
+
+Raises nothing.
+
 ## nimJPEG2000io/types
 
 ### `J2kStatus`
@@ -347,8 +386,8 @@ J2kOptions = object
                      ## DefaultMaxSamples.
                      ## A negative value is an invalid request. Judged as maxWidth is.
   maxBytes*: int64 ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
-                   ## file calls. Zero means DefaultMaxBytes. A decode of bytes in memory into a `J2kImage`
-                   ## counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
+                   ## file calls; for `readJ2kBytes`, the file size alone. Zero means DefaultMaxBytes.
+                   ## A decode of bytes in memory into a `J2kImage` counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
                    ## A negative value is an invalid request. A large picture of one wavelet takes 16 to 19
                    ## bytes for each output sample today (8 without a wavelet level), and up to 28 with the
                    ## smallest code-blocks. A tile with both wavelets takes more: up to 8 more bytes for each
@@ -436,7 +475,8 @@ J2kColourSpace = object
   approximation*: uint8      ## Zero, as precedence is.
   iccProfile*: J2kSpan ## Where the embedded profile stands in the input bytes, including for a file call.
                        ## `offset` is from their first byte and `len` is the number of bytes, wholly within the
-                       ## input. Read the span from the same input to get the profile. Zero length for another kind.
+                       ## input. `bytes` copies the profile from the same input; for a path, `readJ2kBytes` reads
+                       ## that input. Zero length for another kind.
   lab*: J2kLab ## CIELab parameters for the stored channels, also in component output. Zero for
                ## other colours or when channel definitions could not be read.
                ## With fewer than 28 parameter bytes, T.801 M.11.7.4.1 supplies ranges of 100, 170
