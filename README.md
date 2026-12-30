@@ -50,7 +50,8 @@ fourth byte of straight opacity, `j2pStored` for the file's channels with any pa
 or `j2pComponents` for the original components, including palette entry numbers.
 [Decode a picture](docs/guide/decode.md#pixels-to-show).
 
-See [examples/](examples/) for six complete programs you can copy.
+See [examples/](examples/) for six complete programs you can copy. The decoding programs
+exit with an error when there are no pixels to use.
 
 Peek and decode results include [capture and display density](docs/guide/decode.md#size-on-paper)
 when the file specifies it.

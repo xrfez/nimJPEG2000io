@@ -12,6 +12,8 @@
 ## The lines of identify.nim and untrusted.nim failed with: `maxSamples` at 1_000_000, the loop over
 ## `gaps` gone, the `incomplete` test always false or true, and in identify.nim the info printed
 ## always or only when `ok`, and the `describe` taken out.
+## The bad-file checks failed without each zero-byte check, and the occupied thumbnail path failed
+## without the write-error handler.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
 ## reader copies it. One program imports them all and runs in a folder with the example pictures.
@@ -139,15 +141,11 @@ proc checkRun(exe, work: string, args: seq[string], expected: string, status = 0
     exe.extractFilename & " " & args.join(" ") & " expected exit " & $status & " and " &
       expected & ", got exit " & $code & " and " & output
 
-proc checkUntrusted(exe, work, tiled, large: string) =
+proc checkUntrusted(exe, work, cut, tiled, large: string) =
   ## What examples/untrusted.nim says of a large picture, of one with its end lost, and of one
   ## that was shortened on purpose.
   checkRun(exe, work, @[large], "The operation succeeded. 1080000 RGB bytes.")
-  let
-    cut = work / "cut.jp2"
-    short = work / "short.j2k"
-  # Drop the last tile at its SOT marker and leave the JP2 box length as written.
-  writeFile(cut, tiled.substr(0, tiled.rfind("\xff\x90") - 1))
+  let short = work / "short.j2k"
   checkRun(
     exe,
     work,
@@ -172,10 +170,27 @@ proc checkUntrusted(exe, work, tiled, large: string) =
     "The operation succeeded. 7869 RGB bytes.\nSome parts of the picture have less detail.",
   )
 
+proc checkBadInputs(exe, work, name: string) =
+  let missing =
+    if name == "memory":
+      "Cannot read missing.jp2"
+    else:
+      "The image data could not be read."
+  checkRun(exe, work, @["missing.jp2"], missing, 1)
+  checkRun(exe, work, @["text.jp2"], "This is not a JPEG 2000 image.", 1)
+  checkRun(exe, work, @["empty.jp2"], "The file is cut short.", 1)
+
+proc checkThumbnail(exe, work, preview: string) =
+  let ppm = work / "thumbnail.ppm"
+  doAssert readFile(ppm) == "P6\n256 128\n255\n" & "\x20\x60\xa0".repeat(256 * 128),
+    "thumbnail.ppm differs from the expected RGB preview"
+  removeFile(ppm)
+  createDir(ppm)
+  checkRun(exe, work, @[preview], "Cannot write thumbnail.ppm", 1)
+
 proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[string]) =
   type Program = object
-    name, fixture, line, refused: string
-    refusedExit: int
+    name, fixture, line, partial: string
 
   # The preview fixture is a lossless 512 x 256 RGB field of (32, 96, 160),
   # encoded with opj_compress -n 3 -t 256,128. The large one is the same colour in 600 x 600,
@@ -185,68 +200,68 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
     Large = "tests/fixtures/example-large.jp2"
     Tiled = "tests/fixtures/rgb53tiles.jp2"
     Pixels = "61 x 43, 7869 RGB bytes. The operation succeeded."
-    Refused = "0 x 0, 0 RGB bytes. The image data could not be read."
+    PartialPixels = "61 x 43, 7869 RGB bytes. The file is cut short."
     Programs = [
-      Program(name: "pixels", fixture: Fixture, line: Pixels, refused: Refused),
+      Program(name: "pixels", fixture: Fixture, line: Pixels, partial: PartialPixels),
       Program(
         name: "thumbnail",
         fixture: Preview,
         line: "256 x 128 written to thumbnail.ppm. The operation succeeded.",
-        refused: "The image data could not be read.",
-        refusedExit: 1,
       ),
       Program(
         name: "region",
         fixture: Preview,
         line: "24 x 16, 1152 RGB bytes. The operation succeeded.",
-        refused: Refused,
+        partial: "24 x 16, 1152 RGB bytes. The file is cut short.",
       ),
       Program(
         name: "identify",
         fixture: Fixture,
         line: "JP2, 61 x 43 pixels, 3 channels of 8 bits, sRGB",
-        refused: "The image data could not be read.",
-        refusedExit: 1,
       ),
-      Program(
-        name: "memory",
-        fixture: Fixture,
-        line: Pixels,
-        refused: "Cannot read missing.jp2",
-        refusedExit: 1,
-      ),
+      Program(name: "memory", fixture: Fixture, line: Pixels, partial: PartialPixels),
       Program(
         name: "untrusted",
         fixture: Fixture,
         line: "The operation succeeded. 7869 RGB bytes.",
-        refused: "The image data could not be read. 0 RGB bytes.",
       ),
     ]
   for file in walkDirRec(root / "examples"):
     doAssert file in linked, file.relativePath(root) & " has no link from a page"
   let
     work = scratch / "run"
+    partial = work / "partial.jp2"
+    tiled = readFile(root / Tiled)
     compiler =
       @[getCurrentCompilerExe(), "c", "--hints:off", "--warnings:off"] & paths &
       parseCmdLine(getEnv("NIM_TEST_FLAGS"))
+  # Drop the last tile at its SOT marker and leave the JP2 box length as written.
+  writeFile(partial, tiled.substr(0, tiled.rfind("\xff\x90") - 1))
+  writeFile(work / "text.jp2", "This is a text file.\n")
+  writeFile(work / "empty.jp2", "")
+  writeFile(work / "thumbnail.ppm", "An older preview.")
   for program in Programs:
     let
       name = program.name
       file = root / "examples" / (name & ".nim")
+      source = scratch / (name & " source") / file.extractFilename
       exe = scratch / addFileExt(name, ExeExt)
-      (output, code) = execCmdEx(
-        quoteShellCommand(
-          compiler & @["--nimcache:" & scratch / "program-cache", "--out:" & exe, file]
-        )
-      )
+    createDir(source.parentDir)
+    copyFile(file, source)
+    let (output, code) = execCmdEx(
+      quoteShellCommand(
+        compiler & @["--nimcache:" & scratch / "program-cache", "--out:" & exe, source]
+      ),
+      workingDir = source.parentDir,
+    )
     doAssert code == 0, file.relativePath(root) & " does not build:\n" & output
     checkRun(exe, work, @[root / program.fixture], program.line)
     checkRun(exe, work, @[], "Usage: " & name & " FILE", 1)
-    checkRun(exe, work, @["missing.jp2"], program.refused, program.refusedExit)
+    checkBadInputs(exe, work, name)
+    if program.partial.len > 0:
+      checkRun(exe, work, @[partial], program.partial)
     if name == "thumbnail":
-      doAssert readFile(work / "thumbnail.ppm") ==
-        "P6\n256 128\n255\n" & "\x20\x60\xa0".repeat(256 * 128),
-        "thumbnail.ppm differs from the expected RGB preview"
+      checkThumbnail(exe, work, root / Preview)
     if name == "identify":
       # Cut after the size and colour, before the picture's own headers.
       let cut = work / "cut.jp2"
@@ -259,7 +274,7 @@ proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[st
         1,
       )
     if name == "untrusted":
-      checkUntrusted(exe, work, readFile(root / Tiled), root / Large)
+      checkUntrusted(exe, work, partial, tiled, root / Large)
 
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir

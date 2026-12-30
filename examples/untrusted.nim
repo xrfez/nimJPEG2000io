@@ -17,6 +17,8 @@ let options = J2kOptions(
 )
 var image: J2kImage
 let picture = readJ2kFile(paramStr(1), image, options)
+if picture.written == 0:
+  quit picture.describe
 echo picture.describe, " ", picture.written, " RGB bytes."
 for gap in picture.gaps:
   echo "missing: ", gap.width, " x ", gap.height, " pixels at ", gap.x, ", ", gap.y

@@ -14,5 +14,7 @@ let data =
 var image: J2kImage
 let picture =
   decodeJ2k(data.toOpenArrayByte(0, data.high), image, J2kOptions(pixels: j2pRgb8))
+if picture.written == 0:
+  quit picture.describe
 echo image.width,
   " x ", image.height, ", ", image.pixels.len, " RGB bytes. ", picture.describe

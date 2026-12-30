@@ -14,5 +14,8 @@ if picture.written == 0:
 var ppm = "P6\n" & $image.width & " " & $image.height & "\n255\n"
 for sample in image.pixels:
   ppm.add char(sample)
-writeFile("thumbnail.ppm", ppm)
+try:
+  writeFile("thumbnail.ppm", ppm)
+except IOError:
+  quit "Cannot write thumbnail.ppm"
 echo image.width, " x ", image.height, " written to thumbnail.ppm. ", picture.describe
