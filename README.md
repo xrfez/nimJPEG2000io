@@ -114,6 +114,9 @@ Nim 2.4.4, GCC 12.2 and OpenJPEG 2.5.0. [Benchmark source](tools/bench.nim).
     nim winRelease     # Windows .exe, cross-compiled with zig cc
     nim test           # the test suite
 
+Use the [conformance tool](docs/architecture.md#conformance-tool) to check the T.803 streams
+against their reference images.
+
 Dependencies are pinned in `atlas.lock`; fetch them with `atlas rep atlas.lock`.
 Without Nim on your machine, [contrib/devcontainer](contrib/devcontainer/README.md) is a small container that
 has what is needed, for your editor or for Docker alone.
