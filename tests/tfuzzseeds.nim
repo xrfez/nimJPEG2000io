@@ -18,8 +18,17 @@
 ## headers that stand apart not told to the reader, one bit alone choosing them, and a changed byte
 ## in each seed of parts, of layers and of a stop. In fcalls with `pixels` not set, and with
 ## `rgb-pixels` given 24 zero bytes in front, so byte 20 stayed clear.
+## Seen to fail with `poStdErrToStdOut` in `runSeeds` on POSIX (a descriptor closed twice), and
+## with the error output not read.
 
-import std/[algorithm, assertions, monotimes, os, osproc, sequtils, strutils, times]
+import
+  std/[
+    algorithm, assertions, monotimes, os, osproc, sequtils, streams, strutils, syncio,
+    times,
+  ]
+import joinedoutput
+when defined(posix):
+  import std/posix except Time
 
 const
   Root = currentSourcePath().parentDir.parentDir
@@ -111,14 +120,16 @@ proc seededTargets(work: string): seq[Target] =
 
 proc runSeeds(target: ptr Target) =
   ## Runs the driver on the seeds, killed when it takes over SeedSeconds, then keeps what it
-  ## printed and what it left in its progress file. The output is read after the end: a target that
-  ## prints more than a pipe holds (64 kB on Linux, 4 kB on Windows) counts as over the time.
+  ## printed, the error output last, and what it left in its progress file. Both are read after the
+  ## end: a target that prints more to one than a pipe holds (64 kB on Linux, 4 kB on Windows)
+  ## counts as over the time.
   target.output.setLen(0)
   let
     exe = target.folder / target.name.addFileExt(ExeExt)
     args = @[$target.zeros, target.folder / ProgressName] & target.seeds
-    process =
-      startProcess(exe, workingDir = Root, args = args, options = {poStdErrToStdOut})
+    # Two pipes, as other threads run: `execJoined` says why. And no shell, which the kill at the
+    # time limit would hit in place of the program.
+    process = startProcess(exe, workingDir = Root, args = args, options = {})
     started = getMonoTime()
   target.code = process.waitForExit(SeedSeconds * 1_000)
   target.overtime = getMonoTime() - started >= initDuration(seconds = SeedSeconds)
@@ -127,6 +138,8 @@ proc runSeeds(target: ptr Target) =
   # Not `readAll`: on Windows it ends at the first short read of a pipe.
   for line in process.lines(keepNewLines = true):
     target.output.add line
+  for line in process.errorStream.lines:
+    target.output.add line & "\n"
   process.close()
   let file = target.folder / ProgressName
   if fileExists(file):
@@ -151,9 +164,7 @@ proc run(target: ptr Target) {.thread.} =
       "-o:" & exe,
       driver,
     ]
-    options = {poStdErrToStdOut, poUsePath}
-  (target.output, target.code) =
-    execCmdEx(quoteShellCommand(build), options, workingDir = Root)
+  (target.output, target.code) = execJoined(build, Root)
   if target.code == 0:
     runSeeds(target)
   # As in tfuzztargets: else LeakSanitizer takes the thread's cycle buffer for a leak.
@@ -212,17 +223,25 @@ func failure(target: Target): string =
     result.add ", seed " & seed
   result.add ": " & target.problem
 
-proc testSilentFailure(work: string) =
-  var target = Target(
-    name: "silent",
-    folder: work,
-    seeds: @["--silent-failure"],
-    output: "compiler output",
-  )
+proc testFailures(work: string) =
+  ## A failure without output and one told in the error output, with no descriptor closed twice:
+  ## the second close would leave EBADF in errno, also with one thread.
   createDir(work)
-  copyFileWithPermissions(getAppFilename(), work / target.name.addFileExt(ExeExt))
-  runSeeds(addr target)
-  doAssert target.problem == "exit 7: no output", target.problem
+  copyFileWithPermissions(getAppFilename(), work / "failing".addFileExt(ExeExt))
+  # There, as a look for a missing file would write over errno.
+  writeFile(work / ProgressName, "")
+  for (failure, problem) in {
+    "--silent-failure": "exit 7: no output", "--told-failure": "Error: told"
+  }:
+    var target = Target(
+      name: "failing", folder: work, seeds: @[failure], output: "compiler output"
+    )
+    when defined(posix):
+      errno = 0
+    runSeeds(addr target)
+    when defined(posix):
+      doAssert errno != EBADF, "a descriptor closed twice"
+    doAssert target.problem == problem, target.problem
 
 proc main() =
   let work = getTempDir() / "nimJPEG2000io-tfuzzseeds-" & $getCurrentProcessId()
@@ -236,7 +255,7 @@ proc main() =
   # The tester says how many it runs at once. By hand, its default.
   let jobs = parseInt(getEnv("NIM_TEST_JOBS", $(countProcessors() div 2)))
   try:
-    testSilentFailure(work)
+    testFailures(work)
     for target in targets:
       createDir(target.folder)
       writeFile(
@@ -255,6 +274,8 @@ proc main() =
   if orphans.len > 0 or failed.len > 0:
     quit(1)
 
-if paramCount() == 3 and paramStr(3) == "--silent-failure":
+if paramCount() == 3 and paramStr(3) in ["--silent-failure", "--told-failure"]:
+  if paramStr(3) == "--told-failure":
+    stderr.writeLine "Error: told"
   quit(7)
 main()

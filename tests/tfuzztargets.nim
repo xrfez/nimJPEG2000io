@@ -17,8 +17,13 @@
 ## target proper, of a second command and of a define told in the text, when all the header's
 ## defines went into one check; with `-d=` or `--define` not read as `-d:`;
 ## with a line not taken on after a `\`.
+## Seen to fail with the compiler's two outputs joined by `poStdErrToStdOut` on POSIX (a descriptor
+## closed twice) and with them not joined at all.
 
-import std/[algorithm, assertions, os, osproc, sequtils, strutils]
+import std/[algorithm, assertions, os, osproc, sequtils, strutils, syncio]
+import joinedoutput
+when defined(posix):
+  import std/posix
 
 const
   Root = currentSourcePath().parentDir.parentDir
@@ -95,12 +100,22 @@ import x # nim c -d:never
   let told = @["## nim c -p:src -d:replay fx.nim"].builds
   doAssert told == @[@["-p:src"], @["-p:src", "-d:replay"]], $told
 
+proc checkJoined() =
+  ## Both outputs of a program and its exit code come back, and no descriptor is closed twice:
+  ## the second close would leave EBADF in errno, also with one thread.
+  when defined(posix):
+    errno = 0
+  let (output, code) = execJoined([getAppFilename(), "--both-outputs"], Root)
+  when defined(posix):
+    doAssert errno != EBADF, "a descriptor closed twice"
+  doAssert output.splitLines == ["output", "error output", ""], output
+  doAssert code == 7, $code
+
 proc run(check: ptr Check) {.thread.} =
   let args =
     @[getCurrentCompilerExe(), "check", "--hints:off", "--warnings:off"] & check.switches &
     check.target
-  (check.output, check.code) =
-    execCmdEx(quoteShellCommand(args), {poStdErrToStdOut, poUsePath}, workingDir = Root)
+  (check.output, check.code) = execJoined(args, Root)
   # ORC keeps a thread's buffer of possible cycles until a collection; a thread that ends
   # with it still allocated leaves it to LeakSanitizer as a leak.
   GC_fullCollect()
@@ -124,6 +139,7 @@ func firstError(output: string): string =
 
 proc main() =
   checkBuilds()
+  checkJoined()
   var checks: seq[Check]
   for file in walkFiles(Root / "tests" / "fuzz" / "f*.nim"):
     let target = file.relativePath(Root)
@@ -148,4 +164,9 @@ proc main() =
       echo check.target, " ", check.switches.join(" "), ": ", firstError(check.output)
     quit(1)
 
+if paramCount() == 1 and paramStr(1) == "--both-outputs":
+  stdout.writeLine "output"
+  stdout.flushFile
+  stderr.writeLine "error output"
+  quit(7)
 main()
