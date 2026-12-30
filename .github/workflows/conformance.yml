@@ -2,8 +2,11 @@ name: T.803 conformance
 
 on:
   schedule:
-    - cron: '0 0 * * 1'
+    - cron: '17 3 * * 1'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   conformance:
@@ -12,6 +15,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: docker build -t project-dev contrib/devcontainer
       - name: Prepare the container
         run: |

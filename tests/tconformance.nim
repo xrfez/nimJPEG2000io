@@ -11,6 +11,7 @@
 ## and the seven-stream list restored ("streams that must pass").
 ## Seen to fail with the thirteen-stream list restored, the first command unchained,
 ## file links excluded from the missing check or table, and the duplicate policy omitted.
+## Seen to fail with a dangling stream link admitted or the POSIX shell wording removed.
 
 import std/[assertions, tempfiles]
 when defined(posix):
@@ -198,7 +199,7 @@ proc assertIncomplete(output: string, code: int, folder, first: string, fresh = 
   doAssert " of 23" notin output, output
   doAssert "Stream |" notin output, output
   doAssert "Copyright notice:" notin output, output
-  let quoted = quoteShell(absolutePath(folder))
+  let quoted = quoteShellPosix(absolutePath(folder))
   let commands = @[
     "git init " & quoted & " &&",
     "git -C " & quoted & " config remote.origin.url " & CorpusUrl & " &&",
@@ -211,6 +212,7 @@ proc assertIncomplete(output: string, code: int, folder, first: string, fresh = 
   doAssert lines.len >= commands.len, output
   doAssert lines[^5 .. ^1] == commands, "commands should use " & quoted & "\n" & output
   doAssert lines.len == 7 and lines[1].startsWith("To get them, "), output
+  doAssert "in a POSIX shell (Git Bash on Windows)" in lines[1], output
   if fresh:
     doAssert "change its origin and files" in lines[1], output
   else:
@@ -289,10 +291,10 @@ proc testReadsOnly(dir: string) =
   )
   doAssert corpusListing(one) == beforeOne, "folder with one reference missing changed"
 
-  let spaced = dir / "my corpus"
+  let spaced = dir / "my 'corpus"
   let spacedRun = run(executable, "", [spaced])
   assertIncomplete(spacedRun.output, spacedRun.code, spaced, "75 missing:")
-  doAssert quoteShell(spaced) != spaced, "a space was not quoted"
+  doAssert quoteShellPosix(spaced) != spaced, "a space was not quoted"
   doAssert corpusListing(spaced) == "ABSENT", "spaced folder was created"
 
   let other = dir / "not-a-folder"
@@ -327,6 +329,7 @@ proc addAlternatePaths(dir, input: string) =
     moveFile(input / "p0_07.j2c", dir / "linked picture.j2c")
     createSymlink(dir / "linked picture.j2c", input / "p0_07.j2c")
     createSymlink(input / "a1.jp2", input / "linked.JP2")
+    createSymlink(dir / "absent.j2c", input / "p0_09.j2c")
 
 proc testTable(dir: string) =
   let input = dir / InputDir
@@ -398,11 +401,15 @@ proc testTable(dir: string) =
     reduction.output
   writeFile(input / "p0_08.j2c", "")
   removeFile(input / "p0_02.j2c")
+  when defined(posix):
+    createSymlink(dir / "absent.j2c", input / "p0_02.j2c")
   let missing = run(executable, "", [dir])
   doAssert missing.code == 1 and
     missing.output.startsWith("1 missing: input/conformance/p0_02"), missing.output
   doAssert " of 23" notin missing.output, missing.output
   doAssert not fileExists(input / "p0_02.j2c"), "tool wrote the missing stream"
+  when defined(posix):
+    removeFile(input / "p0_02.j2c")
 
   writeFile(input / "p0_02.j2c", "damaged stream")
   let damaged = run(executable, "", [dir])

@@ -6,8 +6,9 @@
 ## once from https://github.com/uclouvain/openjpeg-data at
 ## 39524bd3a601d90ed8e0177559400d23945f96a9, sparse paths input/conformance and
 ## baseline/conformance. When a named stream or reference is missing, the tool prints the
-## five chained git commands for a new or empty folder, quoted for the shell. For an occupied path,
-## it suggests a fresh sibling so the commands preserve the original folder and its origin.
+## five chained git commands for a new or empty folder, quoted for a POSIX shell (Git Bash
+## on Windows). For an occupied path, it suggests a fresh sibling so the commands preserve
+## the original folder and its origin.
 ## A folder of another commit is judged as it is. The COPYRIGHT notice is
 ## input/conformance/COPYRIGHT. The pictures are for testing conformance alone.
 ## Each decode runs in its own process. Peak live image buffers are bounded by 3 GiB of
@@ -360,7 +361,7 @@ proc corpusPathOccupied(path: string, allowEmpty = false): bool =
 
 iterator streamPaths(input: string): string =
   for path in walkDirRec(input, yieldFilter = {pcFile, pcLinkToFile}):
-    if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
+    if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"] and fileExists(path):
       yield path
 
 proc reportMissing(dir: string): bool =
@@ -401,12 +402,13 @@ proc reportMissing(dir: string): bool =
       while corpusPathOccupied(destination):
         destination = stem & "-" & $suffix
         inc suffix
-      echo "To get them, run these commands with a new folder. In your own repository, " &
-        "these commands would change its origin and files."
+      echo "To get them, run these commands in a POSIX shell (Git Bash on Windows) with a new " &
+        "folder. In your own repository, these commands would change its origin and files."
     else:
-      echo "To get them, run these commands with a new or empty folder."
+      echo "To get them, run these commands in a POSIX shell (Git Bash on Windows) " &
+        "with a new or empty folder."
     let
-      folder = quoteShell(destination)
+      folder = quoteShellPosix(destination)
       inputRel = InputDir.replace('\\', '/')
       baselineRel = BaselineDir.replace('\\', '/')
     echo "git init ", folder, " &&"

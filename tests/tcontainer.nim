@@ -20,6 +20,8 @@
 ## and one digit added to a checksum in both files.
 ## Every workflow job carries the public-only condition and a timeout. Seen to fail
 ## with CI's Linux condition, conformance's timeout, or the conformance run step removed.
+## Seen to fail with the permissions line removed, the jobs indented by four spaces,
+## or comment stripping removed from the jobs header.
 
 import std/[os, strutils]
 
@@ -87,7 +89,7 @@ iterator jobs(text: string): tuple[name, fields: string] =
         if job.name.len > 0:
           yield job
           job = ("", "")
-        inJobs = key == "jobs:"
+        inJobs = key.split('#', maxsplit = 1)[0].strip == "jobs:"
       elif inJobs:
         if line == "  " & key:
           if job.name.len > 0:
@@ -98,19 +100,31 @@ iterator jobs(text: string): tuple[name, fields: string] =
   if job.name.len > 0:
     yield job
 
+block jobsWithComment:
+  var names: seq[string]
+  for (name, _) in "jobs:   # weekly\n  conformance:\n    timeout-minutes: 20\n".jobs:
+    names.add name
+  doAssert names == @["conformance"], "no job read from jobs: with an inline comment"
+
 proc checkWorkflows(folder: string) =
   const PublicOnly =
     "${{ !github.event.repository.private }}   # free on public repositories only"
   for path in walkFiles(folder / "*"):
     if path.splitFile.ext in [".yml", ".yaml"]:
       let workflow = page(path)
+      let filename = path.extractFilename
+      doAssert workflow.startsWith("permissions:") or "\npermissions:" in workflow,
+        filename & " lacks top-level permissions"
+      var foundJob = false
       for (name, fields) in workflow.jobs:
-        let job = path.extractFilename & " job " & name
+        foundJob = true
+        let job = filename & " job " & name
         doAssert fields.setting("    if: ") == PublicOnly,
           job & " lacks the public-only if"
         let timeout =
           fields.setting("    timeout-minutes: ").split('#', maxsplit = 1)[0]
         doAssert not timeout.isEmptyOrWhitespace, job & " lacks timeout-minutes"
+      doAssert foundJob, filename & " has no jobs at two-space indentation"
   let weekly = page(folder / "conformance.yml")
   let runTool =
     "- run: docker exec -w /work dev nim c -d:release -r tools/conformance.nim "

@@ -15,6 +15,9 @@ on:
     paths: ['**', '!CHANGELOG.md']
   workflow_dispatch:                  # the "Run workflow" button / gh workflow run
 
+permissions:
+  contents: read
+
 concurrency:                          # one run per branch at a time; a newer push WAITS (only the
   group: ci-${{ github.workflow }}-${{ github.ref }}   # newest waiting one is kept), so every run
   cancel-in-progress: false           # finishes and says something
@@ -43,6 +46,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # `get` succeeds only with a whole file of the right checksum, so nothing else is unpacked: a
       # failure at nim-lang.org goes on to GitHub, one there ends the job. A try that stays below
       # 10 kB/s for 30 seconds is given up, so three at a place that stalls take about two minutes.
@@ -93,6 +98,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: docker build -t project-dev contrib/devcontainer
       # On a copy that belongs to the image's own user, as in an editor.
       - name: Tests inside it
@@ -112,6 +119,8 @@ jobs:
       - name: Keep line endings as committed     # tests that compare text compare bytes
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # As in the job `linux`; the C compiler is the runner's own MinGW. Windows' own tar unpacks the
       # .zip: Git Bash's cannot, and it has no `unzip` any more.
       - name: Nim
