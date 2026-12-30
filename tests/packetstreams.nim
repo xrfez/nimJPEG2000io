@@ -27,7 +27,6 @@ type
     feature*: J2kFeature
     past*: int64 ## The offset in the data. -1 when it was left as it is.
     inSpan*: int ## The span it lies in.
-    lacksHeader*: bool
     blocks*: TileBlocks
 
   Bounds* = object ## A packet in the data.
@@ -145,7 +144,6 @@ proc read*(tile: Tile, budget: var Budget): Outcome =
   )
   result.past = past.offset
   result.inSpan = past.span
-  result.lacksHeader = past.lacksHeader
 
 proc read*(tile: Tile): Outcome =
   var budget = budgetOf()

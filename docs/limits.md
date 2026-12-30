@@ -84,7 +84,7 @@ T.800 B.11 allows a tile to omit bytes from the end of its packets. A decode rep
 announced parts and part lengths are present, and the codestream ends at an EOC marker.
 The status is `j2Ok` if there is no fault. A damaged packet header that makes packets overrun
 the last part can look the same as a shortened tile.
-Packet headers that stand apart (PPM, PPT) are not among these bytes: a tile that lacks some is `j2CutData`.
+A tile whose packet headers stand apart (PPM, PPT) is never this case: data that end before its last wanted packet are `j2CutData`, whatever those headers still hold.
 
 A last part with Psot zero runs to EOC and can qualify. If a bare codestream has no EOC
 and the decoder runs out of wanted packet bytes, it reports `j2CutData`. A bare

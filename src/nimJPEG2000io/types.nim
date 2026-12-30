@@ -285,10 +285,11 @@ type
       ## describe RGB or RGBA in their place. Zero when these describe the file's own pixels.
     incomplete*: bool
       ## A tile being decoded ran out of packet bytes in its last part despite complete part
-      ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
-      ## overrun the last part can look the same as a shortened tile. A peek reads no packets,
-      ## so its false value says nothing about them. Each decode reports this anew, even with a
-      ## reused decoder, and leaves it false when it wrote no picture.
+      ## lengths, all its announced parts and an EOC. A tile whose packet headers stand apart is
+      ## not this case: data that end before its last wanted packet stay `j2CutData`. A damaged
+      ## packet header that makes packets overrun the last part can look the same as a shortened
+      ## tile. A peek reads no packets, so its false value says nothing about them. Each decode
+      ## reports this anew, even with a reused decoder, and leaves it false when it wrote no picture.
 
   J2kResult* = object ## Reports the outcome and the image information obtained.
     status*: J2kStatus

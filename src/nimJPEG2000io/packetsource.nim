@@ -8,14 +8,11 @@ type
   PacketPlace* = object ## A place between two packets of a tile.
     span*: int ## Which of the spans that hold the packets, from zero.
     offset*: int64 ## The byte in the data, inside that span or at its end.
-    lacksHeader*: bool
-      ## The headers that stand apart end before that of the packet behind this place does.
 
   PacketSource* = object
     ## The bytes of a tile that no packet has taken yet. The caller supplies the data and the
     ## headers on each call: for headers in the packets, the data twice.
     apart: bool ## The headers stand apart.
-    inHeader: bool ## A header was started and not ended yet.
     span: int ## The span that `body` lies in.
     body*: Cursor
       ## In the data: the next packet as a whole, or its body alone when the headers stand apart
@@ -48,10 +45,6 @@ func isUsedUp*(source: PacketSource): bool {.raises: [].} =
   ## Whether no byte is left, after `moveOn`, neither of the data nor of headers that stand apart.
   source.body.remaining == 0 and source.header.remaining == 0
 
-func lacksHeader*(source: PacketSource): bool {.raises: [].} =
-  ## After `j2CutData`: whether headers that stand apart ended, and not the data.
-  source.apart and source.inHeader
-
 func headerCursor(source: var PacketSource): var Cursor {.inline.} =
   if source.apart:
     result = source.header
@@ -69,7 +62,6 @@ proc startHeader*(
   ## stand before it, which is stepped over on the terms of `skipSop`. One before a body alone is
   ## left for `startBody`.
   result = j2Ok
-  source.inHeader = true
   if sop and not source.apart:
     result = source.body.skipSop(data, packet)
   if result == j2Ok:
@@ -85,8 +77,6 @@ proc endHeader*(
   result = source.headerCursor.skip(taken)
   if result == j2Ok and eph:
     result = source.headerCursor.skipEph(headers)
-  if result == j2Ok:
-    source.inHeader = false
 
 proc startBody*(
     source: var PacketSource, data: openArray[byte], packet: int64, isEmpty: bool

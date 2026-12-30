@@ -588,8 +588,6 @@ proc walkPackets(
         result = scratch.hand.questions.askWhenDue(
           budget, anyway = packets mod PacketsPerQuestion == 0
         )
-      elif result == j2CutData:
-        past.lacksHeader = source.lacksHeader
   if result == j2Ok and walk.lacksPackets:
     source.moveOn(data, spans)
     if not source.isUsedUp:
@@ -734,8 +732,8 @@ proc readPackets*(
   ##   none, before the last packet to be read. A block whose bytes are cut is kept with the bytes
   ##   that are there, without the passes of the segments behind them, and so are the blocks
   ##   before it in the packet. Also for a span that is not all inside `data`, before any packet
-  ##   is read. Where the headers stand apart also when these end before the last packet to be
-  ##   read, whatever data are left: `past.lacksHeader` is then true;
+  ##   is read. Where the headers stand apart, also when these end before the last packet to be
+  ##   read, whatever data are left.
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has with its region of interest. Also for an
   ##   Lblock above 48, a bound of this module: T.800 sets none (B.10.7.1). And for an SOP whose

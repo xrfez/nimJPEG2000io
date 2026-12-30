@@ -4,9 +4,9 @@
 ## tpackedpictures.nim has the same as whole codestreams.
 ## Each of these was changed alone, and a test here failed. In packetsource.nim: the SOP looked for
 ## before the header; one that is not the packet's own refused before an empty body, or passed over
-## before another; EPH not stepped over; the headers not asked for in `isUsedUp`; `inHeader` left
-## set. In packets.nim: the SOP not looked for before the body, or also within the packets; either
-## half of what tells a body, and `hasBody` left from the packet before; `lacksHeader` not told.
+## before another; EPH not stepped over; the headers not asked for in `isUsedUp`. In packets.nim:
+## the SOP not looked for before the body, or also within the packets; either half of what tells a
+## body, and `hasBody` left from the packet before.
 ## `hugeLengths` ended in an
 ## OverflowDefect with the lengths of a packet added up to tell whether it has a body.
 
@@ -113,7 +113,7 @@ proc cutHeaders() =
     let
       got = cut.read()
       name = "headers cut at " & $length
-    doAssert got.status == j2CutData and got.lacksHeader, name & ": " & $got.status
+    doAssert got.status == j2CutData, name & ": " & $got.status
     doAssert got.past == body, name & ": " & $got.past
     doAssert cut.contents(got) == before, name
   doAssert number == Packets.high
@@ -134,7 +134,7 @@ proc cutData() =
       let
         got = cut.read()
         name = "data cut at " & $(body + there)
-      doAssert got.status == j2CutData and not got.lacksHeader, name
+      doAssert got.status == j2CutData, name
       doAssert cut.contents(got) == Plain.cutTo(packet.body + there), name
     body += size
 
@@ -214,8 +214,7 @@ proc markersOfOthers() =
     let got = made(headers, data, 2, sop = true).read()
     doAssert (got.status, got.past) == (status, int64(past)),
       name & ": " & $got.status & " at " & $got.past
-    doAssert not got.lacksHeader and (got.blocks.list.len == 1) == (status == j2Ok),
-      name
+    doAssert (got.blocks.list.len == 1) == (status == j2Ok), name
   # Within the packets the SOP stands before the header, so nothing is looked for before a body.
   var within = made(@[], sop(0) & Two & @[0xFF'u8, 0x91], 1, sop = true)
   within.components[0].style.headers = headersInPackets

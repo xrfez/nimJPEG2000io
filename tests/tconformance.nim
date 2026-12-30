@@ -23,6 +23,11 @@ include ../tools/conformance
 
 const
   FixtureDir = currentSourcePath().parentDir / "fixtures"
+  # SOC, the SIZ of T.800 J.10, and a DCO marker. Peek refuses it by name.
+  RefusedPart2 =
+    "\xFF\x4F\xFF\x51\x00\x29\x00\x00\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x00" &
+    "\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x00\x00" &
+    "\x00\x01\x07\x01\x01\xFF\x70\x00\x05\x00\x00\x00"
   PassingStreams = @[
     "p0_01", "p0_02", "p0_03", "p0_04", "p0_07", "p0_08", "p0_09", "p0_10", "p0_11",
     "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_04", "p1_07",
@@ -344,7 +349,7 @@ proc testTable(dir: string) =
     elif name in Expected:
       writeFile(input / (name & ".j2c"), "")
     else:
-      copyFile(FixtureDir / "grey53ppm.j2k", input / (name & ".j2k"))
+      writeFile(input / (name & ".j2k"), RefusedPart2)
   copyFile(FixtureDir / "grey53.jp2", input / "a1.jp2")
   writeFile(input / "a2.j2k", "")
   addAlternatePaths(dir, input)
@@ -377,7 +382,7 @@ proc testTable(dir: string) =
   doAssert passed.code == 0, passed.output
   doAssert passed.output.endsWith($Expected.len & " of 23"), passed.output
   doAssert "p0_09 | pass | c0 peak 0/0 MSE 0.0/0.0" in passed.output, passed.output
-  doAssert "p0_05 | refused: " & $j2fPpm in passed.output, passed.output
+  doAssert "p0_05 | refused: " & $j2fPart2AnnexB in passed.output, passed.output
   doAssert "first path per named stream" in passed.output, "duplicate policy missing"
   doAssert "a1.jp2 | decoded | " in passed.output, passed.output
   doAssert "a2.j2k | The file is cut short. | " in passed.output, passed.output
@@ -391,7 +396,7 @@ proc testTable(dir: string) =
   samples[0] = samples[0] xor 1
   writePgx(pgx, 17, 37, 8, samples)
 
-  copyFile(FixtureDir / "grey53ppm.j2k", input / "p0_01.j2c")
+  writeFile(input / "p0_01.j2c", RefusedPart2)
   let refused = run(executable, "", [dir])
   doAssert refused.code == 1 and "(expected pass)" in refused.output, refused.output
   writeFile(input / "p0_01.j2c", "")

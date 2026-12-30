@@ -5,8 +5,8 @@
 ## While layout.nim refused both, every test here failed with j2UnsupportedFeature. Each of these
 ## was changed alone, and a test here failed. In packed.nim: a span left out of `joinHeaders`, and a
 ## tile with two spans taken for one without joining. In decode.nim: only the first span read,
-## the memory of the joined headers kept, and `lacksHeader` not asked for. In tile.nim: the joined
-## headers left out of the count. In packetsource.nim: `lacksHeader` told of headers in the packets.
+## the memory of the joined headers kept, and a tile whose headers stand apart told as shortened.
+## In tile.nim: the joined headers left out of the count.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -154,40 +154,56 @@ proc partsWithoutData() =
   doAssert split.decode.r.status == j2CutData
 
 proc shortened() =
-  ## T.800 B.11 lets the last part omit bytes, which are those of bodies here: `incomplete` tells it.
-  ## Headers that are missing are cut data, also where the data of their packets are gone too.
+  ## A tile whose packet headers stand apart is never shortened: data that end before the last
+  ## wanted packet are `j2CutData` with `incomplete` false, whatever the headers still hold, and
+  ## the pixels are those of the same packet bytes. In decode.nim: `isShortened` not asking where
+  ## the headers stand, so a cut in a body was told as shortened.
   let
     small = taken(Small)
-    size = small.bodies.parts[0].packets.len
-  for form in 0 .. 1:
-    for left in countup(0, size - 1, 37):
-      var short = small
-      short.bodies.parts[0].packets.setLen(left)
-      let
-        data = (if form == 0: short.inParts else: short.inMain).toBytes
-        got = data.decode
-        cut = data[0 ..< data.len - 2].decode
-      doAssert got.r.ok and got.r.info.incomplete, $left & ": " & got.r.describe
-      doAssert cut.r.status == j2CutData and not cut.r.info.incomplete, $left
-      doAssert cut.pixels == got.pixels, $left
-    for left in 1 ..< small.headers[0].len:
-      var short = small
-      short.headers[0].setLen(left)
-      let got = (if form == 0: short.inParts else: short.inMain).toBytes.decode
-      doAssert got.r.status == j2CutData and not got.r.info.incomplete, $left
-  # Header and data both end behind the first packet. Within the packets that is a shortened tile.
-  let first = tilesOf(fixture(Small)).tiles[0].bounds[0]
-  var
-    short = small
-    within = tiled(Small)
-  short.headers[0].setLen(int(first.body - first.first))
-  short.bodies.parts[0].packets.setLen(int(first.past - first.body))
-  within.parts[0].packets.setLen(int(first.past - first.first))
+    bounds = tilesOf(fixture(Small)).tiles[0].bounds
+    firstHeader = int(bounds[0].body - bounds[0].first)
+    firstBody = int(bounds[0].past - bounds[0].body)
+    secondBody = int(bounds[1].past - bounds[1].body)
+  doAssert bounds.len == 3 and firstHeader > 1 and firstBody > 2
   let
-    got = short.inParts.toBytes.decode
-    same = within.toBytes.decode
-  doAssert got.r.status == j2CutData and not got.r.info.incomplete
-  doAssert same.r.ok and same.r.info.incomplete and same.pixels == got.pixels
+    between = @[firstBody, firstBody + secondBody]
+    inBody = @[1, firstBody div 2, firstBody - 1]
+    inLast = firstBody + secondBody + int(bounds[2].past - bounds[2].body) div 2
+    headerCuts = [small.headers[0].len, firstHeader, firstHeader div 2]
+  func sameBodies(left: int): int =
+    var seen = 0
+    for packet in bounds:
+      let
+        header = int(packet.body - packet.first)
+        size = int(packet.past - packet.body)
+      if seen >= left:
+        break
+      elif seen + size <= left:
+        result += header + size
+        seen += size
+      else:
+        result += header + left - seen
+        seen = left
+  for form in 0 .. 1:
+    for headers in headerCuts:
+      for left in between & inBody & @[inLast]:
+        var short = small
+        short.headers[0].setLen(headers)
+        short.bodies.parts[0].packets.setLen(left)
+        let data = (if form == 0: short.inParts else: short.inMain).toBytes
+        let
+          got = data.decode
+          same = data[0 ..< data.len - 2].decode
+          name = $form & " headers " & $headers & " data " & $left
+        doAssert got.r.status == j2CutData and not got.r.info.incomplete,
+          name & ": " & got.r.describe
+        doAssert got.pixels.len > 0 and got.pixels == same.pixels, name
+        if headers == small.headers[0].len:
+          var within = tiled(Small)
+          within.parts[0].packets.setLen(sameBodies(left))
+          let plain = within.toBytes.decode
+          doAssert plain.r.ok and plain.r.info.incomplete and plain.pixels == got.pixels,
+            name
 
 proc withoutHeaders() =
   ## A tile for which the PPM counts no byte is cut, and the others are whole.

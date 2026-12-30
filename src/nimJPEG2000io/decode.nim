@@ -229,15 +229,19 @@ proc write[T: Sample](
     )
 
 func isShortened(
-    index: PartIndex, tile: int64, spans: openArray[Span], past: PacketPlace
+    index: PartIndex,
+    tile: int64,
+    spans: openArray[Span],
+    past: PacketPlace,
+    headers: HeaderPlace,
 ): bool =
   ## Whether the packets of a tile that end early do so as T.800 B.11 allows, which lets the last
-  ## part of a tile omit packet bytes. EOC rules out `partCut`. Headers that stand apart lie in
-  ## segments with lengths of their own, not among these bytes: when they lack a packet, some of
-  ## them are missing.
+  ## part of a tile omit packet bytes. EOC rules out `partCut`. A tile whose packet headers stand
+  ## apart is not this case: data that end before its last wanted packet are cut, whatever those
+  ## headers still hold.
   let found = index.tiles[index.find(uint16(tile))]
   result =
-    index.hasEoc and not past.lacksHeader and spans.len == int(found.count) and
+    headers == headersInPackets and index.hasEoc and spans.len == int(found.count) and
     found.announced <= found.count and endsInLastSpan(spans, past)
 
 proc readTile(
@@ -313,7 +317,8 @@ proc decodeTile(
           packets.toOpenArray(0, parts - 1)
 
         var step = work.readTile(data, styles, tile, spans, stop, budget, past, feature)
-        if step == j2CutData and index.isShortened(tile, spans, past):
+        if step == j2CutData and
+            index.isShortened(tile, spans, past, work.components[0].style.headers):
           incomplete = true
           step = j2Ok
         result = fault.goOn(step)
@@ -368,6 +373,7 @@ proc decodeTiles*(
   ## coefficients, and one whose bytes end early or are damaged has what `decodeBlock` says. Any
   ## failure outside `TileFaults` ends the decode at once and is returned in place of a fault.
   ## `incomplete` is set if packets in a tile end early at a boundary allowed by T.800 B.11.
+  ## A tile whose packet headers stand apart is not this case.
   ## `last` is the last tile that was finished, one without `usableParts` included, or -1 when
   ## none was. No tile behind it was written.
   ##
