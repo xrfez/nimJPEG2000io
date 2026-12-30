@@ -10,8 +10,8 @@
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fcalls.nim
 ##   mkdir corpus
 ##   for f in tests/fixtures/*.j[p2]* tests/fuzz/seeds/fcalls/*; do
-##     if [ "$(basename "$f")" = rgb-pixels ]; then cp "$f" corpus/
-##     else (head -c 24 /dev/zero; cat "$f") > corpus/$(basename "$f"); fi
+##     case "$f" in *rgb-pixels) cp "$f" corpus/ ;;
+##     *) (head -c 24 /dev/zero; cat "$f") > corpus/$(basename "$f") ;; esac
 ##   done
 ##   bin/fcalls -max_len=4096 -max_total_time=60 corpus
 ## A release build keeps every check on, and runs many times as many inputs as a debug one.
@@ -20,7 +20,9 @@
 ## file that is refused for a box behind its codestream, with another height in its ihdr box than
 ## in SIZ, and `comment-overrun`, a JP2 file of four tiles whose main header has bytes behind its
 ## comment that are no marker. `rgb-pixels` already holds its 24 option bytes, with bits 1 and 2 of
-## byte 20 set, and a one-pixel greyscale picture behind them: copy it as it is.
+## byte 20 set, and a one-pixel greyscale picture behind them: copy it as it is. So does
+## `components-rgb-pixels` (byte 20 = 6, a palette picture behind it): every seed whose name ends
+## in `rgb-pixels` is copied as it is.
 
 import nimJPEG2000io
 
@@ -39,10 +41,12 @@ func wide(low, shift: byte): int64 =
   cast[int64]((uint64(low) shl (shift and 63)) - uint64(shift shr 6))
 
 func pixelsOf(code: byte): J2kPixels =
-  ## Stored samples for half the codes, so for zero too, and RGB and RGBA for a quarter each.
+  ## Stored samples for a quarter of the codes, so for zero too, and RGB, RGBA and components for
+  ## a quarter each.
   case (code shr 1) and 3
   of 1: j2pRgb8
   of 2: j2pRgba8
+  of 3: j2pComponents
   else: j2pStored
 
 proc optionsOf(data: openArray[byte]): J2kOptions {.raises: [].} =
@@ -82,7 +86,7 @@ proc initialize(
   const rgb = staticRead("seeds/fcalls/rgb-pixels")
   doAssert rgb.len > 20 and (int(rgb[20]) shr 1 and 3) == 1
   var options: array[OptionBytes, byte]
-  for code, pixels in [j2pStored, j2pRgb8, j2pRgba8, j2pStored]:
+  for code, pixels in [j2pStored, j2pRgb8, j2pRgba8, j2pComponents]:
     options[20] = byte(code shl 1)
     doAssert optionsOf(options).pixels == pixels
   result = 0
@@ -121,9 +125,15 @@ proc check(r: J2kResult, options: J2kOptions, fileLen: int) {.raises: [].} =
     doAssert info.components.len > 0 and info.channels.len > 0
     doAssert int64(size) == info.output.width * info.output.height * info.pixelStride,
       "the two calls differ"
-    if options.pixels != j2pStored:
+    case options.pixels
+    of j2pRgb8, j2pRgba8:
       let channels = if options.pixels == j2pRgb8: 3 else: 4
       doAssert info.outputChannels.len == channels and info.pixelStride == channels
+    of j2pComponents:
+      doAssert info.pixels == j2pComponents
+      doAssert info.outputChannels.len == info.components.len
+    of j2pStored:
+      discard
 
 func atMost(limit, most: int64): int64 =
   ## A limit of zero is the default one, which is larger. A negative one stays.
