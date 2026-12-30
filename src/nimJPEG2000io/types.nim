@@ -261,7 +261,8 @@ type
       ## How densely the original was scanned or photographed. Zero when the file does not say,
       ## when either axis is 0 in the file, or when one lies outside 1e-12 to 1e12 points per metre.
       ## The picture is `image.width / x` metres wide at any `reduce`. At full size it has
-      ## `x * 0.0254 / pixelSpacing` pixels per inch.
+      ## `x * 0.0254 / pixelSpacing` pixels per inch, unless `pixelSpacing` is 0, as when the
+      ## picture's own header could not be read.
     displayDensity*: J2kDensity
       ## The density the file suggests for showing the picture, on the same terms.
     pixelSpacing*: int64

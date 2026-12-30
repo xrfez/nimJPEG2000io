@@ -127,7 +127,8 @@ func boundedDensity(resolution: Option[Resolution]): J2kDensity =
     raw = resolution.get(Resolution())
     x = raw.across.perMetre
     y = raw.down.perMetre
-  # The upper bound keeps conversion to int64 safe for callers that need it.
+  # A resolution that is not there has 0 on both axes, which the lower bound turns away. The upper
+  # one keeps conversion to int64 safe for callers that need it.
   if x in 1e-12 .. 1e12 and y in 1e-12 .. 1e12:
     result = J2kDensity(x: x, y: y)
 
