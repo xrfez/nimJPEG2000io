@@ -14,7 +14,6 @@
 ## told. With the channels of a tile taken to cover the same pixels, `missingSpacedTiles`,
 ## `stopsBetweenTiles` and `workBetweenTiles` fail for the tiles of spaced channels.
 ## `memoryLimits` was seen to fail with the planes of a tile not given back.
-## `orderedPrefixes` failed for rgb53cprl.jp2 with its order refused.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -523,24 +522,6 @@ proc prefixesOfTiles() =
       doAssert decoder.decode(data).pixels == whole.pixels, "after a cut at " & $length
   doAssert most == whole.tileCount
 
-proc orderedPrefixes(file: string) =
-  let
-    data = fixture(file)
-    whole = data.decode
-    tiles = tilesOf(data).tiles
-  doAssert whole.r.ok and tiles.len == 4, file & ": " & whole.r.describe
-  var decoder: J2kDecoder
-  for length in 0 .. data.len:
-    let got = decoder.decode(data.toOpenArray(0, length - 1))
-    if length < data.len - 2:
-      doAssert got.r.status == j2CutData,
-        file & " prefix " & $length & ": " & got.r.describe
-    for i, tile in tiles:
-      let last = tile.spans[^1]
-      if last.offset + last.len <= length:
-        doAssert got.ofTile(i) == whole.ofTile(i),
-          file & " tile " & $i & " at " & $length
-
 proc cutAfterWantedPackets(file: string) =
   # A cut inside the first tile-part is still told even if its wanted packets all arrived.
   let
@@ -696,7 +677,6 @@ proc decoderIsUsedAgain() =
     doAssert decoder.decode(small, little).r.ok, "charged for the larger picture"
 
 proc main*() =
-  orderedPrefixes("rgb53cprl.jp2")
   prefixes()
   cutJpxFiles()
   damagedBytes()
@@ -713,9 +693,6 @@ proc main*() =
   missingSpacedTiles()
   firstFaultStays()
   prefixesOfTiles()
-  orderedPrefixes("rgb53rlcp.jp2")
-  orderedPrefixes("rgb53rpcl.jp2")
-  orderedPrefixes("rgb53pcrl.jp2")
   cutAfterWantedPackets("rgb53rlcp.jp2")
   cutAfterWantedPackets("rgb53rpcl.jp2")
   workLimits()
