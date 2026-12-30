@@ -12,6 +12,9 @@
 ## second list made to compare a format fails testFormatMismatch, and `fits` without its own
 ## judgement of a depth or an entry's size fails testPaletteDepths.
 
+## Keeping the 16-bit bound or dropping the upper bound fails testPaletteDepths. Selecting
+## two or four input bytes for a three-byte column, or two output bytes, fails testByHand.
+
 import std/assertions
 import
   nimJPEG2000io/
@@ -131,11 +134,12 @@ proc plainPixel(picture: Picture, samples: openArray[int64]): seq[byte] =
     var value =
       storedNumber(samples[source.component], picture.components[source.component])
     if source.column != NoColumn:
-      let entry = max(0, min(picture.entries.high, int(value)))
+      let entry = max(0, int(min(int64(picture.entries.high), value)))
       value = picture.entries[entry][source.column]
-    result.add byte(value and 0xFF)
-    if source.depth > 8:
-      result.add byte((value shr 8) and 0xFF)
+    const StorageBytes = [1, 2, 4, 4, 8]
+    let size = StorageBytes[(source.depth - 1) div 8]
+    for i in 0 ..< size:
+      result.add byte((value shr (8 * i)) and 0xFF)
 
 proc planeOf[T](window: Rect, samples: openArray[int64]): WaveScratch[T] =
   var budget = unlimited()
@@ -241,18 +245,20 @@ proc check(picture: Picture, count: int) =
   checkRow[float64](picture, samples)
 
 proc testByHand() =
-  # Three entries of 8 bits unsigned, 12 signed and 5 signed, so that the plain writer is not
+  # Three entries of 8 bits unsigned, 20 signed and 5 signed, so that the plain writer is not
   # the only witness. The padding of the last value is not zero, and only its low bits count.
-  const columns = [column(8), column(12, signed = true), column(5, signed = true)]
+  const columns = [column(8), column(20, signed = true), column(5, signed = true)]
   var picture = paletted(component(2), 3, columns, [0, 1, 2])
-  picture.data = @[7'u8, 0x0F, 0xFE, 0x01, 8, 0x01, 0x23, 0x1F, 9, 0x08, 0x00, 0xF0]
-  picture.channels.palette.values = Span(offset: 0, len: 12)
+  picture.data = @[7'u8, 0xAF, 0xFF, 0xFE, 1, 8, 0x01, 0x23, 0x45, 31, 9, 8, 0, 0, 0xF0]
+  picture.channels.palette.values = Span(offset: 0, len: 15)
   # The indices 0, 1, 2, and 3 which is past the last entry.
   let planes = [planeOf[int64](rect(0, 0, 4, 1), [-2'i64, -1, 0, 1])]
-  var bytes: array[16, byte]
+  var bytes: array[24, byte]
   doAssert picture.emitted(planes, rect(0, 0, 4, 1), bytes) == j2Ok
-  doAssert bytes ==
-    [7'u8, 0xFE, 0xFF, 1, 8, 0x23, 0x01, 0xFF, 9, 0x00, 0xF8, 0xF0, 9, 0x00, 0xF8, 0xF0]
+  doAssert bytes == [
+    7'u8, 0xFE, 0xFF, 0xFF, 0xFF, 1, 8, 0x45, 0x23, 1, 0, 0xFF, 9, 0, 0, 0xF8, 0xFF,
+    0xF0, 9, 0, 0, 0xF8, 0xFF, 0xF0,
+  ]
 
 proc testColumns() =
   for depth in 1'i64 .. 16:
@@ -261,8 +267,8 @@ proc testColumns() =
       check(paletted(component(8), 256, columns, [0]), 256)
       check(paletted(component(8), 256, columns, [0, 1, 2]), 256)
       check(paletted(component(8), 200, columns, [2, 0, 0, 1, 2]), 200)
-  # Three and four columns of one width.
-  for depth in [8'i64, 12]:
+  # Moving a file-width cutoff or keeping the old depth limit made these checks fail.
+  for depth in [8'i64, 12, 17, 24, 25, 31, 32, 33, 38]:
     let columns = [column(depth), column(depth), column(depth), column(depth)]
     check(paletted(component(8), 100, columns, [0, 1, 2]), 100)
     check(paletted(component(8), 100, columns, [3, 1, 2, 0]), 100)
@@ -494,15 +500,11 @@ proc testRefusals() =
     doAssert feature == result and result in OutputUnsupportedFeatures
     doAssert dst == default(array[64, byte])
 
-  for depth in [17'i64, 24, 32, 33, 38]:
-    for signed in [false, true]:
-      let columns = [column(8), column(depth, signed)]
-      doAssert paletted(component(8), 4, columns, [0, 1]).refused == j2fSampleDepth
-  doAssert paletted(component(17), 4, [column(8)], [0]).refused == j2fSampleDepth
-  var sparse = paletted(component(8), 4, [column(8)], [0])
-  sparse.components[0].dx = 2
-  sparse.components[0].precision = 20
-  doAssert sparse.refused == j2fSampleDepth, "A spaced component, for its depth"
+  for depth in [32'i64, 33, 38]:
+    let picture = paletted(component(depth), 4, [column(depth, signed = true)], [0])
+    let first = -(1'i64 shl (depth - 1))
+    checkRow[int64](picture, [@[first, first + 1, -1, 1]])
+    checkRow[float64](picture, [@[first, first + 1, -1, 1]])
   # A transform of components that no channel takes is judged all the same.
   var feature = j2fUnspecified
   let g = component(8)
@@ -575,6 +577,8 @@ proc testHostile() =
     picture.components[0].precision = 0
   refuse "An index with a depth below zero":
     picture.components[0].precision = low(int64)
+  refuse "An index wider than 38 bits":
+    picture.components[0].precision = 39
   refuse "A component with another depth than its channel":
     picture.channels.sources[0] = ChannelSource(column: NoColumn, depth: 7)
   refuse "A component with another sign than its channel":
@@ -758,11 +762,11 @@ proc testFormatMismatch() =
     doAssert getMaxMem() == peak, "The comparison allocated"
 
 proc testPaletteDepths() =
-  # `lookUpRow` reads columns of 1 to 16 bits, and `fits` says so for any number.
+  # `lookUpRow` reads columns of 1 to 38 bits, and `fits` says so for any number.
   let palette = Palette(entries: 1, entryBytes: 8)
-  for depth in [low(int64), -1, 0, 17, 38, high(int64) - 6, high(int64)]:
+  for depth in [low(int64), -1, 0, 39, high(int64) - 6, high(int64)]:
     doAssert not ChannelSource(column: 0, depth: depth).fits(palette), $depth
-  for depth in [1'i64, 8, 9, 16]:
+  for depth in [1'i64, 8, 9, 16, 17, 24, 25, 32, 33, 38]:
     doAssert ChannelSource(column: 0, depth: depth).fits(palette), $depth
   for offset in [low(int64), -1, 7, high(int64)]:
     doAssert not ChannelSource(column: 0, offset: offset, depth: 16).fits(palette)

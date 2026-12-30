@@ -23,14 +23,15 @@ func estimates(): array[2 * MqStates.len, Estimate] =
 
 const Estimates = estimates()
 
-func contextEstimates(states: array[MqContext, uint8]): array[MqContext, Estimate] =
-  for context, state in states:
+func initialEstimates(): array[MqContext, Estimate] =
+  for context, state in InitialMqStates:
     result[context] = Estimates[2 * int(state)]
 
-const InitialEstimates = contextEstimates(InitialMqStates)
+const InitialEstimates = initialEstimates()
 
 type Mq* = object
-  ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. The private
+  ## Arithmetic registers, a borrowed segment, and the 19 adaptive contexts. `Mq()` has the
+  ## contexts of a new code-block; after `var mq: Mq` alone, call `resetContexts`. The private
   ## fields name the registers of T.800 C.3 (Table C.3, BYTEIN).
   data: ptr UncheckedArray[byte]
   next, limit: int ## Offsets of B1, the byte after B, and of the segment's end.
@@ -38,13 +39,19 @@ type Mq* = object
   interval: uint32 = 0x8000 ## A.
   previous: byte ## B, the byte read last.
   bits: int32 ## CT, the shifts left until the next byte is needed.
-  states: array[MqContext, Estimate] =
-    contextEstimates(default(typeof(InitialMqStates)))
+  states: array[MqContext, Estimate] = InitialEstimates
+    ## Those of T.800 Table D.7, so that a new decoder is ready for its first segment.
 
 proc resetContexts*(mq: var Mq) {.raises: [].} =
   ## Resets the probability states and MPS values to T.800 Table D.7.
-  ## Call at the start of a code-block and when its coding style calls for a reset.
+  ## Call before another code-block and when the coding style calls for a reset.
   mq.states = InitialEstimates
+
+# These two run without the compiler's checks, on ranges that T.800 C.3 gives. `byteIn` compares
+# `next` with `limit` before it reads, and `next` stops there. `bits` is 7 or 8 after `byteIn`,
+# 0 or 1 after `start`, and never below 0, as `renormalize` takes at most `bits` from it. The
+# code register is unsigned: what a shift drops from it is meant to go.
+{.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
 
 proc byteIn(mq: var Mq) {.inline, raises: [].} =
   # T.800 C.3.4 and D.4.1. Only real non-marker bytes advance the offset.
@@ -66,6 +73,22 @@ proc byteIn(mq: var Mq) {.inline, raises: [].} =
       mq.code += 0xFF00
   else:
     mq.code += 0xFF00
+
+proc renormalize(mq: var Mq) {.inline, raises: [].} =
+  # T.800 C.3.3. A lies in 1..0x7FFF, so at most 15 shifts restore its leading bit.
+  # Shift C in chunks ending at byte boundaries, where BYTEIN inserts the next byte.
+  # The loop body runs once for each byte brought in, not once a bit, and the shift after it
+  # does the rest: that saves mispredictions.
+  var shifts = int32(countLeadingZeroBits(mq.interval) - 16)
+  mq.interval = mq.interval shl shifts
+  while shifts > mq.bits:
+    mq.code = mq.code shl mq.bits
+    shifts -= mq.bits
+    mq.byteIn()
+  mq.code = mq.code shl shifts
+  mq.bits -= shifts
+
+{.pop.}
 
 proc start*(mq: var Mq, data: openArray[byte], span: Span): J2kStatus {.raises: [].} =
   ## Starts a segment with the current contexts. Returns `j2InvalidRequest` for a negative
@@ -91,20 +114,6 @@ proc start*(mq: var Mq, data: openArray[byte], span: Span): J2kStatus {.raises: 
     mq.code = mq.code shl 7
     mq.bits -= 7
     mq.interval = 0x8000
-
-proc renormalize(mq: var Mq) {.inline, raises: [].} =
-  # T.800 C.3.3. A lies in 1..0x7FFF, so at most 15 shifts restore its leading bit.
-  # Shift C in chunks ending at byte boundaries, where BYTEIN inserts the next byte.
-  # The loop body runs once for each byte brought in, not once a bit, and the shift after it
-  # does the rest: that saves mispredictions.
-  var shifts = int32(countLeadingZeroBits(mq.interval) - 16)
-  mq.interval = mq.interval shl shifts
-  while shifts > mq.bits:
-    mq.code = mq.code shl mq.bits
-    shifts -= mq.bits
-    mq.byteIn()
-  mq.code = mq.code shl shifts
-  mq.bits -= shifts
 
 proc decision*(mq: var Mq, context: MqContext): bool {.inline, raises: [].} =
   ## Decodes one bit from the current segment. Call after a successful `start`.

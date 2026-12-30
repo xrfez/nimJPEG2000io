@@ -14,6 +14,9 @@
 ## had or for a tile without a pixel fails testFirstTile. Every check in `refusal` and
 ## `emit` has a case in testRefusals, testMismatches or testBudget that fails without it.
 
+## Storing a wide row as uint16, or selecting that width for uniform channels, fails
+## testDepths. Selecting it for mixed channels fails testSideBySide.
+
 import std/[assertions, math, sequtils]
 import nimJPEG2000io/[budget, channels, coding, grid, output, pixels, synthesis, types]
 
@@ -189,9 +192,9 @@ func plainValue(sample: float64, c: Component): int64 =
 func addPlain[T](bytes: var seq[byte], sample: T, c: Component) =
   ## The plain writer that `emit` is compared with: one sample, the low byte first.
   let value = plainValue(sample, c)
-  bytes.add byte(value and 0xFF)
-  if c.precision > 8:
-    bytes.add byte((value shr 8) and 0xFF)
+  let size = [1, 2, 4, 4, 8][(c.precision - 1) div 8]
+  for i in 0 ..< size:
+    bytes.add byte((value shr (8 * i)) and 0xFF)
 
 func plainRow[T](
     channels: openArray[seq[T]], components: openArray[Component]
@@ -323,7 +326,8 @@ proc checkDepth(T: typedesc, c: Component) =
       $T & " in " & $count & " channels of " & $c
 
 proc testDepths() =
-  for depth in 1'i64 .. 16:
+  # Four-byte stores and a retained float bias both failed at eight-byte depths.
+  for depth in 1'i64 .. 38:
     for signed in [false, true]:
       checkDepth(int64, component(depth, signed))
       checkDepth(float64, component(depth, signed))
@@ -376,6 +380,10 @@ proc testSideBySide() =
     for sample in samples:
       real[^1].add float64(sample)
   doAssert rowOf(real, components) == @expected
+  for (middle, last) in [(24, 5), (38, 32)]:
+    let wide = [component(8), component(middle, signed = true), component(last)]
+    doAssert rowOf(whole, wide) == plainRow(whole, wide)
+    doAssert rowOf(real, wide) == plainRow(real, wide)
 
 func sampleAt(x, y: int64, channel: int): int64 =
   ## Different for neighbours in every direction, and never `Canary` once shifted.
@@ -716,8 +724,6 @@ proc refused(
 
 proc testRefusals() =
   let
-    deep = component(17)
-    deepest = component(38, signed = true)
     twelve = component(12)
     signed = component(8, signed = true)
     wide = Component(dx: 2, dy: 1, precision: 8)
@@ -725,12 +731,7 @@ proc testRefusals() =
     g = grey()
   # Legal, and named.
   for (components, transform, name) in [
-    (@[deep], ctNone, j2fSampleDepth),
-    (@[deep, deep, deep], ctReversible, j2fSampleDepth),
-    (@[g, g, g, deepest], ctReversible, j2fSampleDepth),
-    (@[g, deep, g], ctNone, j2fSampleDepth),
-    (@[g, g, g], ctPart1, j2fPart2AnnexA),
-    (@[g, g, g], ctPart2, j2fPart2AnnexJ),
+    (@[g, g, g], ctPart1, j2fPart2AnnexA), (@[g, g, g], ctPart2, j2fPart2AnnexJ)
   ]:
     doAssert refused(components, transform, j2UnsupportedFeature) == name
     doAssert name in OutputUnsupportedFeatures
@@ -864,6 +865,7 @@ proc testScratchBytes() =
     (@[g, component(1), component(8, signed = true)], 15'i64, 135'i64),
     (@[word, word, word], 30'i64, 150'i64),
     (@[word, short, word], 30'i64, 150'i64),
+    (@[component(17), component(24), component(31)], 60'i64, 180'i64),
     (@[g, word, g], 0'i64, 120'i64),
     (@[g, g, word], 0'i64, 120'i64),
     (@[g, g, g, g], 20'i64, 140'i64),

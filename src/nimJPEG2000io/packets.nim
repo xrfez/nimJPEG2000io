@@ -511,7 +511,7 @@ proc walkPackets(
     key: PacketKey
     done = false
     packets = 0'i64
-  result = startWalk(components, budget, scratch.hand.questions, walk, feature)
+  result = startWalk(components, budget, scratch.hand.questions, walk)
   while result == j2Ok and not done:
     result = walk.next(budget, key, done)
     if result == j2Ok and not done:
@@ -625,10 +625,11 @@ proc readPackets*(
   ## A block gets what each layer brings of it: a span a layer, joined by `join`.
   ## In LRCP order, the layers before the last are read whole, and the last stops at the highest
   ## resolution a component wants. In RLCP and RPCL, all layers stop at that resolution.
+  ## In PCRL and CPRL, every packet of the tile is read.
   ##
   ## `stop` is asked, unless it is nil, each time that `WorkPerQuestion` more units of work are
-  ## done, during RPCL setup, between two packets and inside one that has many blocks, and
-  ## after each 65,536 packets. It is asked more often while a packet brings the bytes of more
+  ## done, during setup of any position order, between packets, inside packets with many blocks,
+  ## and after each 65,536 packets. It is asked more often while a packet brings the bytes of more
   ## than 65,536 blocks and while the states of 2^20 precincts or more are made. It is not asked
   ## again after it said true, and not kept after the call. A tile with
   ## less work and fewer packets asks nothing, nor does the precinct count before setup.
@@ -672,12 +673,11 @@ proc readPackets*(
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
   ##   this module: T.800 sets none (B.10.7.1). Nothing of that packet is kept;
-  ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` and the order's
-  ##   `refusal` do, named in `feature`;
+  ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` does, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;
-  ## - `j2Stopped` when `stop` said true, including during RPCL setup. A stop in a header keeps
-  ##   nothing of that packet, and one in its body the blocks before it. `scratch` and `blocks`
-  ##   can be used again or released as after any other failure;
+  ## - `j2Stopped` when `stop` said true, including setup of any position order. A stop in a
+  ##   header keeps nothing of that packet, and one in its body keeps the blocks before it.
+  ##   `scratch` and `blocks` can be used again or released as after any other failure;
   ## - `j2InvalidRequest` as `packetMemory` does, for a span with a negative offset or
   ##   length, and for a budget that has less charged than the storage holds.
   var

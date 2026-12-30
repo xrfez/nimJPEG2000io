@@ -3,8 +3,8 @@
 
 import
   ./[
-    budget, channels, coding, grid, layout, order, output, packets, parts, passes,
-    pixels, rows, segments, synthesis, types,
+    budget, channels, coding, grid, layout, output, packets, parts, passes, pixels,
+    rows, segments, synthesis, types,
   ]
 
 const
@@ -123,12 +123,6 @@ func checkWavelets(
       feature = j2fCoc
       result = j2UnsupportedFeature
 
-func checkStyle(style: Style, feature: var J2kFeature): J2kStatus =
-  ## Asks the packet order and then the coding passes for what they refuse.
-  result = refusal(style.packets.progression, feature)
-  if result == j2Ok:
-    result = refusal(style.coding, feature)
-
 proc nextComponent(
     plan: Plan,
     canvas: Canvas,
@@ -215,7 +209,7 @@ proc checkTile(
       tileMemory(canvas, plan, components, format, channels.sources, bytes, feature)
   if result == j2Ok:
     for tc in components:
-      result = checkStyle(tc.style, feature)
+      result = refusal(tc.style.coding, feature)
       if result != j2Ok:
         return
 
@@ -270,7 +264,9 @@ proc largestTile(
     feature: var J2kFeature,
 ): J2kStatus =
   ## Judges the touched tiles in raster order, up to the first that refuses the picture, and
-  ## returns the memory of the largest.
+  ## returns the memory of the largest. In a picture of several tiles, those with invalid
+  ## settings go into `badTiles`. With `standing` not `j2Ok` only the components are asked, and
+  ## `largest` stays 0.
   var
     components: seq[TileComponent] = @[]
     anyUsable = false
@@ -334,8 +330,9 @@ proc checkTiles*(
   ## - the records of `recordBytes`. The list of what the request needs is made here too;
   ## - what `packetMemory` counts: the list of blocks, and the tag trees and block states of the
   ##   largest precinct, or of all precincts when there are several layers. The table of the packet
-  ##   order is in that count, though it is given back before the planes are made. Each slot
-  ##   takes 8 bytes in LRCP and RLCP or 88 in RPCL, plus 8 bytes with several layers;
+  ##   order is in that count, though it is given back before the planes are made. For each
+  ##   component and resolution it takes 8 bytes in LRCP and RLCP or 88 in RPCL, PCRL and CPRL,
+  ##   plus 8 bytes with several layers;
   ## - the coefficients and the flags of one block, as the blocks of all components are decoded
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are
@@ -357,9 +354,10 @@ proc checkTiles*(
   ## - what `tileComponents` returns for a component that the plan cannot have, among it
   ##   `j2InvalidRequest` for one with fewer levels than the request skips;
   ## - `j2UnsupportedFeature`, named in `feature`, for what `refusal` of the output refuses, for
-  ##   components of two wavelets, and for what the packets, their order and the coding passes
+  ##   components of two wavelets, and for what the packets and the coding passes
   ##   refuse;
-  ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded.
+  ## - `j2BadHeader` when there are `badTiles` and no other tile can be decoded, or the settings
+  ##   of the only tile are bad.
   ##
   ## Returns `j2LimitReached` when the budget lacks the work or the memory, also for a sum beyond
   ## int64, and `j2InvalidRequest` for a canvas without components, for channels without

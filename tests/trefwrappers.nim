@@ -1,8 +1,8 @@
 ## What the boxes of the reference pictures in tests/fixtures hold: palettes, channel definitions
 ## and JPX.
 ##
-## Seen failing with 16-bit samples read with their bytes swapped, and with the manifest's last
-## field ignored, in refpics.nim.
+## Seen failing with 16-bit samples read with their bytes swapped, and with the manifest's channel
+## layout ignored, in refpics.nim.
 ## Seen failing with each file of a palette, of channel definitions or of JPX copied over each
 ## other one, and with the manifest's field of meanings ignored in refpics.nim; with a feature
 ## left out of the rreq of jpx53opacity.jpf, with one too many there, and with no rreq at all.

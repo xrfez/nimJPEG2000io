@@ -22,7 +22,7 @@ proc openCounts(
     walk: var Walk,
 ): J2kStatus =
   let slots = (levels + 1) * components.len
-  result = budget.charge(costWork, slots)
+  result = prepareCounts(walk.kind, slots, levels, budget)
   if result == j2Ok:
     var
       table = newSeqOfCap[int64](slots)
@@ -39,7 +39,7 @@ proc openCounts(
         if layers > 1:
           walk.starts.add precincts
           precincts += count # `countPackets` has added them up before.
-    startCounted(walk.kind, table, levels + 1, layers, walk.order)
+    result = startCounted(walk.kind, table, levels + 1, layers, walk.order)
 
 func splitLastLayer(
     walk: var Walk, components: openArray[TileComponent], levels: int, layers: uint16
@@ -69,11 +69,11 @@ proc startWalk*(
     budget: var Budget,
     questions: var Questions,
     walk: var Walk,
-    feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Starts the walk over the packets of a tile checked by `countPackets`. In LRCP only the
   ## last layer can end at the highest wanted resolution. RLCP and RPCL end after all layers
-  ## of that resolution. The caller charges the memory of the tables and any heap.
+  ## of that resolution. PCRL and CPRL read through the end of the tile. The caller charges
+  ## the memory of the tables and any heap.
   let
     packets = components[0].style.packets
     levels = packetLevels(components)
@@ -83,13 +83,11 @@ proc startWalk*(
     result = openCounts(components, levels, packets.layers, budget, fresh)
     if result == j2Ok and packets.progression == progLrcp:
       fresh.splitLastLayer(components, levels, packets.layers)
-  of progRpcl:
+  of PositionOrders:
     result = startPositions(
-      components, levels, packets.layers, budget, questions, fresh.positions,
-      fresh.starts,
+      packets.progression, components, levels, packets.layers, budget, questions,
+      fresh.positions, fresh.starts,
     )
-  of progPcrl, progCprl:
-    result = refusal(packets.progression, feature)
   if result == j2Ok:
     walk = fresh
 
@@ -97,7 +95,7 @@ proc next*(
     walk: var Walk, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Gives the next packet in the order selected for this tile.
-  if walk.kind == progRpcl:
+  if walk.kind in PositionOrders:
     result = walk.positions.next(budget, key, done)
   else:
     result = walk.order.next(budget, key, done)

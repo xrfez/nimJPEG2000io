@@ -2,7 +2,7 @@
 ##
 ## Seen failing with each of these broken in refpics.nim: the KeyError of the lookup removed,
 ## 16-bit samples read with their bytes swapped, signed samples of 8 or of 16 bits read as
-## unsigned, subsampled channels read as interleaved, and the manifest's last field ignored.
+## unsigned, subsampled channels read as interleaved, and the manifest's channel layout ignored.
 ## Seen failing with another file in the place of one with tile-parts, precincts, changes of
 ## order or mixed depths, also one that differs in the order of its packets or in its components
 ## alone, and with another sign in the manifest for a channel of mixed53.j2k. So too with another
@@ -178,6 +178,28 @@ block tiles_of_spaced_channels:
       # T.800 Table A.20: 1 is the 5/3 wavelet, 0 the 9/7.
       doAssert header.bodies(Cod)[0][9].int == ord(wavelet == "53"), name
       doAssert r.tileParts.mapIt(it.tile) == toSeq(0 .. 8), name
+
+block position_orders_with_offset_tiles:
+  for (name, order, parts) in [
+    ("rgb53pcrlsubtiles.j2k", 3, 1), ("rgb53cprlsubparts.j2k", 4, 3)
+  ]:
+    let
+      r = reference(name, 0)
+      header = r.mainHeader
+      siz = header.bodies(Siz)[0]
+      cod = header.bodies(Cod)[0]
+      found = r.tileParts
+    doAssert (r.x, r.y) == (5, 3), name
+    doAssert (siz.number(18, 4), siz.number(22, 4)) == (47, 39), name
+    doAssert (siz.number(26, 4), siz.number(30, 4)) == (2, 1), name
+    doAssert r.layout.mapIt((it.dx, it.dy)) == @[(1, 1), (2, 2), (2, 1)], name
+    doAssert (cod[0].int, cod[1].int, cod.number(2, 2), cod[9].int) == (1, order, 2, 1),
+      name
+    doAssert cod[10 .. ^1] == @[0x22'u8, 0x43, 0x45], name
+    doAssert found.len == 4 * parts, name
+    for i, part in found:
+      doAssert (part.tile, part.part, part.parts) == (i div parts, i mod parts, parts),
+        name
 
 block mixed_depths_and_signs:
   for (name, spacings) in [

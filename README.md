@@ -54,11 +54,12 @@ checks, which are a second net for files you do not trust.
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
-- Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP, RLCP or RPCL order.
-  Any number of quality layers, precincts of any size.
+- Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP, RLCP, RPCL,
+  PCRL or CPRL order. Any number of quality layers, precincts of any size.
 - When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
   is zero wherever its samples would appear if another tile can be decoded.
-- Samples of 1 to 16 bits, signed or not, also of different depths in one picture.
+- Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
+  [Sample storage](docs/guide/decode.md#what-comes-out) gives the byte widths and order.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
 - The code-block styles RESET, vertically causal contexts, predictable termination and segmentation symbols.
@@ -74,9 +75,9 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-The PCRL and CPRL packet orders and changes of the order are refused, along with regions of interest,
-packed packet headers, SOP and EPH markers, the code-block styles BYPASS and TERMALL, samples of more
-than 16 bits, High-throughput (Part 15), and the extensions of Part 2.
+Changes of packet order (POC) are refused, along with regions of interest,
+packed packet headers, SOP and EPH markers, the code-block styles BYPASS and TERMALL,
+High-throughput (Part 15), and the extensions of Part 2.
 
 A refusal names the feature, from a peek already. [What to do instead](docs/limits.md#what-it-cannot-do).
 

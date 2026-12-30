@@ -1,13 +1,15 @@
-## Merges the precinct positions of a tile in RPCL order (T.800 B.12.1.3).
+## Merges the precinct positions of a tile in RPCL, PCRL or CPRL order (T.800 B.12.1.3–5).
 
 from std/bitops import fastLog2
-import ./[budget, grid, layout, order, types]
+import ./[budget, coding, grid, layout, order, types]
 
 type
   Lattice = object
+    ## A precinct raster on the reference grid with its first position clipped to the tile.
     x, y, stepX, stepY, columns, count: int64
 
   Head = object
+    ## The next precinct on the reference grid. A new row starts again at the lattice's x.
     x, y, precinct, resolution, component: int64
 
   PositionWalk* = object
@@ -15,35 +17,48 @@ type
     grids: seq[Lattice]
     heap: seq[Head]
     components, layers, layer: int64
+    order: ProgressionOrder
 
-const GridWork = 32'i64 ## Work per component-resolution slot, including empty slots.
+const PositionOrders* = {progRpcl, progPcrl, progCprl}
+  ## Orders that merge precinct positions.
+
+# Covers deriving the reference-grid lattice and recording it, even for an empty slot.
+const GridWork = 32'i64
 
 func positionBytes*(slots: int64): int64 {.raises: [].} =
   ## Bytes of grids and heap for the given number of component-resolution slots in a tile.
   slots * (sizeof(Lattice) + sizeof(Head))
 
-func before(a, b: Head): bool {.inline.} =
-  (a.resolution, a.y, a.x, a.component) < (b.resolution, b.y, b.x, b.component)
+func before(a, b: Head, order: ProgressionOrder): bool {.inline.} =
+  if order == progRpcl:
+    result =
+      (a.resolution, a.y, a.x, a.component) < (b.resolution, b.y, b.x, b.component)
+  elif order == progCprl:
+    result =
+      (a.component, a.y, a.x, a.resolution) < (b.component, b.y, b.x, b.resolution)
+  else:
+    result =
+      (a.y, a.x, a.component, a.resolution) < (b.y, b.x, b.component, b.resolution)
 
-func push(heap: var seq[Head], head: Head) =
+func push(heap: var seq[Head], head: Head, order: ProgressionOrder) =
   # Capacity for every slot is reserved once during setup.
   var at = heap.len
   heap.add head
   while at > 0:
     let parent = (at - 1) div 2
-    if not head.before(heap[parent]):
+    if not head.before(heap[parent], order):
       break
     heap[at] = heap[parent]
     at = parent
   heap[at] = head
 
-func siftDown(heap: var openArray[Head], head: Head) =
+func siftDown(heap: var openArray[Head], head: Head, order: ProgressionOrder) =
   var at = 0
   while at < heap.len div 2:
     var child = 2 * at + 1
-    if child < heap.high and heap[child + 1].before(heap[child]):
+    if child < heap.high and heap[child + 1].before(heap[child], order):
       inc child
-    if not heap[child].before(head):
+    if not heap[child].before(head, order):
       break
     heap[at] = heap[child]
     at = child
@@ -93,6 +108,7 @@ proc seed(
   var precincts = 0'i64
   result = j2Ok
   for slot, grid in walk.grids:
+    # An insertion climbs at most log2(heap length + 1) levels, with one comparison per level.
     result = budget.charge(costWork, 8 + 4 * fastLog2(walk.heap.len + 1))
     if result == j2Ok:
       result = questions.askWhenDue(budget)
@@ -102,14 +118,18 @@ proc seed(
     if result != j2Ok:
       return
     if grid.count > 0:
-      walk.heap.push Head(
-        x: grid.x,
-        y: grid.y,
-        resolution: slot div walk.components,
-        component: slot mod walk.components,
+      walk.heap.push(
+        Head(
+          x: grid.x,
+          y: grid.y,
+          resolution: slot div walk.components,
+          component: slot mod walk.components,
+        ),
+        walk.order,
       )
 
 proc startPositions*(
+    order: ProgressionOrder,
     components: openArray[TileComponent],
     highest: int,
     layers: uint16,
@@ -118,16 +138,18 @@ proc startPositions*(
     walk: var PositionWalk,
     starts: var seq[int64],
 ): J2kStatus {.raises: [].} =
-  ## Sets up an RPCL walk from tile-components through resolution `highest` inclusive.
+  ## Sets up an RPCL, PCRL or CPRL walk from tile-components through resolution `highest` inclusive.
   ## The caller charges the memory of its grids and heap, and of `starts` with several layers.
   ## Charges work for each slot and for seeding the heap. Asks `questions` as work comes due.
+  ## An order outside `PositionOrders` returns `j2InvalidRequest`.
   ## On failure `walk` and `starts` are unchanged.
-  if components.len notin 1 .. MaxComponents or highest notin 0 .. MaxDecompositionLevels or
-      layers == 0:
+  if order notin PositionOrders or components.len notin 1 .. MaxComponents or
+      highest notin 0 .. MaxDecompositionLevels or layers == 0:
     result = j2InvalidRequest
   else:
     var
-      fresh = PositionWalk(components: components.len, layers: int64(layers))
+      fresh =
+        PositionWalk(order: order, components: components.len, layers: int64(layers))
       offsets: seq[int64] = @[]
     result = collectGrids(components, highest, budget, questions, fresh.grids)
     if result == j2Ok:
@@ -141,7 +163,7 @@ func advance(walk: var PositionWalk, head: Head) =
   if head.precinct == grid.count - 1:
     let last = walk.heap.pop()
     if walk.heap.len > 0:
-      walk.heap.siftDown(last)
+      walk.heap.siftDown(last, walk.order)
   else:
     var next = head
     inc next.precinct
@@ -151,12 +173,12 @@ func advance(walk: var PositionWalk, head: Head) =
       next.y += grid.stepY - next.y mod grid.stepY
     else:
       next.x += grid.stepX - next.x mod grid.stepX
-    walk.heap.siftDown(next)
+    walk.heap.siftDown(next, walk.order)
 
 proc next*(
     walk: var PositionWalk, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
-  ## Gives a packet in RPCL order, or sets `done` and leaves `key` unchanged at the end.
+  ## Gives a packet in the chosen order, or sets `done` and leaves `key` unchanged at the end.
   ## Charges one unit per packet and the cost of advancing the heap on the final layer.
   ## If the work is refused, the walk and both outputs are unchanged.
   if walk.heap.len == 0:
@@ -167,6 +189,7 @@ proc next*(
       last = walk.layer == walk.layers - 1
       advanceWork =
         if last:
+          # Sifting down compares the children and then the chosen child against the head.
           8 + 8 * fastLog2(walk.heap.len)
         else:
           0

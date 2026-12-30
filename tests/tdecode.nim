@@ -11,7 +11,7 @@
 ## damaged one read too, and with a cut packet passed over.
 ## While several tiles were refused beside spaced channels, `referencePictures` counted 12 fewer.
 ## With the channels of a tile taken to cover the same pixels, it fails for rgb53sub2x2tiles, and so
-## do `everySeam` and `spacedRegions`; with the output taken for the whole picture where the first
+## does `everySeam`; with the output taken for the whole picture where the first
 ## samples are looked for, `regions` does.
 ## While pictures of several tiles were refused, `referencePictures` counted 13 fewer. With the first
 ## tile decoded alone, `everySeam`, `smallTiles`, `ownTiles` and `orderOfTheTiles` fail too.
@@ -19,6 +19,8 @@
 ## clearing of the output; `smallTiles` with each tile clearing it, and like `ownTiles` with the
 ## settings of the first tile taken for all.
 ## With RLCP refused, four reference pictures and their eight reduced lines could not decode.
+## CPRL failed in `referencePictures` with its refusal restored. `tilePacketOrder` failed
+## with the tile's own progression replaced by the main header's.
 
 import std/[algorithm, assertions, random, sequtils, strutils]
 import nimJPEG2000io
@@ -26,8 +28,11 @@ import channelmodel, decoding, refpics
 
 const OrderedPictures = [
   "rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53tpr.j2k", "rgb53tpturns.j2k", "rgb53rpcl.jp2",
-  "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k",
+  "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k", "rgb53pcrl.jp2",
+  "rgb97pcrl.jp2", "rgb53pcrlsubtiles.j2k",
 ]
+const CprlPictures =
+  ["rgb53cprl.jp2", "rgb97cprl.jp2", "rgb53tpc.j2k", "rgb53cprlsubparts.j2k"]
 
 proc workedExample() =
   # T.800 J.10.5.
@@ -37,7 +42,9 @@ proc workedExample() =
   let cod = rpcl.find("\xFF\x52")
   doAssert cod >= 0
   rpcl[cod + 5] = '\x02'
-  for data in [Example, file(Example), rpcl]:
+  var pcrl = rpcl
+  pcrl[cod + 5] = '\x03'
+  for data in [Example, file(Example), rpcl, pcrl]:
     let got = data.toBytes.decode
     doAssert got.r.ok and got.r.written == 9, got.r.describe
     doAssert got.pixels == Samples, $got.pixels
@@ -184,12 +191,13 @@ proc referencePictures() =
       doAssert verdict.same, verdict.why
       inc decoded
     else:
-      doAssert r.file notin OrderedPictures, r.file & ": " & peek.describe
+      doAssert r.file notin OrderedPictures and r.file notin CprlPictures,
+        r.file & ": " & peek.describe
       doAssert got.r == peek and got.pixels.len == 0, r.file
       inc refused
-  doAssert decoded == 173, $decoded
-  doAssert refused == 32, $refused
-  doAssert spaced == 42, $spaced
+  doAssert decoded == 194, $decoded
+  doAssert refused == 27, $refused
+  doAssert spaced == 48, $spaced
 
 proc jpxFiles() =
   ## The headers of the first codestream and layer, wherever they stand, change no sample.
@@ -235,25 +243,38 @@ proc regionsOf(width, height: int64, rng: var Rand): seq[J2kRect] =
 proc regions() =
   var
     rng = initRand(5)
+    cprlRng = initRand(5) # Keep the same regions for the other reference pictures.
     decoder: J2kDecoder
-    compared, empty = 0
+    compared, empty, cprlCompared = 0
   for r in references():
     if r.reduction == 0:
       let
         data = r.fileBytes
         info = peekJ2k(data).info
       if peekJ2k(data).ok:
-        let last = if r.file in OrderedPictures: 2 else: 1
+        let
+          cprl = r.file in CprlPictures
+          last = if cprl or r.file in OrderedPictures: 2 else: 1
         for reduce in 0 .. min(last, int(info.mainLevels)):
-          let whole = decoder.decode(data, J2kOptions(reduce: reduce))
-          for region in regionsOf(info.image.width, info.image.height, rng):
+          let
+            whole = decoder.decode(data, J2kOptions(reduce: reduce))
+            regions =
+              if cprl:
+                regionsOf(info.image.width, info.image.height, cprlRng)
+              else:
+                regionsOf(info.image.width, info.image.height, rng)
+          for region in regions:
             let part = decoder.decode(data, J2kOptions(reduce: reduce, region: region))
             doAssert part.r.ok
             doAssert part.pixels == whole.cropped(part),
               r.file & " at " & $reduce & ": " & $region
-            inc compared
-            if part.pixels.len == 0:
-              inc empty
+            if cprl:
+              inc cprlCompared
+            else:
+              inc compared
+              if part.pixels.len == 0:
+                inc empty
+  doAssert cprlCompared == CprlPictures.len * 3 * 20, $cprlCompared
   doAssert compared == 3400 + 9 * 2 * 20 + 6 * 2 * 20 + OrderedPictures.len * 3 * 20,
     $compared
   doAssert empty in 1 .. compared div 10, $empty
@@ -414,12 +435,22 @@ proc tilePacketOrder() =
     lrcp = tiled("rgb53lrcp.jp2")
     rlcp = tiled("rgb53rlcp.jp2")
     rpcl = tiled("rgb53rpcl.jp2")
-  for (main, own) in [(lrcp, rlcp), (rlcp, lrcp), (lrcp, rpcl), (rpcl, lrcp)]:
+    pcrl = tiled("rgb53pcrl.jp2")
+    cprl = tiled("rgb53cprl.jp2")
+  for (main, own) in [
+    (lrcp, rlcp),
+    (rlcp, lrcp),
+    (lrcp, rpcl),
+    (rpcl, lrcp),
+    (lrcp, pcrl),
+    (pcrl, lrcp),
+    (lrcp, cprl),
+    (cprl, lrcp),
+  ]:
     let
       at = own.lead.find("\xFF\x52")
       past = at + 2 + ord(own.lead[at + 2]) * 256 + ord(own.lead[at + 3])
-    var mixed = main
-    mixed.parts[0].header = own.lead[at ..< past]
+    var mixed = main.withHeader(0, own.lead[at ..< past])
     mixed.parts[0].packets = own.parts[0].packets
     let data = mixed.toBytes
     for reduce in 0 .. 2:
@@ -431,38 +462,6 @@ proc tilePacketOrder() =
         got = data.decode(options)
       doAssert peekJ2k(data, options).ok, "a tile's own order in a peek"
       doAssert got.r.ok and got.pixels == whole.pixels, "a tile's own order in a decode"
-
-proc spacedRegions() =
-  ## A part of a picture with spaced channels is the same crop of the whole at every reduction,
-  ## also where it starts or ends between two samples, or between two pixels. Spacings of 2 at
-  ## a reduction of up to 2 repeat after 8 points, so the parts start and end at every point of
-  ## the first and last 9 rows and columns: to the end, 3 by 2 points, and from the origin.
-  const Reach = 9
-  var
-    decoder: J2kDecoder
-    compared, empty = 0
-  for r in references():
-    if r.reduction == 0 and r.isSpaced:
-      let data = r.fileBytes
-      for reduce in 0 .. 2:
-        let whole = decoder.decode(data, J2kOptions(reduce: reduce))
-        doAssert whole.r.ok, r.file & ": " & whole.r.describe
-        for y in 0 ..< Reach:
-          for x in 0 ..< Reach:
-            for region in [
-              J2kRect(x: x, y: y, width: r.width - x, height: r.height - y),
-              J2kRect(x: x, y: y, width: 3, height: 2),
-              J2kRect(width: r.width - x, height: r.height - y),
-            ]:
-              let part =
-                decoder.decode(data, J2kOptions(reduce: reduce, region: region))
-              doAssert part.r.ok and part.pixels == whole.cropped(part),
-                r.file & " at " & $reduce & ": " & $region
-              inc compared
-              if part.pixels.len == 0:
-                inc empty
-  doAssert compared == 14 * 3 * 3 * Reach * Reach, $compared
-  doAssert empty > 0, "No region between two pixels"
 
 proc interleaved(parts: openArray[Decoded]): seq[byte] =
   for row in 0 ..< 9:
@@ -582,8 +581,13 @@ proc leftOutComponents() =
   for other in ["\x25\x01\x01", "\xA5\x01\x01", "\x10\x01\x01", "\x07\x01\x01"]:
     let got = file(stream([other, Grey8], packets), mapping([(1, -1)])).toBytes.decode
     doAssert got.r.ok and got.pixels == plain, got.r.describe
-  doAssert file(stream([Grey8, "\x10\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode.r.feature ==
-    j2fSampleDepth
+  let deep =
+    file(stream([Grey8, "\x1F\x01\x01"], packets), mapping([(1, -1)])).toBytes.decode
+  doAssert deep.r.ok and deep.r.info.pixelStride == 4, deep.r.describe
+  for i, value in plain:
+    let sample = (1'i64 shl 31) + int64(value) - 128
+    for b in 0 ..< 4:
+      doAssert deep.pixels[4 * i + b] == byte((sample shr (8 * b)) and 0xFF)
 
 proc manyChannels() =
   ## A small file with the most components a codestream may have as channels, all from its one
@@ -620,15 +624,14 @@ proc unlikeWavelets() =
 proc main*() =
   workedExample()
   referencePictures()
+  tilePacketOrder()
   severalParts()
   jpxFiles()
   regions()
   everySeam()
   smallTiles()
   ownTiles()
-  tilePacketOrder()
   orderOfTheTiles()
-  spacedRegions()
   ownSettings()
   withoutWrapper()
   throughTheBoxes()

@@ -4,7 +4,7 @@
 ## the planes of all components but the first, the flags of a block, the rows of the output, that
 ## these hold one byte a sample whatever the depth, or a row for each channel of any widths, that
 ## an empty window has no row, the charge of the component list, the trial of the sum, either
-## release, those refusals of the packet order, the passes and the output, and the check for a
+## release, those refusals of the packets, the passes and the output, and the check for a
 ## canvas without components. Also with the tiles added up, and with the last one counted instead of the largest.
 ## In packetcounts.nim, with the first precinct counted instead of the largest: that of each
 ## resolution, or that of the tile.
@@ -37,8 +37,8 @@ import
   ]
 from nimJPEG2000io/output {.all.} import emitAccepted
 from nimJPEG2000io/parts {.all.} import addTile
-from nimJPEG2000io/tile {.all.} import addRows, checkStyle
-import tileplans
+from nimJPEG2000io/tile {.all.} import addRows
+import plannedtiles
 
 proc held[T: Sample](picture: Picture, sample: typedesc[T]): int64 =
   ## What the stages have charged when the pixels of the picture's one tile are written, with
@@ -278,12 +278,8 @@ proc hostileSources() =
       var sources = sound
       sources[at].component = component
       doAssert told(sources) == (j2InvalidRequest, j2fUnspecified), $component
-  for depth in [17'i64, high(int64)]:
-    var sources = sound
-    sources[1].depth = depth
-    doAssert told(sources) == (j2UnsupportedFeature, j2fSampleDepth), $depth
-  # Depths below 1 are for `pixelFormat` to refuse, and palette columns for `emit`.
-  for depth in [0'i64, low(int64)]:
+  # Depths are checked by `pixelFormat` and palette offsets by `emit`.
+  for depth in [0'i64, low(int64), 32, 38, high(int64)]:
     var sources = sound
     sources[1].depth = depth
     sources[2].column = high(int)
@@ -382,8 +378,8 @@ proc tilesWithoutParts() =
     let counted = only.counted
     only.change(0, kind)
     doAssert only.counted == counted
-    only.styles.main.cod.packets.progression = progPcrl
-    doAssert only.check == (j2UnsupportedFeature, j2fPcrl), "way " & $kind
+    only.styles.main.cod.packets.sop = true
+    doAssert only.check == (j2UnsupportedFeature, j2fSop), "way " & $kind
 
 proc spacedTiles() =
   ## Several tiles are accepted beside a channel of fewer samples than pixels too, and the rows of
@@ -413,8 +409,8 @@ proc spacedTiles() =
   row.planned(J2kOptions(region: J2kRect(x: 127, width: 2, height: 9)))
   doAssert row.check == (j2Ok, j2fUnspecified)
   doAssert [rowsOf(0), rowsOf(1)] == [2'i64 + 1, 2 + 1]
-  row.styles.main.cod.packets.progression = progPcrl
-  doAssert row.check == (j2UnsupportedFeature, j2fPcrl)
+  row.styles.main.cod.packets.eph = true
+  doAssert row.check == (j2UnsupportedFeature, j2fEph)
 
 proc tilesWithoutSamples() =
   ## Column 1 has no multiple of 2 or of 3. In a picture of that column alone all of the output is
@@ -541,18 +537,6 @@ template expectRefusal(name: J2kFeature, change: untyped) =
     change
     let got = picture.check
     doAssert got == (j2UnsupportedFeature, name), $got & " instead of " & $name
-
-proc stylesAreAsked() =
-  ## The packet order first, then the coding passes. `packetMemory` refuses another block coder
-  ## before `checkTiles` comes to them, so they are asked here. Seen to fail with either question
-  ## taken out of `checkStyle`, and with the two swapped.
-  let ht = CodingParams(blockCoder: blockHt)
-  var feature: J2kFeature
-  doAssert checkStyle(Style(coding: ht), feature) == j2UnsupportedFeature
-  doAssert feature == j2fHighThroughput
-  let both = Style(packets: PacketStyle(progression: progPcrl), coding: ht)
-  doAssert checkStyle(both, feature) == j2UnsupportedFeature
-  doAssert feature == j2fPcrl
 
 proc blockStyles() =
   ## All 64 values of the style byte. Only the bypass and TERMALL can give a block several lengths
@@ -687,9 +671,11 @@ proc sumOfSeveralLayers() =
       doAssert picture.counted == held + own + picture.orderTable, file
 
 proc refusals() =
-  for (order, name) in {progPcrl: j2fPcrl, progCprl: j2fCprl}:
-    expectRefusal(name):
-      picture.packets.progression = order
+  expectRefusal(j2fHighThroughput):
+    picture.coding.blockCoder = blockHt
+  expectRefusal(j2fHighThroughput):
+    picture.coding.blockCoder = blockHt
+    picture.packets.eph = true
   expectRefusal(j2fSop):
     picture.packets.sop = true
   # The output is asked before the packets.
@@ -784,7 +770,6 @@ proc main*() =
   workOfATile()
   whatStandsInTheWay()
   sourcesAreCharged()
-  stylesAreAsked()
   blockStyles()
   refusals()
   badTransform()

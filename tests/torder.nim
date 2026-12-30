@@ -1,9 +1,9 @@
 ## Checks the packet walks of T.800 B.12.1.1 and B.12.1.2 against nested loops. Without
-## order.nim it cannot compile. It was seen to fail with each of these taken out alone: the refusal of
-## orders, each check of the table's shape and level count, both work charges, both ends of the
+## order.nim it cannot compile. It was seen to fail with each of these taken out alone: the check
+## for count orders, each check of the table's shape and level count, both work charges, both ends of the
 ## clipping of bounds, the case of bounds without an entry, the end after a layer without packets
 ## and its reset, the start and end of the component bounds, the links over empty entries, and
-## the refusal of a negative count. With `initProgression` writing its links into the caller's
+## the refusal of a negative count. With `startCounted` writing its links into the caller's
 ## own table, the block on that table fails, and with the progression reset in a refusal the
 ## block on refused starts. It also fails when `next` sets `done` only at the
 ## end, or writes `key` there.
@@ -21,6 +21,18 @@ const Ample = 1_000_000'i64
 proc workBudget(work: int64): Budget =
   doAssert initBudget(0, work, 0, result) == j2Ok
 
+proc openCounts(
+    order: ProgressionOrder,
+    precincts: sink seq[int64],
+    levels: int,
+    layers: uint16,
+    budget: var Budget,
+    progression: var Progression,
+): J2kStatus =
+  result = prepareCounts(order, precincts.len, levels, budget)
+  if result == j2Ok:
+    result = startCounted(order, precincts, levels + 1, layers, progression)
+
 func key(layer, resolution, component, precinct: int64): PacketKey =
   PacketKey(
     layer: layer, resolution: resolution, component: component, precinct: precinct
@@ -29,11 +41,9 @@ func key(layer, resolution, component, precinct: int64): PacketKey =
 proc start(
     precincts: openArray[int64], levels: int, layers: uint16, order = progLrcp
 ): Progression =
-  var
-    budget = workBudget(Ample)
-    feature: J2kFeature
-  doAssert initProgression(order, @precincts, levels, layers, budget, result, feature) ==
-    j2Ok, $order & ": progression must start"
+  var budget = workBudget(Ample)
+  doAssert openCounts(order, @precincts, levels, layers, budget, result) == j2Ok,
+    $order & ": progression must start"
 
 proc rest(progression: var Progression, work = Ample): seq[PacketKey] =
   ## Every packet still to come, found with at most `work` units.
@@ -168,9 +178,7 @@ block callersTableKept:
     precincts = @[2'i64, 3, 0, 1, 0, 1]
     budget = workBudget(Ample)
     progression: Progression
-    feature: J2kFeature
-  doAssert initProgression(progLrcp, precincts, 2, 1, budget, progression, feature) ==
-    j2Ok
+  doAssert openCounts(progLrcp, precincts, 2, 1, budget, progression) == j2Ok
   doAssert precincts == @[2'i64, 3, 0, 1, 0, 1], $precincts
 
 block workedExample:
@@ -260,9 +268,7 @@ block nothingAnywhere:
   var
     budget = workBudget(precincts.len)
     progression: Progression
-    feature: J2kFeature
-  doAssert initProgression(progLrcp, precincts, 32, 65535, budget, progression, feature) ==
-    j2Ok
+  doAssert openCounts(progLrcp, precincts, 32, 65535, budget, progression) == j2Ok
   doAssert progression.rest(work = 1).len == 0
 
 block emptyRunsCostOncePerLayer:
@@ -341,12 +347,11 @@ block refusedStart:
     budget = workBudget(Ample)
     packet: PacketKey
     done: bool
-    feature = j2fSampleDepth
   doAssert next(progression, budget, packet, done) == j2Ok
   let before = progression
 
   proc refusal(table: seq[int64], levels = 1, order = progLrcp): J2kStatus =
-    result = initProgression(order, table, levels, 1, budget, progression, feature)
+    result = openCounts(order, table, levels, 1, budget, progression)
     doAssert progression == before, "a refused start changes nothing"
 
   budget = workBudget(3)
@@ -360,38 +365,12 @@ block refusedStart:
     "more levels than a tile-component can have"
   doAssert refusal(@[]) == j2InvalidRequest
   doAssert refusal(@[1'i64, -3, 1, 1]) == j2InvalidRequest, "a negative count"
-  doAssert feature == j2fSampleDepth, "only a refused order names a feature"
   doAssert refusal(precincts, order = progRpcl) == j2InvalidRequest,
     "RPCL needs positions, not a precinct count table"
-  doAssert refusal(precincts, order = progPcrl) == j2UnsupportedFeature
-
-block unsupportedOrders:
-  const Names = [progPcrl: j2fPcrl, progCprl: j2fCprl]
-  var refused: set[J2kFeature]
-  for order, name in Names:
-    var
-      precincts = @[1'i64]
-      budget = workBudget(Ample)
-      progression: Progression
-      feature: J2kFeature
-    doAssert initProgression(order, precincts, 0, 1, budget, progression, feature) ==
-      j2UnsupportedFeature
-    doAssert feature == name
-    refused.incl name
-  doAssert refused == OrderUnsupportedFeatures
-
-block refusals:
-  # The answer of `initProgression` about an order, without a table or a budget. Seen to fail
-  # with `refusal` returning j2Ok for every order.
-  const Names = [progPcrl: j2fPcrl, progCprl: j2fCprl]
-  for order, name in Names:
-    var feature: J2kFeature
-    doAssert refusal(order, feature) == j2UnsupportedFeature, $order
-    doAssert feature == name, $order
-  var feature = j2fSampleDepth
-  doAssert refusal(progLrcp, feature) == j2Ok
-  doAssert refusal(progRpcl, feature) == j2Ok
-  doAssert feature == j2fSampleDepth, "only a refused order names a feature"
+  doAssert refusal(precincts, order = progPcrl) == j2InvalidRequest,
+    "PCRL needs positions, not a precinct count table"
+  doAssert refusal(precincts, order = progCprl) == j2InvalidRequest,
+    "CPRL needs precinct positions"
 
 block unstarted:
   var progression: Progression

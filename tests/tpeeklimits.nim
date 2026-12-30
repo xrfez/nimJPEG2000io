@@ -4,18 +4,24 @@
 ## Seen to fail with each of these taken out of the entry module alone: each charge of a list, and
 ## the sample limit of `outputSize`. Also with the channels' list charged twice by the entry module.
 ## `memoryOfOtherChannels` was seen to fail with the copy of the output's channels in `J2kInfo`
-## charged by the number of components.
+## charged by the number of components. `listsAreCharged` was seen to fail with the charge of
+## either list of output channels taken out: the one in `layOutPixels` (entry module) and the one
+## in `layOut` (pixels.nim).
 ## `workOfManyTiles` was seen to fail without the charge of `tileComponent`. `stopInAPeek` was seen to
 ## fail with nothing asked, with a question before every tile, with one after the last tile, and
-## with the answer passed over.
+## with the answer passed over. `limits` was seen to fail with twice as many words of flags for a
+## block, and with the flags left out of what a peek counts.
 ## `noStrideWithoutChannels` was seen to fail when `layOutPixels` reported the stride despite
-## the memory limit on the output-channel list.
+## the memory limit on the output-channel list. CPRL could not decode at the peek's least
+## memory while that order was refused.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
 import
-  nimJPEG2000io/
-    [budget, channels, coding, grid, jp2, layout, markers, parts, pixels, tile]
+  nimJPEG2000io/[
+    budget, channels, coding, grid, jp2, layout, markers, parts, passes, pixels,
+    segments, tile,
+  ]
 import decoding except file, stream
 import peeking, refpics
 from packetstreams import limitsOf
@@ -89,29 +95,46 @@ proc hugeClaims() =
     header = box("ihdr", be(side, 4) & be(side, 4) & "\x40\x00\x07\x07\x00\x00"),
   )
     .expect(j2CutData, options = little)
-  # All there, they are told and refused.
+  # All there, all channel widths are told.
   var components: seq[string]
   for _ in 0 ..< 16384:
     components.add Deep
   let whole = siz(1, 9, components).stream
-  doAssert whole.expect(j2UnsupportedFeature, j2fSampleDepth).info.pixelStride ==
-    4 * 16384
+  doAssert whole.expect(j2Ok).info.pixelStride == 4 * 16384
   whole.expect(j2LimitReached, options = little)
 
+proc wideOutput() =
+  # Eight bytes per sample can exceed int32 without allocating the caller's buffer.
+  const Width = 32768'i64
+  const Height = 16385'i64
+  let data = siz(Width, Height, @["\x25\x01\x01"]).stream
+  let options = J2kOptions(maxSamples: Width * Height, maxBytes: 20_000)
+  let info = data.expect(j2LimitReached, options = options).info
+  var empty: array[0, byte]
+  let decoded = decodeJ2k(data.toOpenArrayByte(0, data.high), empty, options)
+  doAssert decoded.status == j2LimitReached and decoded.written == 0 and
+    decoded.info == info
+  doAssert info.pixelStride == 8
+  when sizeof(int) >= 8:
+    doAssert outputSize(info, options) == Width * Height * 8
+  else:
+    doAssert outputSize(info, options) == 0
+
 proc listsAreCharged() =
-  ## The least memory for a peek at many components is what its lists take, where a refusal
-  ## keeps the memory of a decode out of it.
+  ## The lists of the channels are charged: a peek that describes all of them needs this much
+  ## memory, and a request with too many skipped resolutions is refused at the same memory.
   const Count = 2000
   var components: seq[string]
   for _ in 0 ..< Count:
     components.add Deep
   let data = siz(1, 9, components).stream
-  let enough = data.leastMemory
-  data.expect(
-    j2UnsupportedFeature, j2fSampleDepth, options = J2kOptions(maxBytes: enough)
+  let enough = least(
+    proc(memory: int64): bool =
+      data.peek(J2kOptions(maxBytes: memory)).info.outputChannels.len == Count
   )
-  # Kept: the canvas, the sources and the layout. Copied for the caller: the components, the
-  # channels and the output's channels.
+  data.expect(j2InvalidRequest, options = J2kOptions(maxBytes: enough, reduce: 2))
+  # The canvas and source lists, the components and channels returned to the caller, and the
+  # two lists of output channels: the one of the layout and the one in `info`.
   let lists =
     Count * (
       sizeof(Component) + sizeof(ChannelSource) + sizeof(J2kComponent) +
@@ -132,6 +155,30 @@ proc tileIsAddedToTheLists() =
         data.listsAndTile(memory) == j2Ok
     )
     doAssert data.leastMemory == needed, $count & " components"
+
+proc wideRowsAreCharged() =
+  let narrow = siz(64, 9, @[Grey8, Grey8, Grey8]).stream
+  for (deep, size) in [("\x17\1\1", 4), ("\x25\1\1", 8)]:
+    let wide = siz(64, 9, @[deep, deep, deep]).stream
+    let enough = wide.leastMemory
+    doAssert enough == narrow.leastMemory + 64 * 3 * (size - 1)
+    wide.expect(j2Ok, options = J2kOptions(maxBytes: enough))
+    wide.expect(j2LimitReached, options = J2kOptions(maxBytes: enough - 1))
+
+  # With empty packets there are no block spans to add to the reported memory.
+  const
+    Deep = "\x25\1\1"
+    Cod = "\xFF\x52\0\x0C\0\0\0\1\0\0\4\4\0\1"
+    Qcd = "\xFF\x5C\0\4\xE0\xF8"
+  let tile = TilePart(count: 1, packets: "\0\0\0")
+  let data = siz(16, 1, @[Deep, Deep, Deep]) & Cod & Qcd & tile.segment & "\xFF\xD9"
+  let enough = data.leastMemory
+  let options = J2kOptions(maxBytes: enough)
+  let info = data.expect(j2Ok, options = options).info
+  doAssert info.pixelStride == 24 and outputSize(info) == 384
+  doAssert data.toBytes.decode(options).r.ok
+  doAssert data.toBytes.decode(J2kOptions(maxBytes: enough - 1)).r.status ==
+    j2LimitReached
 
 proc memoryOfOtherChannels() =
   ## The same of files whose channels are not their components: the lists are as long as the
@@ -159,25 +206,28 @@ proc memoryOfASample() =
   let bytes = data.leastMemory
   doAssert bytes in 16 * 3_000_000'i64 .. 19 * 3_000_000'i64, $bytes
 
-proc reducedOrderMemory(order: ProgressionOrder) =
-  # Two layers and one level, with empty packets. Only the two low-resolution packets fit
-  # in the tile-part. There are no packet spans or joined bytes for the peek to omit.
-  const
-    Cod = "\xFF\x52\x00\x0C\x00\x01\x00\x02\x00\x01\x04\x04\x00\x01"
-    Part = "\xFF\x90\x00\x0A\x00\x00\x00\x00\x00\x10\x00\x01\xFF\x93\x00\x00"
+proc reducedOrderMemory(order: ProgressionOrder, layers = 2) =
+  # Empty packets leave no spans or joined bytes for the peek to omit. PCRL and CPRL need
+  # both resolutions at either output size. RLCP and RPCL only need the lowest here.
+  const Cod = "\xFF\x52\x00\x0C\x00\x01\x00\x02\x00\x01\x04\x04\x00\x01"
   var cod = Cod
   cod[5] = char(ord(order))
-  let data = siz(8, 8, @[Grey8]) & Quant & cod & Part & "\xFF\xD9"
-  var options = J2kOptions(reduce: 1)
-  options.maxBytes = least(
-    proc(memory: int64): bool =
-      data.peek(J2kOptions(reduce: 1, maxBytes: memory)).ok
-  )
-  doAssert data.peek(options).ok and data.toBytes.decode(options).r.ok,
-    $order & ": the reduced peek's least memory is enough"
-  dec options.maxBytes
-  doAssert data.peek(options).status == j2LimitReached
-  doAssert data.toBytes.decode(options).r.status == j2LimitReached
+  cod[7] = char(layers)
+  let
+    firstReduce = if order in {progPcrl, progCprl}: 0 else: 1
+    part = TilePart(count: 1, packets: repeat('\0', layers * (2 - firstReduce)))
+    data = siz(8, 8, @[Grey8]) & Quant & cod & part.segment & "\xFF\xD9"
+  for reduce in firstReduce .. 1:
+    var options = J2kOptions(reduce: reduce)
+    options.maxBytes = least(
+      proc(memory: int64): bool =
+        data.peek(J2kOptions(reduce: reduce, maxBytes: memory)).ok
+    )
+    doAssert data.peek(options).ok and data.toBytes.decode(options).r.ok,
+      $order & ": the peek's least memory is enough at reduction " & $reduce
+    dec options.maxBytes
+    doAssert data.peek(options).status == j2LimitReached
+    doAssert data.toBytes.decode(options).r.status == j2LimitReached
 
 proc limits() =
   for options in [
@@ -194,7 +244,11 @@ proc limits() =
   # The memory of the decode counts: the headers alone take far less than its block buffers.
   let r = file().expect(j2LimitReached, options = J2kOptions(maxBytes: 50_000))
   doAssert r.info.outputChannels.len == 1
-  file().expect(j2Ok, options = J2kOptions(maxBytes: 150_000))
+  # The flags and the arrays of one block are most of what so small a picture takes.
+  let blockBytes = int64(FlagBytes + CoeffBytes)
+  let needed = file().leastMemory
+  doAssert needed in blockBytes .. blockBytes + 20_000, $needed
+  doAssert needed < 90_000, $needed
 
 proc noStrideWithoutChannels() =
   for maxBytes in 206'i64 .. 232'i64:
@@ -263,11 +317,11 @@ proc stopInAPeek() =
   asked = 0
   last = 1
   data[0 .. ^9].expect(j2Stopped, options = options)
-  # Also when what the pixels refuse is told last.
+  # The same cancellation check for a 32-bit channel.
   asked = 0
   last = 1
   let deep = data.replace("\x07\x01\x01", Deep)
-  deep.expect(j2UnsupportedFeature, j2fSampleDepth)
+  deep.expect(j2Ok)
   deep.expect(j2Stopped, options = options)
   doAssert asked == 1
   # A tile that takes more than a step has one question behind it, and the last has none.
@@ -283,12 +337,18 @@ proc stopInAPeek() =
 
 proc main*() =
   hugeClaims()
+  wideOutput()
   listsAreCharged()
   tileIsAddedToTheLists()
+  wideRowsAreCharged()
   memoryOfOtherChannels()
   memoryOfASample()
   reducedOrderMemory(progRlcp)
   reducedOrderMemory(progRpcl)
+  reducedOrderMemory(progPcrl, 1)
+  reducedOrderMemory(progPcrl, 2)
+  reducedOrderMemory(progCprl, 1)
+  reducedOrderMemory(progCprl, 2)
   limits()
   noStrideWithoutChannels()
   workOfManyTiles()

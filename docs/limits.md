@@ -11,6 +11,7 @@
 | read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
 | give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
+| keep the smallest value of a 38-bit sample: a file of Part 1 has at most 37 bit-planes, so that value is lost in the file | Expect it to differ from the source picture: the file cannot hold it. |
 
 A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature. All names are those of
 [`J2kFeature`](api.md). `peekJ2k` tells it before you allocate anything.
@@ -29,13 +30,16 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 - **Quality layer**: a part of the coded data that adds detail to the whole picture. Any number is read.
 - **Precinct**: a rectangle of one resolution level, whose packets are kept together. Any size is read.
 - **Packet order**: the order in which the packets follow each other in the file. This library reads
-  LRCP (layer, resolution, component, precinct), RLCP (resolution, layer, component, precinct)
-  and RPCL (resolution, position, component, layer).
+  LRCP (layer, resolution, component, precinct), RLCP (resolution, layer, component, precinct),
+  RPCL (resolution, position, component, layer), PCRL (position, component, resolution, layer),
+  and CPRL (component, position, resolution, layer).
   At a reduced size an RLCP or RPCL tile reads packets through the highest wanted resolution.
-  RPCL needs 88 bytes of position tables and heap per component and visited resolution slot,
-  plus 8 bytes per slot for the precinct state offsets when there are several layers. Setup
-  and advancing the heap count toward `maxWork`.
-- **Code-block**: a small square of one band of the picture, coded on its own.
+  PCRL and CPRL read to the end of each requested tile at every output size. RPCL, PCRL and CPRL
+  need 88 bytes of position tables and heap per component and visited resolution, plus 8 bytes
+  per component and visited resolution slot for the precinct state offsets when there are several layers.
+  Setup and advancing the heap count toward `maxWork`.
+- **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
+  1,024 samples per side and 4,096 samples in all.
 
 ## Statuses
 
@@ -75,7 +79,7 @@ let picture = decodeJ2k(bytes, pixels, options)
 # picture.info.output has the width and height of what is in `pixels`.
 ```
 
-**Guessing the buffer size.** A sample can take two bytes, and a picture can have any number of channels.
+**Guessing the buffer size.** A decoded sample can take up to eight bytes, and a picture can have any number of channels.
 
 ```nim fragment
 # wrong
@@ -167,7 +171,7 @@ with `-d:release`; [the README](../README.md#pixels-from-a-file) names the other
 A file of a few hundred bytes can claim billions of pixels. What it can cost you:
 
 - **The output buffer.** You allocate it, with the size from `outputSize`. `maxSamples` bounds it: a sample
-  takes one or two bytes.
+  takes one byte through 8 bits, two through 16 bits, four through 32 bits, or eight through 38 bits.
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
   It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).

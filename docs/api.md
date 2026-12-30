@@ -80,9 +80,9 @@ J2kStatus = enum
   j2Ok,                     ## The operation succeeded.
   j2NotJpeg2000,            ## The bytes are not a JPEG 2000 image.
   j2BadBox,                 ## A box in the file's wrapper is present but not legal.
-  j2BadHeader, ## A header field is present but not legal. A tile with invalid settings is skipped, and
-                ## its samples are zero if the decoder wrote another tile. Such a tile is told
-                ## before anything that is cut, missing or damaged.
+  j2BadHeader, ## A header field is present but not legal. In a picture of several tiles, a tile with
+                ## invalid settings is skipped, and its samples are zero if the decoder wrote another
+                ## tile. Such a tile is told before anything that is cut, missing or damaged.
   j2BadPacket,              ## A packet is present, but its header or body is not legal.
   j2CutData, ## The file ends before bytes a length or marker requires, a tile is missing, or a
               ## tile or one of its tile-parts ends before its packets are complete.
@@ -103,8 +103,6 @@ Outcome of a JPEG 2000 operation.
 ```nim fragment
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
-  j2fSampleDepth = "sample depths of more than 16 bits",
-  j2fPcrl = "PCRL packet order", j2fCprl = "CPRL packet order",
   j2fPoc = "packet order changes (POC)",
   j2fBypass = "selective arithmetic coding bypass (BYPASS)",
   j2fTermAll = "termination after every coding pass (TERMALL)",
@@ -184,6 +182,7 @@ J2kOptions = object
                ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
                ## Zero keeps the full resolution. A negative value, or one above the bound, is an
                ## invalid request.
+               ## In PCRL and CPRL order the decoder reads all packets of each requested tile at any reduction.
   region*: J2kRect ## Full-resolution rectangle relative to the image origin. All zero selects
                    ## the whole picture. One that reaches past the right or lower edge is clipped to the
                    ## image. A negative position, one outside the image, and a width or height that is
@@ -195,9 +194,9 @@ J2kOptions = object
   stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
                                               ## decode call it while they check the tiles of the request: between two tiles, once for
                                               ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it during
-                                              ## RPCL setup and while reading packets, at least once for each 2^20 units or 65,536
-                                              ## packets, and then before each code-block, each component's wavelet transform and
-                                              ## writing the tile's pixels. Once it returns true the call ends with
+                                              ## setup of any position order and while reading packets, at least once for each 2^20
+                                              ## units or 65,536 packets. Then it calls before each code-block, each component's wavelet
+                                              ## transform and writing the tile's pixels. Once it returns true the call ends with
                                               ## `j2Stopped`, does no more and does not call it again; `info` holds what the headers told,
                                               ## and `J2kResult.written` whether a tile was written before. It is not called after the last
                                               ## tile is written, so a decode that did all its work is never `j2Stopped`.
@@ -333,8 +332,8 @@ J2kOutputChannel = object
   offset*: int64             ## Byte offset of this channel within one pixel.
   depth*: int64              ## Bits in the sample, including the sign bit when signed.
   signed*: bool              ## True when the sample is two's complement; otherwise it is zero-extended.
-  bytes*: int64 ## Stored width of one sample: 1, 2, 4 or 8. Samples of 2, 4 or 8 bytes
-                ## are little-endian.
+  bytes*: int64 ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, 4 for up to 32,
+                ## and 8 for up to 38. Multi-byte samples are little-endian.
   xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down: the spacing of its
                             ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
                             ## its own; else each sample is written unchanged to all its pixels. A sample stands

@@ -119,11 +119,10 @@ proc limitsInOneCall() =
 
 proc featureNames() =
   const required = [
-    "j2fUnspecified", "j2fSampleDepth", "j2fPcrl", "j2fCprl", "j2fPoc", "j2fBypass",
-    "j2fTermAll", "j2fCoc", "j2fRgn", "j2fPpm", "j2fPpt", "j2fSop", "j2fEph",
-    "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB", "j2fPart2AnnexE",
-    "j2fPart2AnnexF", "j2fPart2AnnexH", "j2fPart2AnnexJ", "j2fPart2AnnexK",
-    "j2fPart2AnnexL", "j2fMotionJpeg2000",
+    "j2fUnspecified", "j2fPoc", "j2fBypass", "j2fTermAll", "j2fCoc", "j2fRgn", "j2fPpm",
+    "j2fPpt", "j2fSop", "j2fEph", "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA",
+    "j2fPart2AnnexB", "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexH",
+    "j2fPart2AnnexJ", "j2fPart2AnnexK", "j2fPart2AnnexL", "j2fMotionJpeg2000",
   ]
   doAssert ord(J2kFeature.high) + 1 == required.len, "A feature was added or deleted"
   var names: seq[string] = @[]
@@ -143,7 +142,6 @@ proc featureNames() =
       doAssert outcome.describe == "This decoder does not support " & name & "."
 
 proc part2Subjects() =
-  doAssert $j2fSampleDepth == "sample depths of more than 16 bits"
   doAssert $j2fPpt == "packed packet headers in a tile-part (PPT)"
   doAssert $j2fHighThroughput == "High-throughput JPEG 2000 (Part 15)"
   doAssert $j2fJpx == "the JPX file format"

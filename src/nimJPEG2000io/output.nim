@@ -10,8 +10,7 @@ import
 
 export RowScratch, release, scratchBytes
 
-const OutputUnsupportedFeatures* =
-  PixelsUnsupportedFeatures + {j2fPart2AnnexA, j2fPart2AnnexJ}
+const OutputUnsupportedFeatures* = {j2fPart2AnnexA, j2fPart2AnnexJ}
   ## What `refusal` and `emit` refuse. Annex J defines the component transforms of Part 2.
   ## Annex A stands for a Part 1 transform beside a Part 2 wavelet: which of the two it is
   ## follows from the filter that Annex A's marker segments define.
@@ -60,7 +59,9 @@ func refusal*(
   ## unless it is named.
   result = checkTransform(components, transform, feature)
   if result == j2Ok:
-    result = refusal(components, sources, feature)
+    for source in sources:
+      if source.component notin 0 ..< components.len:
+        return j2InvalidRequest
 
 func checkSources(
     components: openArray[Component], channels: Channels, dataLen: int
@@ -78,7 +79,7 @@ func checkSources(
         if source.column == NoColumn:
           source.depth == component.precision and source.signed == component.signed
         else:
-          component.precision >= 1 and source.fits(channels.palette)
+          component.precision in 1 .. 38 and source.fits(channels.palette)
       if not sound:
         result = j2InvalidRequest
 
@@ -213,8 +214,12 @@ proc writeTile[T: Sample](
   template alike(count: static int) =
     if format.channels[0].bytes == sizeof(byte):
       writeAlike(byte, count, planes, channels.sources, tile, rows, bytes, dst)
-    else:
+    elif format.channels[0].bytes == sizeof(uint16):
       writeAlike(uint16, count, planes, channels.sources, tile, rows, bytes, dst)
+    elif format.channels[0].bytes == sizeof(uint32):
+      writeAlike(uint32, count, planes, channels.sources, tile, rows, bytes, dst)
+    else:
+      writeAlike(uint64, count, planes, channels.sources, tile, rows, bytes, dst)
 
   if channels.sources.len == 1 and not channels.sources.usesPalette:
     alike(1)
@@ -355,8 +360,8 @@ proc emit*[T: Sample](
   ## first: the standard gives no rule for either. The palette is read from `data`, the bytes
   ## that `readChannels` had.
   ##
-  ## A channel is stored in one byte up to 8 bits and in two up to 16, the low one first,
-  ## extended by its sign or by zeros.
+  ## A channel is stored in one byte up to 8 bits, two up to 16, four up to 32 and eight up
+  ## to 38. Multi-byte samples are little-endian, extended by their sign or by zeros.
   ##
   ## A component that no channel needs may have a plane of any sort. The first three are needed
   ## together when there is a transform.

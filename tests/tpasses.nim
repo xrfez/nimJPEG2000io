@@ -3,6 +3,11 @@
 ## Seen to fail before the module was there, and with each condition of a pass, each refused
 ## style, each charge and the clearing of the flags taken out alone. With a line of words left
 ## out of `FlagBytes`, `memory_of_a_block` fails.
+## For the sets of rows: seen to fail with the line above or below the stripe not told of a new
+## coefficient, with the four rows of a run taken for one when some are missing or have a
+## significant neighbour, with the row that a run names decoded again, with the visited rows
+## refined, cleaned up or kept for the next plane, with no row marked as refined, and with the
+## visited or the significant rows left out of `countKnown`.
 ## For passes that are terminated one by one: seen to fail with no new start for a pass, with
 ## the contexts reset at each start and with the data read for a block that was joined in the
 ## storage (`small_blocks_come_back`), and with each condition on the list of segments taken
@@ -13,16 +18,21 @@
 ## `segments_of_raw_passes_that_do_not_fit` without the count of the segments, and
 ## `styles_not_built` when another block coder is no longer refused.
 ## For the styles of the contexts and of the symbols: `pictures_of_each_style` and
-## `every_style_comes_back` fail without the reset, without the line below a stripe emptied (its
-## significance or its signs) and without the symbols read, `causal_contexts_end_at_the_stripe`
-## without that line emptied, and `wrong_segmentation_symbols` with the plane kept, one plane
-## more or less dropped, a sign left on a coefficient that became zero, or `j2Ok` returned.
+## `every_style_comes_back` fail without the reset, without the line below a stripe emptied and
+## without the symbols read, `causal_contexts_end_at_the_stripe` without that line emptied, and
+## `wrong_segmentation_symbols` with the plane kept, one plane more or less dropped, a sign left
+## on a coefficient that became zero, or `j2Ok` returned.
 ## For regions of interest: `regions_after_each_pass`, `regions_in_larger_blocks`,
 ## `regions_with_another_shift`, `wrong_symbols_in_regions` and `pictures_with_regions` fail
 ## without the shift in the passes. The first of them also fails with the magnitudes not settled
 ## after the first planes or at the end, or settled twice, with later bits added to a settled one,
 ## with a plane between the two windows kept, and with any step of `realign` or its sign taken
 ## out. `specs_that_are_no_blocks` fails with any condition of `isBlock` taken out alone.
+## `oversized_block_sides` fails without the maximum side in `isBlock`.
+## For what lets the passes run unchecked: `coefficients_without_room` fails when `Coeff.start`
+## takes shorter arrays, `worked_example` when a last stripe has rows beyond the block, and the
+## round trips when more passes run than the planes have or when the flags have a word less than
+## `MaxFlagWords`.
 ## `pictures_through_the_packets` fails as `pictures_of_each_style` does, and when `readPackets`
 ## leaves a byte out of a block.
 
@@ -167,6 +177,14 @@ proc check(
     doAssert bench.coeff.magnitude[i] == magnitude, where
     doAssert bench.coeff.negative[i] == (value < 0 and magnitude != 0), where
 
+block oversized_block_sides:
+  # A hand-built BlockSpec can bypass initBlock.
+  var bench = initBench()
+  for (width, height) in [(1025'i16, 1'i16), (1'i16, 1025'i16)]:
+    let spec = BlockSpec(width: width, height: height, planes: 1, passes: 1)
+    doAssert bench.decode(spec, []) == j2InvalidRequest, $width & "x" & $height
+    doAssert bench.coeff == Coeff()
+
 block worked_example:
   # T.800 J.10.4, Tables J.22 and J.23.
   var bench = initBench()
@@ -214,12 +232,12 @@ block small_blocks_come_back:
         bench.roundTrip(rng, width, height, planes, band)
 
 block large_blocks_come_back:
-  # 4096 columns of one row need the most flags.
+  # The widest, tallest and largest blocks, including a partial stripe.
   var
     rng = initRand(4)
     bench = initBench()
   for (width, height, planes) in [
-    (64, 64, 9), (1024, 4, 7), (64, 64, 37), (1024, 4, 37), (4, 1024, 8), (4096, 1, 6)
+    (64, 64, 9), (1024, 4, 7), (64, 64, 37), (1024, 4, 37), (4, 1024, 8), (819, 5, 6)
   ]:
     if planes == 37:
       bench.roundTrip(rng, width, height, planes, HH)
@@ -484,7 +502,7 @@ block raw_passes_come_back:
         for (percent, even) in [(50, true), (3, true), (100, false), (0, true)]:
           let source = rng.makeSource(width, height, planes, band, percent, even)
           bench.styleRoundTrip(source, planes, RawStyles)
-  for (width, height, planes) in [(64, 64, 7), (4096, 1, 7), (64, 64, 37)]:
+  for (width, height, planes) in [(64, 64, 7), (1024, 4, 7), (64, 64, 37)]:
     let source = rng.makeSource(width, height, planes, HL, 50, true)
     bench.styleRoundTrip(source, planes, [Bypass, BypassEach])
 
@@ -900,7 +918,7 @@ block regions_in_larger_blocks:
     rng = initRand(19)
     bench = initBench()
   for (width, height, planes, shift) in [
-    (17, 9, 11, 11), (5, 11, 11, 4), (64, 64, 9, 10), (4096, 1, 8, 12), (9, 13, 37, 255)
+    (17, 9, 11, 11), (5, 11, 11, 4), (64, 64, 9, 10), (819, 5, 8, 12), (9, 13, 37, 255)
   ]:
     for style in [Style(), EachPass, Bypass]:
       let
@@ -1031,6 +1049,25 @@ block specs_that_are_no_blocks:
   spec.zeroPlanes = 0
   doAssert bench.decode(spec, data) == j2Ok
 
+block coefficients_without_room:
+  # The passes write to the arrays unchecked. Each must be refused before the first pass.
+  let
+    spec = Source(width: 64, height: 64).makeSpec(6, 2, 10)
+    data = [0x01'u8, 0x8F]
+  for arrayIndex in 0 .. 2:
+    var bench = initBench()
+    doAssert bench.decode(spec, data) == j2Ok
+    case arrayIndex
+    of 0:
+      bench.coeff.magnitude.setLen(MaxBlockSamples - 1)
+    of 1:
+      bench.coeff.negative.setLen(MaxBlockSamples - 1)
+    else:
+      bench.coeff.known.setLen(MaxBlockSamples - 1)
+    let before = bench.coeff
+    doAssert bench.decode(spec, data) == j2InvalidRequest, "array " & $arrayIndex
+    doAssert bench.coeff == before
+
 block styles_not_built:
   for coder in [blockHt, blockHtMixed]:
     var
@@ -1057,11 +1094,11 @@ block refusals:
     doAssert refusal(CodingParams(blockCoder: coder), feature) == j2UnsupportedFeature,
       $coder
     doAssert feature == j2fHighThroughput, $coder
-  var feature = j2fSampleDepth
+  var feature = j2fJpx
   doAssert refusal(
     CodingParams(blockFlags: {low(BlockFlag) .. high(BlockFlag)}), feature
   ) == j2Ok
-  doAssert feature == j2fSampleDepth, "only a refused style names a feature"
+  doAssert feature == j2fJpx, "only a refused style names a feature"
 
 block predictable_termination:
   # It binds the encoder's last bytes only (T.800 D.4.2): the block decodes as any other.
@@ -1073,8 +1110,9 @@ block predictable_termination:
   doAssert bench.coeff.values == @[1'i64, 5, 1, 0]
 
 block memory_of_a_block:
-  # A word of flags for each column of a stripe, with a border, for the longest block: one row.
-  doAssert FlagBytes == (4096 + 2) * 3 * 4
+  # Eight bytes of flags for each column of a stripe, with a border of one. Of all blocks, one of
+  # 819 by 5 has the most, though one of 1024 by 4 is longer.
+  doAssert FlagBytes == (819 + 2) * (2 + 2) * 8
   let spec = Source(width: 4, height: 5).makeSpec(6, 2, 100)
   var
     exact = initBench(memory = FlagBytes + CoeffBytes)

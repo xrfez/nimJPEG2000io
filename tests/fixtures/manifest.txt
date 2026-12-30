@@ -1,5 +1,5 @@
 # The samples are those of OpenJPEG 2.5.4 (tools/fixtures.py) or 2.5.0
-# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP and RPCL JP2 samples).
+# (tools/fixtures_opj.py, the lines with a channel field and the reduced RLCP, RPCL, PCRL and CPRL JP2 samples).
 # The fields of a line:
 # file, samples, width, height, channels, bits stored a sample (8 or 16), resolution
 # levels left out, exact or lossy, for some a channel field: the channels, separated
@@ -169,6 +169,20 @@ rgb53tpr.j2k rgb53tpr.r1.raw 30 21 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
 rgb53tpr.j2k rgb53tpr.r2.raw 15 11 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
 rgb53tpturns.j2k rgb53tpturns.r1.raw 30 21 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
 rgb53tpturns.j2k rgb53tpturns.r2.raw 15 11 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
+rgb53tpc.j2k rgb53tpc.r1.raw 30 21 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
+rgb53tpc.j2k rgb53tpc.r2.raw 15 11 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
+rgb53rpclparts.j2k rgb53rpclparts.r0.raw 88 64 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 5,3
+rgb53rpclparts.j2k rgb53rpclparts.r1.raw 44 32 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
+rgb53rpclparts.j2k rgb53rpclparts.r2.raw 22 16 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
+rgb53rpclsubtiles.j2k rgb53rpclsubtiles.r0.raw 88 64 3 8 0 exact u8@1x1:u8@2x2:u8@2x1 5,3
+rgb53rpclsubtiles.j2k rgb53rpclsubtiles.r1.raw 44 32 3 8 1 exact u8@1x1:u8@2x2:u8@2x1 3,2
+rgb53rpclsubtiles.j2k rgb53rpclsubtiles.r2.raw 22 16 3 8 2 exact u8@1x1:u8@2x2:u8@2x1 2,1
+rgb53pcrlsubtiles.j2k rgb53pcrlsubtiles.r0.raw 88 64 3 8 0 exact u8@1x1:u8@2x2:u8@2x1 5,3
+rgb53pcrlsubtiles.j2k rgb53pcrlsubtiles.r1.raw 44 32 3 8 1 exact u8@1x1:u8@2x2:u8@2x1 3,2
+rgb53pcrlsubtiles.j2k rgb53pcrlsubtiles.r2.raw 22 16 3 8 2 exact u8@1x1:u8@2x2:u8@2x1 2,1
+rgb53cprlsubparts.j2k rgb53cprlsubparts.r0.raw 88 64 3 8 0 exact u8@1x1:u8@2x2:u8@2x1 5,3
+rgb53cprlsubparts.j2k rgb53cprlsubparts.r1.raw 44 32 3 8 1 exact u8@1x1:u8@2x2:u8@2x1 3,2
+rgb53cprlsubparts.j2k rgb53cprlsubparts.r2.raw 22 16 3 8 2 exact u8@1x1:u8@2x2:u8@2x1 2,1
 grey53bypass.j2k grey53bypass.r0.raw 31 40 1 16 0 exact u12@1x1
 grey53reset.j2k grey53reset.r0.raw 31 40 1 16 0 exact u12@1x1
 grey53termall.j2k grey53termall.r0.raw 31 40 1 16 0 exact u12@1x1
@@ -214,13 +228,15 @@ jpx53group.jpf jpx53group.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
 jpx53palette.jpf jpx53palette.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
 jpx53opacity.jpf jpx53opacity.r0.raw 17 13 4 8 0 exact u8@1x1:u8@1x1:u8@1x1:u8@1x1 c1:c2:c3:o0
 jpx53reader.jpf jpx53reader.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
-rgb53rpclparts.j2k rgb53rpclparts.r0.raw 88 64 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 5,3
-rgb53rpclparts.j2k rgb53rpclparts.r1.raw 44 32 3 8 1 exact u8@1x1:u8@1x1:u8@1x1 3,2
-rgb53rpclparts.j2k rgb53rpclparts.r2.raw 22 16 3 8 2 exact u8@1x1:u8@1x1:u8@1x1 2,1
-rgb53rpclsubtiles.j2k rgb53rpclsubtiles.r0.raw 88 64 3 8 0 exact u8@1x1:u8@2x2:u8@2x1 5,3
-rgb53rpclsubtiles.j2k rgb53rpclsubtiles.r1.raw 44 32 3 8 1 exact u8@1x1:u8@2x2:u8@2x1 3,2
-rgb53rpclsubtiles.j2k rgb53rpclsubtiles.r2.raw 22 16 3 8 2 exact u8@1x1:u8@2x2:u8@2x1 2,1
 rgb53rpcl.jp2 rgb53rpcl.r1.raw 31 22 3 8 1 exact
 rgb53rpcl.jp2 rgb53rpcl.r2.raw 16 11 3 8 2 exact
 rgb97rpcl.jp2 rgb97rpcl.r1.raw 31 22 3 8 1 lossy
 rgb97rpcl.jp2 rgb97rpcl.r2.raw 16 11 3 8 2 lossy
+rgb53pcrl.jp2 rgb53pcrl.r1.raw 31 22 3 8 1 exact
+rgb53pcrl.jp2 rgb53pcrl.r2.raw 16 11 3 8 2 exact
+rgb97pcrl.jp2 rgb97pcrl.r1.raw 31 22 3 8 1 lossy
+rgb97pcrl.jp2 rgb97pcrl.r2.raw 16 11 3 8 2 lossy
+rgb53cprl.jp2 rgb53cprl.r1.raw 31 22 3 8 1 exact
+rgb53cprl.jp2 rgb53cprl.r2.raw 16 11 3 8 2 exact
+rgb97cprl.jp2 rgb97cprl.r1.raw 31 22 3 8 1 lossy
+rgb97cprl.jp2 rgb97cprl.r2.raw 16 11 3 8 2 lossy

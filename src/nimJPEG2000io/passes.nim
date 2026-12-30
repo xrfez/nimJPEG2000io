@@ -1,43 +1,46 @@
 ## Decodes the coding passes of one code-block into signs and magnitudes (T.800 Annex D).
 
+import std/bitops
 import ./[budget, coding, mq, rawbits, segments, source, tables, types]
 
 const PassesUnsupportedFeatures* = {j2fHighThroughput}
   ## The features this module refuses.
 
 # The passes visit stripes of four rows, and in them column by column (T.800 D.1). One word
-# holds what they need to know of such a column. Its lines are the four rows and the row on
-# either side:
+# holds what they need to know of such a column. It has six lines, the four rows and the row
+# on either side, and three columns, its own and the two beside it:
 #
-#   bits 0-17   significance, three bits a line: left neighbour, own column, right neighbour
-#   bits 18-23  signs of the own column, a bit a line, set for negative
-#   bits 24-27  for each row: this plane's significance propagation pass decoded it
-#   bits 28-31  for each row: it had its first refinement
+#   bits  0-17   significance, three bits a line from the row above to the row below: left
+#                neighbour, own column, right neighbour
+#   bits 18-35   the signs in the same order, set for negative, which count only beside a set
+#                bit of significance
+#   bits 36-47   three bits for each of the four rows: this plane's significance propagation
+#                pass decoded it, it had its first refinement, and one bit without use
 #
-# So the three lines around a row, its window, are nine neighbouring bits, and the window of
-# the next row begins three bits further.
+# So every kind of bit moves by three from one row to the next, and one shift leads to all that
+# a row needs. The three lines around a row, its window, are the nine bits from that shift on:
+#
+#   0 1 2   the line above
+#   3 4 5   its own line, with the coefficient itself in bit 4
+#   6 7 8   the line below
+#
+# A set of rows is a word with one bit for each, at 0, 3, 6 and 9: the place of such a bit is
+# the shift of its row. What a pass asks of the four rows it asks of all at once, as a set, and
+# then it visits only the rows in it.
 const
   RowsPerStripe = 4
   LineBits = 3
-  SignBits = 18
-  VisitedBits = 24
-  RefinedBits = 28
-  AnySignificant = (1'u32 shl SignBits) - 1
-  AnyVisited = 0xF'u32 shl VisitedBits
-  AnyRefined = 0xF'u32 shl RefinedBits
-  LeftOfLine = 0b001'u32
-  OwnInLine = 0b010'u32
-  RightOfLine = 0b100'u32
-  WindowMask = 0x1FF'u32
-  Self = OwnInLine shl LineBits ## The coefficient itself in its window.
-  AllRowsSignificant = 0b010_010_010_010'u32 shl LineBits
-  Around = WindowMask and not Self ## Its eight neighbours.
-  MaxFlagWords = (MaxBlockSamples + 2) * 3
-    ## A border of one word on every side saves each neighbour an edge check. It costs most for
-    ## a single stripe, and that is longest with one row.
-  FlagBytes* = MaxFlagWords * sizeof(uint32)
-    ## The memory `decodeBlock` charges for one `BlockScratch`, for a caller that adds up what
-    ## a decode holds before it starts.
+  SignShift = 18
+  VisitedShift = 36
+  RefinedShift = 37
+  OwnShift = LineBits + 1 ## From a row's shift to the bit of the coefficient itself.
+  LastRow = (RowsPerStripe - 1) * LineBits ## The shift of the last row.
+  BelowLine = (RowsPerStripe + 1) * LineBits
+    ## The first bit of the line below the stripe.
+  AllRows = 0b001_001_001_001'u64
+  AnySignificant = (1'u64 shl SignShift) - 1
+  AnyVisited = AllRows shl VisitedShift
+  WindowMask = 0x1FF'u64
   SoundSymbol = 0b1010
     ## The segmentation symbol. Any other says that bits of its plane went wrong (T.800 D.5).
   DroppedBit = 62
@@ -47,7 +50,7 @@ const
 type
   BlockScratch* = object
     ## What decoding a block needs beside its coefficients. Keep one and use it for every block.
-    flags: seq[uint32]
+    flags: seq[uint64]
 
   Coder = Mq | RawBits ## What a pass takes its bits from.
 
@@ -55,12 +58,15 @@ type
     width, height: int
     stride: int ## Words from a column to the one in the next stripe.
 
-  Column = object ## Four rows of one column, fewer in the last stripe.
-    word: int ## Index of its flags.
-    first: int ## Index of its top coefficient.
-    rows: int
+  Stripe = object
+    word: int ## Index of the flags of its first column.
+    first: int ## Index of its first coefficient.
+    rows: uint64 ## The set of rows it has, fewer in the last one.
 
-func windowContexts(): array[SubBand, array[int(WindowMask) + 1, uint8]] =
+  WindowTable = array[int(WindowMask) + 1, uint8]
+    ## The significance context of each window in one sub-band.
+
+func windowContexts(): array[SubBand, WindowTable] =
   ## T.800 Table D.1 for each window.
   for band in SubBand:
     for window in 0 .. int(WindowMask):
@@ -74,125 +80,208 @@ func windowContexts(): array[SubBand, array[int(WindowMask) + 1, uint8]] =
       )
       result[band][window] = uint8(around.context(band))
 
-const WindowContexts = windowContexts()
+func crossContexts(): array[256, uint8] =
+  ## T.800 Tables D.2 and D.3 for each `cross`: twice the context, plus one for a flip.
+  for cross in 0 .. 255:
+    func side(bit: int): SignContribution =
+      # Of an insignificant neighbour the sign does not count.
+      if ((cross shr bit) and 1) == 0:
+        0
+      elif ((cross shr (bit - 1)) and 1) == 0:
+        1
+      else:
+        -1
+
+    let context = signContext(
+      signContribution(side(3), side(5)), signContribution(side(1), side(7))
+    )
+    result[cross] = uint8(2 * context.label + int(context.flip))
+
+const
+  WindowContexts = windowContexts()
+  CrossContexts = crossContexts()
+
+func initArea(width, height: int): Area =
+  Area(width: width, height: height, stride: width + 2)
 
 func initArea(spec: BlockSpec): Area =
-  Area(width: spec.width, height: spec.height, stride: int(spec.width) + 2)
+  initArea(spec.width, spec.height)
 
-func stripes(area: Area): int =
+func stripeCount(area: Area): int =
   (area.height + RowsPerStripe - 1) div RowsPerStripe
 
-iterator columns(area: Area): Column =
-  ## Yields the columns in the order of the scan (T.800 D.1).
-  for stripe in 0 ..< area.stripes:
-    let top = stripe * RowsPerStripe
-    for x in 0 ..< area.width:
-      yield Column(
-        word: (stripe + 1) * area.stride + 1 + x,
-        first: top * area.width + x,
-        rows: min(RowsPerStripe, area.height - top),
-      )
+func flagWords(area: Area): int =
+  ## A word for each column of a stripe. The border of one word on every side saves each
+  ## neighbour an edge check.
+  (area.stripeCount + 2) * area.stride
 
-func window(flags: uint32, row: int): uint32 {.inline.} =
-  (flags shr (row * LineBits)) and WindowMask
+func mostFlagWords(): int =
+  ## The most words a block can need. A lower block of the same width needs no more, so the
+  ## highest of each width stands for all.
+  result = 0
+  for width in 1 .. MaxBlockSide:
+    let height = min(MaxBlockSide, MaxBlockSamples div width)
+    result = max(result, initArea(width, height).flagWords)
 
-func visited(row: int): uint32 {.inline.} =
-  1'u32 shl (VisitedBits + row)
+const
+  MaxFlagWords = mostFlagWords()
+  FlagBytes* = MaxFlagWords * sizeof(uint64)
+    ## The memory `decodeBlock` charges for one `BlockScratch`, for a caller that adds up what
+    ## a decode holds before it starts.
 
-func refined(row: int): uint32 {.inline.} =
-  1'u32 shl (RefinedBits + row)
+iterator stripes(area: Area): Stripe =
+  ## Yields the stripes in the order of the scan (T.800 D.1).
+  for i in 0 ..< area.stripeCount:
+    let
+      top = RowsPerStripe * i
+      missing = max(top + RowsPerStripe - area.height, 0)
+    yield Stripe(
+      word: (i + 1) * area.stride + 1,
+      first: top * area.width,
+      rows: AllRows shr (missing * LineBits),
+    )
 
-func side(significant, negative: uint32): SignContribution {.inline.} =
-  ## The state of one neighbour from the lowest bits. Only a significant one is negative.
-  SignContribution(int(significant and 1) - 2 * int(negative and 1))
+# From here to `cleanUp` nothing is checked by the compiler. Only `decodeBlock` leads to the
+# passes, and what it refuses before the first one proves every index and every shift in them:
+#
+#   shift               0, 3, 6 or 9, as each set of rows is a part of `AllRows`.
+#   flags[at +- stride +- 1]
+#                       `at` is the word of one of the block's columns, so a neighbour lies in
+#                       the border at the farthest, and `flagWords` counts that. `MaxFlagWords`
+#                       is the most over all sizes `isBlock` lets pass, and `flags`, which is
+#                       private, has that length since `start`.
+#   negative[i], magnitude[i]
+#                       `i` lies below width * height: only rows in `Stripe.rows` can become
+#                       significant, and only significant ones are refined. `isBlock` keeps the
+#                       area to `MaxBlockSamples`, and `Coeff.start` refuses shorter arrays.
+#   1 shl plane         0 to 36, or `DroppedBit`. `isBlock` bounds the band's planes, and with
+#                       at most `maxPasses` passes none goes below plane 0. `keptBit` brings
+#                       the planes of a region of interest into the same range.
+#   contexts, CrossContexts
+#                       `window` keeps nine bits and `cross` eight, for tables of 512 and 256
+#                       entries, which hold labels of `MqContext` only.
+{.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
 
-proc noteSignificant(
-    flags: var openArray[uint32], word, line: int, negative: bool
-) {.inline.} =
-  ## Tells a column and the two beside it that its coefficient in `line` is significant.
-  let shift = line * LineBits
-  flags[word - 1] = flags[word - 1] or (RightOfLine shl shift)
-  flags[word] =
-    flags[word] or (OwnInLine shl shift) or (uint32(negative) shl (SignBits + line))
-  flags[word + 1] = flags[word + 1] or (LeftOfLine shl shift)
+func significant(word: uint64): uint64 {.inline.} =
+  ## The rows whose own coefficient is significant.
+  (word shr OwnShift) and AllRows
+
+func besideSignificant(word: uint64): uint64 {.inline.} =
+  ## The rows with a significant coefficient among their eight neighbours.
+  # Gathers each line in its lowest bit, once without the own column and once with it.
+  let
+    sides = word or (word shr 2)
+    lines = sides or (word shr 1)
+  (lines or (sides shr LineBits) or (lines shr (2 * LineBits))) and AllRows
+
+iterator shifts(rows: uint64): int =
+  ## Yields the shift of each row in the set, the topmost first.
+  var left = rows
+  while left != 0:
+    yield countTrailingZeroBits(left)
+    left = left and (left - 1)
+
+func rowOf(shift: int): int {.inline.} =
+  ## The number of the row that has this shift.
+  (shift * 11) shr 5 # A third of 0, 3, 6 and 9, without a division.
+
+func window(word: uint64, shift: int): int {.inline.} =
+  ## The significance of a row's coefficient and its eight neighbours.
+  int((word shr shift) and WindowMask)
+
+func cross(word: uint64, shift: int): int {.inline.} =
+  ## The four neighbours that share an edge with a row's coefficient. Bits 1, 3, 5 and 7 are
+  ## the significance of the one above, on the left, on the right and below. The bit under each
+  ## is its sign.
+  let lines = word shr shift
+  int((lines and 0b10101010) or ((lines shr (SignShift + 1)) and 0b01010101))
 
 proc decision(raw: var RawBits, context: MqContext): bool {.inline.} =
   ## Takes the place of the arithmetic coder's, without a context (T.800 D.6).
   raw.bit()
 
-proc decodeSign(
-    raw: var RawBits, flags: openArray[uint32], word, row: int
-): bool {.inline.} =
+proc decodeSign(raw: var RawBits, word: uint64, shift: int): bool {.inline.} =
   ## True for negative: the bit itself, which no neighbour predicts (T.800 D-2).
   raw.bit()
 
-proc decodeSign(mq: var Mq, flags: openArray[uint32], word, row: int): bool {.inline.} =
+proc decodeSign(mq: var Mq, word: uint64, shift: int): bool {.inline.} =
   ## True for negative (T.800 D.3.2).
-  let
-    around = flags[word].window(row)
-    signs = flags[word] shr (SignBits + row)
-      # The row above, the row itself, the row below.
-    beside = SignBits + row + 1
-    horizontal = signContribution(
-      side(around shr 3, flags[word - 1] shr beside),
-      side(around shr 5, flags[word + 1] shr beside),
-    )
-    vertical =
-      signContribution(side(around shr 1, signs), side(around shr 7, signs shr 2))
-    context = signContext(horizontal, vertical)
-  result = mq.decision(context.label) xor context.flip
+  let context = int(CrossContexts[word.cross(shift)])
+  mq.decision(context shr 1) xor ((context and 1) != 0)
+
+proc tellSides(flags: var openArray[uint64], at, line: int, mark: uint64) {.inline.} =
+  ## Tells the columns on either side of the one at `at` of its new coefficient, in the line
+  ## that begins at bit `line`: it is the right neighbour of one and the left of the other.
+  flags[at - 1] = flags[at - 1] or (mark shl (line + 2))
+  flags[at + 1] = flags[at + 1] or (mark shl line)
 
 proc becomeSignificant[C: Coder](
     coder: var C,
-    flags: var openArray[uint32],
+    flags: var openArray[uint64],
+    word: var uint64,
     negative: var openArray[bool],
     magnitude: var openArray[int64],
-    area: Area,
-    column: Column,
-    row, plane: int,
+    at, stride, shift, i: int,
+    one: int64,
 ) {.inline.} =
-  ## Decodes the sign that follows a coefficient's first one bit, and records both.
+  ## Decodes the sign that follows a coefficient's first one bit, `one`, and records both at
+  ## `i`. `word` is the caller's copy of the flags at `at`: it is told here and stored there.
   let
-    sign = coder.decodeSign(flags, column.word, row)
-    i = column.first + row * area.width
+    sign = coder.decodeSign(word, shift)
+    mark = 1'u64 or (uint64(sign) shl SignShift)
   negative[i] = sign
-  magnitude[i] = 1'i64 shl plane
-  flags.noteSignificant(column.word, row + 1, sign)
+  magnitude[i] = one
+  word = word or (mark shl (shift + OwnShift))
+  flags.tellSides(at, shift + LineBits, mark)
   # The outer rows are also a line of the stripe above or below.
-  if row == 0:
-    flags.noteSignificant(column.word - area.stride, RowsPerStripe + 1, sign)
-  elif row == RowsPerStripe - 1:
-    flags.noteSignificant(column.word + area.stride, 0, sign)
+  if shift == 0:
+    let above = at - stride
+    flags[above] = flags[above] or (mark shl (BelowLine + 1))
+    flags.tellSides(above, BelowLine, mark)
+  elif shift == LastRow:
+    let below = at + stride
+    flags[below] = flags[below] or (mark shl 1)
+    flags.tellSides(below, 0, mark)
 
 proc propagateSignificance[C: Coder](
     coder: var C,
-    flags: var openArray[uint32],
+    flags: var openArray[uint64],
     negative: var openArray[bool],
     magnitude: var openArray[int64],
     area: Area,
-    band: SubBand,
+    contexts: WindowTable,
     plane: int,
 ) =
   ## Decodes the insignificant coefficients that have a significant neighbour (T.800 D.3.1).
+  let one = 1'i64 shl plane
   var bits = coder # A copy of its own costs a pass fewer loads and stores.
-  for column in area.columns:
-    let word = flags[column.word]
-    # A fully significant column saves four row tests. Missing rows in the last stripe
-    # have no own significance bits, so a partial column keeps the normal scan.
-    if (word and AnySignificant) != 0 and
-        (word and AllRowsSignificant) != AllRowsSignificant:
-      for row in 0 ..< column.rows:
-        # Read again for each row: the one above may just have become significant.
-        let window = flags[column.word].window(row)
-        if (window and Self) == 0 and (window and Around) != 0:
-          if bits.decision(int(WindowContexts[band][int(window)])):
-            bits.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-          flags[column.word] = flags[column.word] or visited(row)
+  for stripe in area.stripes:
+    for x in 0 ..< area.width:
+      let at = stripe.word + x
+      var word = flags[at]
+      if (word and AnySignificant) != 0:
+        let insignificant = stripe.rows and not word.significant
+        var left = insignificant and word.besideSignificant
+        if left != 0:
+          while left != 0:
+            let
+              shift = countTrailingZeroBits(left)
+              row = 1'u64 shl shift
+            left = left xor row
+            if bits.decision(int(contexts[word.window(shift)])):
+              let i = stripe.first + rowOf(shift) * area.width + x
+              bits.becomeSignificant(
+                flags, word, negative, magnitude, at, area.stride, shift, i, one
+              )
+              # The row below has a significant neighbour now.
+              left = left or ((row shl LineBits) and insignificant)
+            word = word or (row shl VisitedShift)
+          flags[at] = word
   coder = bits
 
 proc refineMagnitude[C: Coder](
     coder: var C,
-    flags: var openArray[uint32],
+    flags: var openArray[uint64],
     magnitude: var openArray[int64],
     area: Area,
     plane: int,
@@ -200,83 +289,77 @@ proc refineMagnitude[C: Coder](
 ) =
   ## Decodes one more bit of each coefficient that was significant before this plane
   ## (T.800 D.3.3). With a `region` it leaves out those that `settle` marked.
-  const LaterContext = refinementContext(false, false)
   var bits = coder
-  for column in area.columns:
-    var word = flags[column.word]
-    if (word and AnyRefined) == AnyRefined:
-      # A refined bit is set only on a significant row, and significance is never lost. Propagation
-      # visits only rows that were insignificant when it came to them, and cleanup clears the visits
-      # before the next plane. So four refined bits mean four significant rows, none visited. They
-      # share one context, saving four context selections and flag updates.
-      for row in 0 ..< RowsPerStripe:
+  for stripe in area.stripes:
+    for x in 0 ..< area.width:
+      let
+        at = stripe.word + x
+        word = flags[at]
+        rows = word.significant and not (word shr VisitedShift)
+      if rows != 0:
         let
-          bit = bits.decision(LaterContext)
-          i = column.first + row * area.width
-        if not region or magnitude[i] >= 0:
-          magnitude[i] = magnitude[i] or (int64(bit) shl plane)
-    elif (word and AnySignificant) != 0:
-      for row in 0 ..< column.rows:
-        let window = word.window(row)
-        if (window and Self) != 0 and (word and visited(row)) == 0:
+          refined = word shr RefinedShift
+          beside = word.besideSignificant
+        for shift in rows.shifts:
           let
-            context =
-              refinementContext((word and refined(row)) == 0, (window and Around) != 0)
-            bit = bits.decision(context)
-            i = column.first + row * area.width
+            isFirst = ((refined shr shift) and 1) == 0
+            hasNeighbour = ((beside shr shift) and 1) != 0
+            bit = bits.decision(refinementContext(isFirst, hasNeighbour))
+            i = stripe.first + rowOf(shift) * area.width + x
           if not region or magnitude[i] >= 0:
             magnitude[i] = magnitude[i] or (int64(bit) shl plane)
-          word = word or refined(row)
-      flags[column.word] = word
+        flags[at] = word or (rows shl RefinedShift)
   coder = bits
 
 proc cleanUp(
     coder: var Mq,
-    flags: var openArray[uint32],
+    flags: var openArray[uint64],
     negative: var openArray[bool],
     magnitude: var openArray[int64],
     area: Area,
-    band: SubBand,
+    contexts: WindowTable,
     plane: int,
 ) =
   ## Decodes the coefficients the other two passes left, and ends the plane (T.800 D.3.4).
+  let one = 1'i64 shl plane
   var mq = coder
-  for column in area.columns:
-    let initial = flags[column.word]
-    # A fully significant column saves four row tests. It can still have visited bits to clear.
-    if (initial and AllRowsSignificant) != AllRowsSignificant:
-      var row = 0
-      if column.rows == RowsPerStripe and (initial and AnySignificant) == 0:
-        # All four have context 0, and so none was visited: one decision can settle them.
-        row = RowsPerStripe
+  for stripe in area.stripes:
+    for x in 0 ..< area.width:
+      let at = stripe.word + x
+      var
+        word = flags[at]
+        rows = stripe.rows and not (word.significant or (word shr VisitedShift))
+        found = false # Whether the first of `rows` is known to be a one.
+      if rows == AllRows and (word and AnySignificant) == 0:
+        # All four have context 0: one decision can settle them.
+        rows = 0
         if mq.decision(RunLengthContext):
           let high = int(mq.decision(UniformContext))
-          row = 2 * high + int(mq.decision(UniformContext))
-          mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-          inc row
-      while row < column.rows:
-        let
-          word = flags[column.word]
-          window = word.window(row)
-        if (window and Self) == 0 and (word and visited(row)) == 0:
-          if mq.decision(int(WindowContexts[band][int(window)])):
-            mq.becomeSignificant(flags, negative, magnitude, area, column, row, plane)
-        inc row
-    flags[column.word] = flags[column.word] and not AnyVisited
+          let row = 2 * high + int(mq.decision(UniformContext))
+          rows = AllRows and (AllRows shl (row * LineBits))
+          found = true
+      for shift in rows.shifts:
+        if found or mq.decision(int(contexts[word.window(shift)])):
+          let i = stripe.first + rowOf(shift) * area.width + x
+          mq.becomeSignificant(
+            flags, word, negative, magnitude, at, area.stride, shift, i, one
+          )
+        found = false
+      flags[at] = word and not AnyVisited
   coder = mq
 
-proc forgetBelow(flags: var openArray[uint32], area: Area) =
+{.pop.}
+
+proc forgetBelow(flags: var openArray[uint64], area: Area) =
   ## Empties the line below each stripe, for vertically causal contexts (T.800 D.7). A pass
   ## writes that line only after it has left the stripe, so once before the next one is enough.
-  const
-    Line = RowsPerStripe + 1
-    Below = (LeftOfLine or OwnInLine or RightOfLine) shl (Line * LineBits)
-    BelowNegative = 1'u32 shl (SignBits + Line)
-  for word in 0 ..< (area.stripes + 2) * area.stride:
-    flags[word] = flags[word] and not (Below or BelowNegative)
+  # Its signs can stay: `crossContexts` passes over those of insignificant neighbours.
+  const Below = 0b111'u64 shl BelowLine
+  for word in flags.toOpenArray(0, area.flagWords - 1).mitems:
+    word = word and not Below
 
 proc countKnown(
-    flags: openArray[uint32],
+    flags: openArray[uint64],
     known: var openArray[uint16],
     area: Area,
     zeroPlanes, passes: int,
@@ -290,15 +373,15 @@ proc countKnown(
   if lastPass == 1:
     known.toOpenArray(0, area.width * area.height - 1).setAll(whole)
   elif passes > 0:
-    let refinedToo = lastPass == 0
-    for column in area.columns:
-      let word = flags[column.word]
-      for row in 0 ..< column.rows:
-        let
-          wasVisited = (word and visited(row)) != 0
-          isSignificant = (word.window(row) and Self) != 0
-          reached = wasVisited or (refinedToo and isSignificant)
-        known[column.first + row * area.width] = whole + uint16(reached)
+    for stripe in area.stripes:
+      for x in 0 ..< area.width:
+        let word = flags[stripe.word + x]
+        var reached = word shr VisitedShift
+        if lastPass == 0:
+          reached = reached or word.significant
+        for shift in stripe.rows.shifts:
+          known[stripe.first + rowOf(shift) * area.width + x] =
+            whole + uint16((reached shr shift) and 1)
   # With zero sound passes, start already set known to zeroPlanes.
 
 proc start(scratch: var BlockScratch, area: Area, budget: var Budget): J2kStatus =
@@ -307,10 +390,9 @@ proc start(scratch: var BlockScratch, area: Area, budget: var Budget): J2kStatus
   if scratch.flags.len == 0:
     result = budget.charge(costMemory, FlagBytes)
     if result == j2Ok:
-      scratch.flags = newSeq[uint32](MaxFlagWords)
+      scratch.flags = newSeq[uint64](MaxFlagWords)
   if result == j2Ok:
-    let last = (area.stripes + 2) * area.stride - 1
-    scratch.flags.toOpenArray(0, last).setAll(0)
+    scratch.flags.toOpenArray(0, area.flagWords - 1).setAll(0)
 
 func refusal*(coding: CodingParams, feature: var J2kFeature): J2kStatus {.raises: [].} =
   ## Tells what `decodeBlock` refuses by name, before it looks at anything else: it returns
@@ -326,7 +408,7 @@ func refusal*(coding: CodingParams, feature: var J2kFeature): J2kStatus {.raises
 
 proc release*(scratch: var BlockScratch, budget: var Budget): J2kStatus {.raises: [].} =
   ## Drops the storage and returns its charge to the budget that `decodeBlock` was given.
-  result = budget.releaseMemory(int64(scratch.flags.len) * sizeof(uint32))
+  result = budget.releaseMemory(int64(scratch.flags.len) * sizeof(uint64))
   if result == j2Ok:
     scratch = BlockScratch()
 
@@ -388,7 +470,7 @@ proc decodePass[C: Coder](
     scratch: var BlockScratch,
     coeff: var Coeff,
     area: Area,
-    band: SubBand,
+    contexts: WindowTable,
     kind, plane: int,
     region: static bool,
 ) {.inline.} =
@@ -398,10 +480,12 @@ proc decodePass[C: Coder](
   case kind
   of 0:
     when C is Mq: # No cleanup pass is raw (T.800 D.6).
-      coder.cleanUp(scratch.flags, coeff.negative, coeff.magnitude, area, band, plane)
+      coder.cleanUp(
+        scratch.flags, coeff.negative, coeff.magnitude, area, contexts, plane
+      )
   of 1:
     coder.propagateSignificance(
-      scratch.flags, coeff.negative, coeff.magnitude, area, band, plane
+      scratch.flags, coeff.negative, coeff.magnitude, area, contexts, plane
     )
   else:
     coder.refineMagnitude(scratch.flags, coeff.magnitude, area, plane, region)
@@ -490,11 +574,10 @@ proc decodePasses(
     top = spec.codedPlanes - 1
     betweenPasses = flags * {flagReset, flagCausal, flagSegmentation}
   var
-    mq: Mq
+    mq = Mq()
     raw: RawBits
     segment, pass = 0
     plane = top
-  mq.resetContexts()
   result = passes
   block decoding:
     for run in cuts(flags, 0, passes):
@@ -516,9 +599,13 @@ proc decodePasses(
               coeff.settle()
         let bit = spec.keptBit(plane, region)
         if run.raw:
-          raw.decodePass(scratch, coeff, area, spec.band, kind, bit, region)
+          raw.decodePass(
+            scratch, coeff, area, WindowContexts[spec.band], kind, bit, region
+          )
         else:
-          mq.decodePass(scratch, coeff, area, spec.band, kind, bit, region)
+          mq.decodePass(
+            scratch, coeff, area, WindowContexts[spec.band], kind, bit, region
+          )
         if betweenPasses != {}:
           if not mq.endPass(betweenPasses, scratch, area, kind):
             result = maxPasses(top - plane) # Those of the planes above this one.
@@ -566,10 +653,10 @@ proc decodeCoefficients(
 
 func isBlock(spec: BlockSpec): bool =
   ## Whether `initBlock` and `setZeroPlanes` can have made it. Of its passes nothing is said:
-  ## those beyond the planes are ignored, and the budget refuses a count below zero.
-  spec.width > 0 and spec.height > 0 and
-    int(spec.width) * int(spec.height) <= MaxBlockSamples and
-    spec.planes in 0 .. MaxPlanes and spec.zeroPlanes >= 0 and spec.codedPlanes >= 0
+  ## those beyond the planes are ignored, and the budget refuses a count below zero. The passes
+  ## index and shift without checks because of this.
+  isBlockSize(spec.width, spec.height) and spec.planes in 0 .. MaxPlanes and
+    spec.zeroPlanes >= 0 and spec.codedPlanes >= 0
 
 proc decodeBlock*(
     spec: BlockSpec,
@@ -606,8 +693,8 @@ proc decodeBlock*(
   ##
   ## Returns `j2LimitReached` when a charge is refused, and `j2CutData` or `j2InvalidRequest`
   ## for a span that does not lie in its bytes. Returns `j2InvalidRequest` for a `spec` that no
-  ## `initBlock` and `setZeroPlanes` make. Returns `j2InvalidRequest` when the segment of a
-  ## pass to decode does not lie inside `joined.span`, and when `joined` was made for another
+  ## `initBlock` and `setZeroPlanes` make, and for a `coeff` whose arrays are too short for
+  ## `Coeff.start`. Returns `j2InvalidRequest` when the segment of a pass to decode does not lie inside `joined.span`, and when `joined` was made for another
   ## style: it lacks a segment for a pass that needs one, or has segments though the style ends
   ## none before the block's last pass.
   ## For a style that is not built, returns `j2UnsupportedFeature` with its name in `feature`.

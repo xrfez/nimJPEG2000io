@@ -3,11 +3,6 @@
 
 import ./[budget, channels, grid, types]
 
-const
-  PixelsUnsupportedFeatures* = {j2fSampleDepth}
-    ## Layouts that `pixelFormat` describes but the decoder does not write yet.
-  MaxWrittenDepth = 16 ## Bits of the deepest sample the decoder writes.
-
 type PixelFormat* = object
   ## Rows from top to bottom, pixels from left to right, without padding between channels,
   ## pixels or rows. A sample is little-endian and right aligned in its bytes, extended by its
@@ -225,27 +220,3 @@ func describes*(
 ): bool {.raises: [].} =
   ## As `describes` for a picture whose channels are its components, each in its place.
   format.describesAll(output, components, components, pixelSpacing)
-
-func refusal*(
-    components: openArray[Component],
-    sources: openArray[ChannelSource],
-    feature: var J2kFeature,
-): J2kStatus {.raises: [].} =
-  ## Returns `j2Ok` for channels of up to 16 bits from components of up to 16 bits, in any
-  ## number, any mix of depths and signs, and any spacing. For deeper ones returns
-  ## `j2UnsupportedFeature` and names `j2fSampleDepth` in `feature`. A component that is no
-  ## channel's source is not looked at.
-  ##
-  ## Returns `j2InvalidRequest` for a source whose component is not there. `feature` is changed
-  ## only when it names a reason. Whether depths are valid is for `pixelFormat` to say.
-  var tooDeep = false
-  result = j2Ok
-  for source in sources:
-    if source.component notin 0 ..< components.len:
-      return j2InvalidRequest
-    let component = components[source.component]
-    if source.depth > MaxWrittenDepth or component.precision > MaxWrittenDepth:
-      tooDeep = true
-  if tooDeep:
-    feature = j2fSampleDepth
-    result = j2UnsupportedFeature

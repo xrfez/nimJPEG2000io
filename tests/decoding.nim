@@ -85,6 +85,10 @@ type
     lead*: string
     parts*: seq[TilePart]
 
+func withHeader*(picture: Tiled, part: int, header: string): Tiled =
+  result = picture
+  result.parts[part].header = header
+
 func segment*(part: TilePart): string =
   const Sized = 14 ## SOT and SOD.
   "\xFF\x90\x00\x0A" & be(part.tile, 2) &

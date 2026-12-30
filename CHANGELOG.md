@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Samples of 17 to 32 bits decode as four little-endian bytes, and samples of 33 to 38 bits
+  decode as eight. Signed samples are sign-extended and unsigned samples are zero-extended.
+  `j2fSampleDepth` has been removed from `J2kFeature`.
+- Pictures with packets in CPRL order decode, including tiles split into parts by component.
+  A reduced read consumes all packets of each requested tile. `j2fCprl` is gone from `J2kFeature`.
+- Pictures with packets in PCRL order decode. A reduced read consumes all packets of each requested
+  tile. `j2fPcrl` is removed from `J2kFeature`.
 - Pictures with packets in RPCL order decode. A reduced read stops after the highest wanted
   resolution. `j2fRpcl` is gone from `J2kFeature`.
 - Pictures with packets in RLCP order decode. At a reduced size all layers of the wanted resolutions
@@ -40,6 +47,9 @@
   minutes: some 250 to 13,000 units, depending on levels and precincts. A picture of one tile with three
   components and five levels takes 1,656 units more in a peek, and 2,631 in a decode.
 - `j2fMultipleTileParts` is gone from `J2kFeature`: no picture is refused for its tile-parts any more.
+- A build with `-d:release` decodes a picture of 640 by 640 pixels in three colours with 19 % fewer instructions
+  when it is lossless (5/3), and 12 % fewer when it is lossy (9/7). What used to be checked at every
+  coefficient is now checked once for each block, before it is decoded.
 
 ## 0.1.0 - 2026-12-25
 

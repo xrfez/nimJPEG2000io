@@ -53,7 +53,7 @@ func levelShift(depth: int64, signed: bool): int64 =
     1'i64 shl (depth - 1)
 
 func clipOf*[T: Sample](depth: int64, signed: bool): Clip[T] =
-  ## What a component stores for a sample.
+  ## What a component stores for a sample of 1 to 38 bits.
   let half = 1'i64 shl (depth - 1)
   let shift = T(levelShift(depth, signed))
   let bias =
@@ -72,14 +72,20 @@ func indexClip[T: Sample](component: Component, entries: int64): Clip[T] =
   result.least = max(result.least, T(-shift))
   result.most = min(result.most, T(entries - 1 - shift))
 
-func storedValue[T: Sample](clip: Clip[T], sample: T): int64 {.inline.} =
-  ## Returns a number whose low 16 bits are the stored value of a sample.
+func storedValue[T: Sample](
+    clip: Clip[T], sample: T, Stored: typedesc
+): int64 {.inline.} =
+  ## Returns the stored value of a sample in the low bits of the result.
   # Clipped before anything is added or converted, so that no value is too large for it. No
   # comparison holds for NaN: the first one has to be the one that keeps the sample.
   let raised = if sample > clip.least: sample else: clip.least
   let clipped = if raised < clip.most: raised else: clip.most
   when T is SomeFloat:
+    # Even at 38 bits the shifted value stays within the bias's unit-spaced binade.
+    # The bias contributes no low 32 bits. Eight-byte output also needs the high bits.
     result = cast[int64](clipped + clip.bias)
+    when Stored is uint64:
+      result = result -% cast[int64](RoundingBias)
   else:
     result = clipped +% clip.bias
 
@@ -95,11 +101,15 @@ proc clipRow[T: Sample](
   ## whole vectors.
   {.push boundChecks: off, overflowChecks: off.}
   for i in 0 ..< samples.len:
-    let value = cast[Stored](clip.storedValue(samples[i]))
+    let value = cast[Stored](clip.storedValue(samples[i], Stored))
     when Stored is byte:
       bytes[i * step] = value
-    else:
+    elif Stored is uint16:
       littleEndian16(addr bytes[i * step], addr value) # Also right at an odd address.
+    elif Stored is uint32:
+      littleEndian32(addr bytes[i * step], addr value)
+    else:
+      littleEndian64(addr bytes[i * step], addr value)
   {.pop.}
 
 proc interleave*(
@@ -195,8 +205,12 @@ proc writeDirect[T: Sample](
 
   if channel.bytes == sizeof(byte):
     clip(byte)
-  else:
+  elif channel.bytes == sizeof(uint16):
     clip(uint16)
+  elif channel.bytes == sizeof(uint32):
+    clip(uint32)
+  else:
+    clip(uint64)
 
 proc writeChannel*[T: Sample](
     planes: openArray[WaveScratch[T]],

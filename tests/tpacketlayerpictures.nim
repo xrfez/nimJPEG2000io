@@ -3,7 +3,7 @@
 
 import std/[assertions, math, sequtils]
 import nimJPEG2000io/[coding, layout, types]
-import packetstreams, refpics, tiledecoder
+import packetstreams, refpics, decodedtiles
 
 const Pictures = [
   ("rgb53layers.jp2", 0),
@@ -30,6 +30,24 @@ const Pictures = [
   ("rgb53rpclsubtiles.j2k", 0),
   ("rgb53rpclsubtiles.j2k", 1),
   ("rgb53rpclsubtiles.j2k", 2),
+  ("rgb53pcrl.jp2", 0),
+  ("rgb53pcrl.jp2", 1),
+  ("rgb53pcrl.jp2", 2),
+  ("rgb97pcrl.jp2", 0),
+  ("rgb97pcrl.jp2", 1),
+  ("rgb97pcrl.jp2", 2),
+  ("rgb53pcrlsubtiles.j2k", 0),
+  ("rgb53pcrlsubtiles.j2k", 1),
+  ("rgb53pcrlsubtiles.j2k", 2),
+  ("rgb53cprl.jp2", 0),
+  ("rgb53cprl.jp2", 1),
+  ("rgb53cprl.jp2", 2),
+  ("rgb97cprl.jp2", 0),
+  ("rgb97cprl.jp2", 1),
+  ("rgb97cprl.jp2", 2),
+  ("rgb53cprlsubparts.j2k", 0),
+  ("rgb53cprlsubparts.j2k", 1),
+  ("rgb53cprlsubparts.j2k", 2),
   ("mixed53.j2k", 0),
   ("mixed53sub.j2k", 0),
   ("rgb53tpl.j2k", 0),
@@ -133,4 +151,5 @@ testSamples()
 testPrefixesOfAPicture("rgb53layers.jp2", 3)
 testPrefixesOfAPicture("rgb53rlcp.jp2", 2)
 testPrefixesOfAPicture("rgb53rpcl.jp2", 2)
+testPrefixesOfAPicture("rgb53pcrl.jp2", 2)
 testNearerWithEveryResolution()

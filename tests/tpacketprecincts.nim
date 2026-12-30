@@ -10,7 +10,8 @@
 ## still taken as included from the packet before; and a band without blocks asked for its bit
 ## or counted as a tree.
 ## The pictures: each of these was done by hand and failed with the name of the file: a second
-## precinct refused; another packet order let through; and a picture left out of either table.
+## precinct refused or a picture left out of either table.
+## The named refusal failed with the SOP check taken out of packetcounts.nim.
 ## Assigning `@[]` to the refused component list in `firstTile` leaked 5,640 bytes under ASan.
 
 import std/[assertions, sequtils, strutils]
@@ -41,14 +42,12 @@ const
     ## PPx and PPy, the lowest resolution first.
   LayeredPictures = [
     "rgb53lrcp.jp2", "rgb97lrcp.jp2", "rgb53rlcp.jp2", "rgb97rlcp.jp2", "rgb53rpcl.jp2",
-    "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k",
+    "rgb97rpcl.jp2", "rgb53rpclparts.j2k", "rgb53rpclsubtiles.j2k", "rgb53pcrl.jp2",
+    "rgb97pcrl.jp2", "rgb53pcrlsubtiles.j2k", "rgb53cprl.jp2", "rgb97cprl.jp2",
+    "rgb53cprlsubparts.j2k",
   ]
     ## Those that have several layers too. tpacketpictures.nim reads each to the end of its
     ## tiles, and tpacketlayerpictures.nim compares their samples.
-  RefusedPictures = {
-    j2fPcrl: @["rgb53pcrl.jp2", "rgb97pcrl.jp2"],
-    j2fCprl: @["rgb53cprl.jp2", "rgb97cprl.jp2"],
-  } ## Those that are not read yet, by the feature that refuses them.
 
 type
   Tile = object ## What `readPackets` is given.
@@ -371,22 +370,21 @@ proc firstTile(r: Reference): seq[TileComponent] =
     result.setLen(0)
 
 proc testPictures() =
-  # Every picture of several precincts is in one of the tables: those of the first are read by
-  # `testFixtures`, those of the last are refused by name.
+  # Without packet bytes, every picture of several precincts reaches its first packet.
   var seen, found: seq[string]
   for r in references():
     if r.file notin seen:
       seen.add r.file
-      let components = r.firstTile
+      var components = r.firstTile
       if components.anyIt(it.severalPrecincts):
         found.add r.file
+        doAssert r.file in LayeredPictures or PicturesRead.anyIt(it.file == r.file),
+          r.file & " is not in either table"
         var
           reader = Reader(budget: budgetOf())
           past: PacketPlace
           feature: J2kFeature
-          refused, known: set[J2kFeature]
-        # Without a byte of a packet: what is not refused ends at the first.
-        let status = readPackets(
+        doAssert readPackets(
           [],
           [Span()],
           components,
@@ -396,26 +394,24 @@ proc testPictures() =
           reader.blocks,
           past,
           feature,
-        )
-        if status == j2UnsupportedFeature:
-          refused.incl feature
-        else:
-          doAssert status == j2CutData, r.file & ": " & $status
-        for (reason, files) in RefusedPictures:
-          if r.file in files:
-            known.incl reason
-        doAssert refused == known,
-          r.file & ": refused for " & $refused & ", in the table for " & $known
-        let read = r.file in LayeredPictures or PicturesRead.anyIt(it.file == r.file)
-        doAssert (refused == {}) == read, r.file & " is in the wrong table or in none"
+        ) == j2CutData, r.file
+        components[0].style.packets.sop = true
+        doAssert readPackets(
+          [],
+          [Span()],
+          components,
+          nil,
+          reader.budget,
+          reader.scratch,
+          reader.blocks,
+          past,
+          feature,
+        ) == j2UnsupportedFeature and feature == j2fSop, r.file & " with SOP"
   for picture in PicturesRead:
     doAssert picture.file in found,
       picture.file & " is not found to have several precincts"
   for file in LayeredPictures:
     doAssert file in found, file & " is not found to have several precincts"
-  for (_, files) in RefusedPictures:
-    for file in files:
-      doAssert file in found, file & " is not found to have several precincts"
 
 proc testFourPrecincts() =
   # Written by hand: 16 by 8 samples in precincts of 8 by 4 with blocks of 8 by 4 at most. The
