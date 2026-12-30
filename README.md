@@ -3,8 +3,9 @@
 Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your Nim program.
 
 - Plain Nim. The standard library is the only dependency, so there is no C library to install.
-- For untrusted files, set limits on image size, samples, decoder memory and work. The decoder
-  returns a status you can read with `describe`. See [decoding untrusted files](docs/guide/untrusted.md).
+- Size, samples, decoder memory and work are limited by default; set your own limits for untrusted
+  files. The decoder returns a status you can read with `describe`. See
+  [decoding untrusted files](docs/guide/untrusted.md).
 - Decode a region or a smaller preview without first making the whole picture.
 - Whole-image decoding beat OpenJPEG on the measured lossless and lossy files with Nim's
   runtime checks enabled. See [the benchmark](#how-fast).
@@ -43,8 +44,8 @@ echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"
 # tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43 pixels in 7869 bytes
 ```
 
-Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor that supports x86-64-v3,
-add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
+Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor with AVX2
+(most Intel since 2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
 
 [Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
 
@@ -96,6 +97,7 @@ fifths of OpenJPEG's time for lossless 5/3 and two thirds for lossy 9/7 compress
 Built with `-d:release --passC:-march=x86-64-v3`. With `-d:danger`, whole decodes took 927 ms (5/3)
 and 306 ms (9/7). Each time is the best of seven runs and includes reading the file and writing
 a PPM. Memory is the smallest accepted `maxBytes`, excluding the file and the caller's buffer.
+A picture in tiles takes the memory of its largest tile.
 Measured on 2026-12-30 at commit `7cacc89`, on one thread of a Ryzen 9 3950X under load, using
 Nim 2.4.4, GCC 12.2 and OpenJPEG 2.5.0. [Benchmark source](tools/bench.nim).
 

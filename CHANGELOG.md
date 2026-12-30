@@ -4,7 +4,7 @@
 
 Open more JPEG 2000 images, including tiled scans, images with palettes or opacity, and samples up to
 38 bits. On the same 2048 × 2048 RGB benchmark, whole-image decodes took 46% less time for lossless 5/3
-and 33% less for lossy 9/7 than in 0.1.0. See the [benchmark](README.md#how-fast).
+and 33% less for lossy 9/7 than in 0.1.0. See the [benchmark](https://github.com/xrfez/nimJPEG2000io/blob/v0.2.0/README.md#how-fast).
 
 When upgrading from 0.1.0, remove references to the retired `J2kFeature` names listed below and
 use `info.channels` to find the order of colours and opacity in the decoded pixels.
@@ -22,10 +22,10 @@ use `info.channels` to find the order of colours and opacity in the decoded pixe
   it consumes all packets of each requested tile.
 - Pictures with palettes, component-to-channel mappings, explicit channel definitions and opacity,
   including premultiplied opacity, decode. The output keeps the file's channel order and opacity
-  representation. See [which channel is which](docs/guide/decode.md#which-channel-is-which).
+  representation. See [which channel is which](https://github.com/xrfez/nimJPEG2000io/blob/v0.2.0/docs/guide/decode.md#which-channel-is-which).
 - Components at different spacings decode, including 4:2:0 and 4:2:2 colour. Each sample is repeated
   unchanged over the pixels it covers. `J2kOutputChannel.xRepeat` and `yRepeat` give the horizontal and
-  vertical repeat counts. See [colour at half size](docs/guide/decode.md#colour-at-half-size).
+  vertical repeat counts. See [colour at half size](https://github.com/xrfez/nimJPEG2000io/blob/v0.2.0/docs/guide/decode.md#colour-at-half-size).
 - Pictures with multiple tiles or tile-parts decode. Each tile can have its own wavelet, levels and
   quantisation steps. Tile decoding uses the memory of the largest tile and works only on tiles the
   requested region touches. A missing, damaged or out-of-order tile-part leaves a picture made from
@@ -37,11 +37,12 @@ use `info.channels` to find the order of colours and opacity in the decoded pixe
   `j2fMultipleTiles`, `j2fMultipleTileParts`, `j2fSampleDepth`, `j2fSubsampling`, `j2fRlcp`, `j2fRpcl`,
   `j2fPcrl`, `j2fCprl`, `j2fBypass`, `j2fTermAll`, `j2fSop`, `j2fEph`, `j2fPalette`,
   `j2fComponentMapping`, `j2fChannelDefinition`, `j2fOpacity` and `j2fPremultipliedOpacity`.
+  `j2fDisplayChannels` is new; no call returns it yet.
 - A file made smaller by leaving out detail can produce a whole picture with reduced detail,
   status `j2Ok` and `info.incomplete` set to true.
 - `peekJ2k` and `decodeJ2k` report the number of palette entries used by output channels in
   `info.paletteEntries`.
-- When all components are spaced wider than the points of the file, `info.output` gives the smaller
+- When the spacings of all components share a divisor above 1, `info.output` gives the smaller
   picture. For example, 16 by 16 points with every component spaced 2 by 2 gives 8 by 8 pixels.
   `info.pixelSpacing` gives the distance between pixels in points. `info.image` and `region` use points.
 - A missing tile gives zeros and can return `j2CutData`. An invalid tile is skipped and gives
@@ -53,7 +54,7 @@ use `info.channels` to find the order of colours and opacity in the decoded pixe
 - `peekJ2k` now calls `stop` between tiles. If it returns `j2Stopped`, `info` holds what the headers told.
 - `maxWork` charges about 250 to 13,000 additional work units per tile component, depending on levels
   and precincts, to bound the cost of checking many tiny tiles. A single tile with three components
-  and five levels takes 1,656 more units in a peek and 2,631 more in a decode.
+  and five levels takes 1,659 more units in a peek and 2,634 more in a decode.
 
 ### Faster
 
