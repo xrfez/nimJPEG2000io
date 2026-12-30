@@ -162,10 +162,12 @@ var image: J2kImage
 let picture = decodeJ2k(data, image)
 if picture.written == 0:
   quit picture.describe
-for space in picture.info.colourSpaces:
-  if space.kind == j2cIcc:
-    writeFile("profile.icc", data.bytes(space.iccProfile))
-    echo space.iccProfile.len, " bytes" # 132 bytes
+let spaces = picture.info.colourSpaces
+if spaces.len > 0 and spaces[0].kind == j2cIcc:
+  writeFile("profile.icc", data.bytes(spaces[0].iccProfile))
+  echo spaces[0].iccProfile.len, " bytes" # 132 bytes
+else:
+  echo "This picture has no colour profile. Nothing was written."
 ```
 
 ## Size on paper

@@ -222,8 +222,8 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   tile for `gaps`, in a peek too. Towards `maxWork` it counts at most 510 units per tile, and one unit
   per stored channel.
   The list is allocated only when a gap has pixels.
-  Both file calls also count the file size before
-  reading it. They and `decodeJ2k` into a `J2kImage` count the requested output bytes. `peekJ2k` does not:
+  `readJ2kFile` and `peekJ2kFile` also count the file size before
+  reading it, and `readJ2kBytes` counts nothing else. The first two and `decodeJ2k` into a `J2kImage` count the requested output bytes. `peekJ2k` does not:
   such a decode counts `outputSize` bytes more. Outside the operation's budget are caller-supplied byte
   buffers, the storage that a `J2kImage` keeps from a larger picture and the memory that a kept
   `J2kDecoder` holds between calls.
