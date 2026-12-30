@@ -16,6 +16,7 @@
 ## Density checks fail without the resolution read in `readWrapper`, without the bounds on
 ## the pair, or without recording the work limit from the resolution read.
 ## The JPM refusal gives an unspecified feature without the JPM brand dispatch.
+## `partTenHint` was seen to fail with the Part 10 bit refused without the bit of Rsiz.
 
 import std/[assertions, importutils, os, strutils, tempfiles]
 import nimJPEG2000io
@@ -264,7 +265,7 @@ proc namedRefusals() =
   for (data, marker, feature, name) in [
     (jpm, 0, j2fJpm, "the JPM document format (Part 6)"),
     (
-      (start & cap).stream,
+      (siz(1, 9, @[Grey8], rsiz = 0x4000) & cap).stream,
       0xFF50,
       j2fJp3d,
       "JPEG 2000 in three dimensions (JP3D, Part 10)",
@@ -291,6 +292,23 @@ proc namedRefusals() =
     writeFile(path, data)
     doAssert peekJ2kFile(path) == peek
     doAssert readJ2kFile(path, image) == peek
+
+proc partTenHint() =
+  # T.800 A.5.2: without the bit of Rsiz the CAP only asks readers to try, so a flat picture
+  # decodes. With Part 15 as well the picture is High-throughput, as it is with the bit of Rsiz.
+  const Samples = @[101'u8, 103, 104, 105, 96, 97, 96, 102, 109]
+  let start = siz(1, 9, @[Grey8])
+  let hint = (start & "\xFF\x50\x00\x08" & be(0x0040_0000, 4) & be(0, 2)).stream
+  let peek = hint.peek
+  doAssert peek.status == j2Ok, $peek.status
+  let got = hint.toOpenArrayByte(0, hint.high).decode
+  doAssert got.r.status == j2Ok, $got.r.status
+  doAssert got.pixels == Samples, $got.pixels
+  let both = (start & "\xFF\x50\x00\x0A" & be(0x0042_0000, 4) & be(0, 4)).stream
+  let named = both.peek
+  doAssert named.status == j2UnsupportedFeature and named.feature == j2fHighThroughput,
+    $named.status
+  doAssert both.toOpenArrayByte(0, both.high).decode.r == named
 
 proc jpxFiles() =
   let plain = file(brand = "jpx ")
@@ -616,6 +634,7 @@ proc main*() =
   channelLists()
   brands()
   namedRefusals()
+  partTenHint()
   jpxFiles()
   densities()
   densityBounds()

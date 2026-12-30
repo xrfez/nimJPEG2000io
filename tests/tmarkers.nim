@@ -9,6 +9,7 @@
 ## `orderChanges` with POC refused, with a second one read, and with its volumes kept when the
 ## other lists are dropped.
 ## `highThroughput` was seen to fail with COD read without the extensions that CAP signals.
+## `threeDimensions` was seen to fail with the Part 10 bit of CAP refused without the bit of Rsiz.
 ## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
@@ -433,10 +434,12 @@ block threeDimensions:
       @[1'u8],
   )
   let tail = Cod & Qcd & Sot
-  for value in [0, 0x4000]:
-    discard refused(Soc & rsiz(value) & cap & tail, j2fJp3d, 0xFF50, "Part 10 CAP")
+  # T.800 A.5.2: without the bit of Rsiz the writer only asks readers to try the CAP.
+  doAssert read(Soc & Siz & cap & tail).status == j2Ok, "Part 10 CAP without Rsiz"
+  discard refused(Soc & rsiz(0x4000) & cap & tail, j2fJp3d, 0xFF50, "Part 10 CAP")
   discard refused(Soc & Siz & nsi & tail, j2fJp3d, 0xFF54, "NSI")
-  discard refused(Soc & Siz & cap & nsi & tail, j2fJp3d, 0xFF50, "CAP before NSI")
+  discard
+    refused(Soc & rsiz(0x4000) & cap & nsi & tail, j2fJp3d, 0xFF50, "CAP before NSI")
   for (marker, code) in [(cap, 0xFF50), (nsi, 0xFF54)]:
     discard refused(
       Soc & Siz & Dco & marker & tail, j2fPart2AnnexB, 0xFF70, "DCO before " & $code

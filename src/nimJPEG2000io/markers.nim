@@ -57,8 +57,8 @@ const
     {j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified, j2fJp3d} + Part2MarkerFeatures
     ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
     ## Part 2 as Rsiz signals it and for its quantisation markers, `j2fUnspecified` for a
-    ## capability of a part unknown here. Part 2 markers and the JP3D signals are
-    ## refused whatever Rsiz says.
+    ## capability of a part unknown here. Part 2 markers and the JP3D NSI are refused whatever
+    ## Rsiz says; the Part 10 bit of CAP only when Rsiz announces CAP.
 
   # T.800 Table A.10, note 1.
   RsizPart2 = 0x8000'u16
@@ -276,10 +276,10 @@ proc readCap(
         result = j2BadHeader
       else:
         header.pcap = pcap
-        if (pcap and PcapPart10) != 0:
+        # Without the bit in Rsiz the file asks for a best effort (T.800 A.5.2).
+        if (pcap and PcapPart10) != 0 and (header.rsiz and RsizCap) != 0:
           header.refuse(j2fJp3d, MarkerCap)
         elif (pcap and not PcapPart15) != 0 and (header.rsiz and RsizCap) != 0:
-          # Without the bit in Rsiz the file asks for a best effort (T.800 A.5.2).
           header.refuse(j2fUnspecified, MarkerCap)
         if (pcap and PcapPart15) != 0:
           header.extensions.incl extHt

@@ -18,8 +18,9 @@ are those of [`J2kFeature`](api.md); `j2fUnspecified` stands for a feature witho
 brand. `peekJ2k` tells it before you allocate anything.
 
 A JPM brand reports `j2fJpm`. JP2 compatibility or a supported JPX first picture lets
-the file open. A codestream signals `j2fJp3d` through the Part 10 CAP bit or an NSI
-marker in the main header. An earlier header refusal keeps its feature name.
+the file open. A codestream signals `j2fJp3d` through an NSI marker in the main header,
+or through the Part 10 bit of CAP when Rsiz announces CAP. An earlier header refusal keeps
+its feature name.
 
 A damaged file is not always noticed. JPEG 2000 has no checksum, so a changed byte often gives wrong pixels
 with the status `j2Ok`. If you must know that the bytes are whole, check a hash of your own.
