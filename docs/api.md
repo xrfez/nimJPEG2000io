@@ -395,7 +395,7 @@ J2kColourKind = enum
   j2cSycc,                  ## sYCC, EnumCS 18: luminance and two colour differences from sRGB.
   j2cIcc,                   ## What iccProfile points to.
   j2cCmyk, ## CMYK, EnumCS 12. Colours 1 to 4 are cyan, magenta, yellow and black;
-            ## `J2kInfo.channels` tells which channel holds which.
+            ## for stored output `J2kInfo.channels` tells which channel holds which.
             ## A sample of zero means no ink (T.801 Table M.25).
   j2cLab                     ## CIELab, EnumCS 14.
 ```

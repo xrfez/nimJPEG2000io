@@ -295,7 +295,8 @@ proc namedRefusals() =
 
 proc partTenHint() =
   # T.800 A.5.2: without the bit of Rsiz the CAP only asks readers to try, so a flat picture
-  # decodes. With Part 15 as well the picture is High-throughput, as it is with the bit of Rsiz.
+  # decodes. With Part 15 as well it is told as High-throughput here, and as JP3D where Rsiz
+  # announces CAP.
   const Samples = @[101'u8, 103, 104, 105, 96, 97, 96, 102, 109]
   let start = siz(1, 9, @[Grey8])
   let hint = (start & "\xFF\x50\x00\x08" & be(0x0040_0000, 4) & be(0, 2)).stream
