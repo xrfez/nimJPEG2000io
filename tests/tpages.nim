@@ -7,6 +7,8 @@
 ## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong status in a doAssert of
 ## docs/guide/untrusted.md, the row of `j2Stopped` taken out of docs/limits.md, in
 ## docs/architecture.md a second entry for coding.nim and none for tile.nim, and an entry for gone.nim.
+## The standalone checks failed with the programs absent, an unlinked file in examples/,
+## and each command-line or read-failure check removed in turn.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
 ## reader copies it. One program imports them all and runs in a folder with the example pictures.
@@ -127,6 +129,99 @@ proc checkModules(root: string) =
         "docs/architecture.md has an entry for " & parts[1] &
           ", which is not a module of src/"
 
+proc checkRun(exe, work: string, args: seq[string], expected: string, status = 0) =
+  var (output, code) = execCmdEx(quoteShellCommand(@[exe] & args), workingDir = work)
+  output.stripLineEnd()
+  doAssert code == status and output == expected,
+    exe.extractFilename & " " & args.join(" ") & " expected exit " & $status & " and " &
+      expected & ", got exit " & $code & " and " & output
+
+proc checkPrograms(root, scratch: string, paths: seq[string], linked: HashSet[string]) =
+  type Program = object
+    name, fixture, line, refused: string
+    refusedExit: int
+
+  # The preview fixture is a lossless 512 x 256 RGB field of (32, 96, 160),
+  # encoded with opj_compress -n 3 -t 256,128.
+  const
+    Preview = "tests/fixtures/example-preview.jp2"
+    Pixels = "61 x 43, 7869 RGB bytes. The operation succeeded."
+    Refused = "0 x 0, 0 RGB bytes. The image data could not be read."
+    Programs = [
+      Program(name: "pixels", fixture: Fixture, line: Pixels, refused: Refused),
+      Program(
+        name: "thumbnail",
+        fixture: Preview,
+        line: "256 x 128 written to thumbnail.ppm. The operation succeeded.",
+        refused: "The image data could not be read.",
+        refusedExit: 1,
+      ),
+      Program(
+        name: "region",
+        fixture: Preview,
+        line: "24 x 16, 1152 RGB bytes. The operation succeeded.",
+        refused: Refused,
+      ),
+      Program(
+        name: "identify",
+        fixture: Fixture,
+        line: "j2wJp2, 61 x 43, 3 components",
+        refused: "The image data could not be read.",
+        refusedExit: 1,
+      ),
+      Program(
+        name: "memory",
+        fixture: Fixture,
+        line: Pixels,
+        refused: "Cannot read missing.jp2",
+        refusedExit: 1,
+      ),
+      Program(
+        name: "untrusted",
+        fixture: Fixture,
+        line: "The operation succeeded. 7869 bytes, gaps @[], incomplete false",
+        refused: "The image data could not be read. 0 bytes, gaps @[], incomplete false",
+      ),
+    ]
+  for file in walkDirRec(root / "examples"):
+    doAssert file in linked, file.relativePath(root) & " has no link from a page"
+  let
+    work = scratch / "run"
+    compiler =
+      @[getCurrentCompilerExe(), "c", "--hints:off", "--warnings:off"] & paths &
+      parseCmdLine(getEnv("NIM_TEST_FLAGS"))
+  for program in Programs:
+    let
+      name = program.name
+      file = root / "examples" / (name & ".nim")
+      exe = scratch / addFileExt(name, ExeExt)
+      (output, code) = execCmdEx(
+        quoteShellCommand(
+          compiler & @["--nimcache:" & scratch / "program-cache", "--out:" & exe, file]
+        )
+      )
+    doAssert code == 0, file.relativePath(root) & " does not build:\n" & output
+    checkRun(exe, work, @[root / program.fixture], program.line)
+    checkRun(exe, work, @[], "Usage: " & name & " FILE", 1)
+    checkRun(exe, work, @["missing.jp2"], program.refused, program.refusedExit)
+    if name == "thumbnail":
+      doAssert readFile(work / "thumbnail.ppm") ==
+        "P6\n256 128\n255\n" & "\x20\x60\xa0".repeat(256 * 128),
+        "thumbnail.ppm differs from the expected RGB preview"
+    if name == "untrusted":
+      let
+        cut = work / "cut.jp2"
+        tiled = readFile(root / Preview)
+      # Drop the last tile at its SOT marker and leave the JP2 box length as written.
+      writeFile(cut, tiled.substr(0, tiled.rfind("\xff\x90") - 1))
+      checkRun(
+        exe,
+        work,
+        @[cut],
+        "The file is cut short. 393216 bytes, gaps @[(x: 256, y: 128, width: 256, height: 128)], " &
+          "incomplete false",
+      )
+
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir
   let index = root / "docs" / "index.md"
@@ -135,6 +230,7 @@ proc main*() =
     if page.endsWith(".md"):
       pages.add page
 
+  var linked: HashSet[string]
   for page in pages:
     for link in page.links:
       let parts = link.split('#')
@@ -145,6 +241,7 @@ proc main*() =
           page.parentDir / parts[0]
       doAssert fileExists(target) or dirExists(target),
         page.relativePath(root) & " links to " & link & ", which is not there"
+      linked.incl normalizedPath(target)
       if parts.len == 2 and target.endsWith(".md"):
         doAssert parts[1] in target.headings,
           page.relativePath(root) & " links to " & link & ", a heading that is not there"
@@ -191,6 +288,7 @@ proc main*() =
     removeDir(scratch)
   copyFile(root / Fixture, scratch / "run" / Photo)
   copyFile(root / IndexedFixture, scratch / "run" / Indexed)
+  checkPrograms(root, scratch, paths, linked)
   for i, page in pages:
     var program = ""
     for k, code in page.examples:
