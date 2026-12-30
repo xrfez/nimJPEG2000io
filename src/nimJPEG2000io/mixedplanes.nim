@@ -55,6 +55,7 @@ proc carryOver*[S, T: Sample](
     let place = target.rebuilt
     var row = 0
     while result == j2Ok and row < int(place.window.y1 - place.window.y0):
+      # `layOut` charged by the sample. A narrow window costs by its rows, which `maxWork` must bound too.
       result = budget.charge(costWork, 1)
       if result == j2Ok:
         let

@@ -367,6 +367,7 @@ J2kOptions = object
 ```
 
 Selects the region, resolution, pixel format and resource limits for an operation.
+What a large picture and a hostile file can cost: [limits](limits.md).
 
 ### `J2kWrapper`
 

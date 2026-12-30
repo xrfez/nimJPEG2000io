@@ -5,7 +5,7 @@
 ## Seen to fail with such tiles refused again in tile.nim (samplesOfEach), and with each of these
 ## changed alone. In mixedplanes.nim: the reversible transform not asked for by `emitsWhole`
 ## (samplesOfEach), no component carried over (samplesOfEach), the planes kept that one was
-## carried over from (sameThroughTheOther), and a row walked where the window has no columns
+## carried over from (sameThroughTheOther), no work unit for a row (rowsCharged), and a row walked where the window has no columns
 ## (noColumn). In channelrows.nim: samples cut off in place of
 ## rounded, and the level shift left in them (samplesOfEach). In tile.nim: the second list, the
 ## samples that are carried over or what is given back for them not counted, and the rows of the
@@ -246,6 +246,24 @@ proc sameThroughTheOther() =
       doAssert toWhole.emitted(component) == real.row(other).emitted(component), name
       doAssert toReal.emitted(component) == whole.row(other).emitted(component), name
 
+proc rowsCharged() =
+  ## The walk over the rows is work: `carryOver` charges what `layOut` does, and a unit a row.
+  privateAccess(Budget)
+  let
+    window = Rect(x1: 3, y1: 5)
+    component = Component(dx: 1, dy: 1, precision: 8)
+  var
+    budget = budgetOf()
+    alone = budgetOf()
+    source: WaveScratch[float64]
+    target, laidOut: WaveScratch[int64]
+  doAssert source.layOut(window, 0, 0, window, budget) == j2Ok
+  doAssert laidOut.layOut(window, 0, 0, window, alone) == j2Ok
+  let before = budget.used[costWork]
+  doAssert source.carryOver(target, component, budget) == j2Ok
+  doAssert budget.used[costWork] - before == alone.used[costWork] + 5,
+    "no work unit a row"
+
 proc least(data: seq[byte], options: J2kOptions, decodes: bool): int64 =
   ## The least `maxBytes` that is no limit.
   var dst = newSeq[byte](1 shl 14)
@@ -426,5 +444,6 @@ handMadeStreams()
 transformOverBoth()
 boxesAndDisplay()
 sameThroughTheOther()
+rowsCharged()
 memory()
 storageBetweenTiles()
