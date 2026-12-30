@@ -156,7 +156,8 @@ type
       ## units a sample at 8 bits and 52 at 16 bits. A small region or a reduced size can take
       ## hundreds or more, so do not work the limit out from the size of the output: use `stop`
       ## to bound the time. A peek takes work too: some 250 to 13000 units for each component of
-      ## each tile that the request touches. A decode can reach the limit half way:
+      ## each tile that the request touches, and one per child box it visits in the resolution box.
+      ## A decode can reach the limit half way:
       ## `J2kResult.written` tells whether a tile was written before.
 
   J2kLimits* = object ## The limits of J2kOptions as they apply, from `limitsInForce`.
@@ -244,6 +245,10 @@ type
       ## repeat it, and those before the picture's first sample repeat that one. Taking these
       ## pixels alone gives the channel as it is stored.
 
+  J2kDensity* = object
+    ## Points of the reference grid per metre. Both are above 0, or both are 0.
+    x*, y*: float64 ## Across and down.
+
   J2kInfo* = object ## Describes the source and the requested interleaved output.
     image*: J2kRect
       ## Source origin and size. The reference grid is the full-resolution plane
@@ -252,6 +257,14 @@ type
       ## origin 0 and unchecked; else the codestream's, whatever the wrapper says.
       ## This is the size in pixels only when pixelSpacing is 1. `output` of a request for the
       ## whole picture always is.
+    captureDensity*: J2kDensity
+      ## How densely the original was scanned or photographed. Zero when the file does not say,
+      ## when either axis is 0 in the file, or when one lies outside 1e-12 to 1e12 points per metre.
+      ## The picture is `image.width / x` metres wide at any `reduce`. At full size it has
+      ## `x * 0.0254 / pixelSpacing` pixels per inch, unless `pixelSpacing` is 0, as when the
+      ## picture's own header could not be read.
+    displayDensity*: J2kDensity
+      ## The density the file suggests for showing the picture, on the same terms.
     pixelSpacing*: int64
       ## Reference-grid points from one output pixel to the next at full size, along both axes:
       ## the greatest common divisor of all spacings of all components (T.800 I.5.3.1.1). It is

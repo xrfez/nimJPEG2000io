@@ -4,22 +4,22 @@
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
-import std/[os, sequtils, syncio]
+import std/[options, os, sequtils, syncio]
 when defined(posix):
   import std/posix
 import
   nimJPEG2000io/[
     budget, channels, coding, decode, displayoutput, gaps, grid, jp2, layout, markers,
-    parts, pixels, tile, types,
+    metadata, parts, pixels, tile, types,
   ]
 
 export
   types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kPixels,
   types.J2kWrapper, types.J2kColourKind, types.J2kSpan, types.J2kColourSpace,
   types.J2kComponent, types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel,
-  types.J2kInfo, types.J2kResult, types.DefaultMaxWidth, types.DefaultMaxHeight,
-  types.DefaultMaxSamples, types.DefaultMaxBytes, types.DefaultMaxWork, types.ok,
-  types.describe, types.`$`
+  types.J2kDensity, types.J2kInfo, types.J2kResult, types.DefaultMaxWidth,
+  types.DefaultMaxHeight, types.DefaultMaxSamples, types.DefaultMaxBytes,
+  types.DefaultMaxWork, types.ok, types.describe, types.`$`
 
 const
   # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
@@ -122,6 +122,16 @@ proc tellColour(colour: Colour, budget: var Budget, info: var J2kInfo): J2kStatu
       info.colourSpaces =
         @[J2kColourSpace(kind: kind, enumCs: colour.number, iccProfile: colour.profile)]
 
+func boundedDensity(resolution: Option[Resolution]): J2kDensity =
+  let
+    raw = resolution.get(Resolution())
+    x = raw.across.perMetre
+    y = raw.down.perMetre
+  # A resolution that is not there has 0 on both axes, which the lower bound turns away. The upper
+  # one keeps conversion to int64 safe for callers that need it.
+  if x in 1e-12 .. 1e12 and y in 1e-12 .. 1e12:
+    result = J2kDensity(x: x, y: y)
+
 proc readWrapper(made: var Prepared, data: openArray[byte], r: var J2kResult) =
   let status = unwrap(data, made.budget, made.wrapper)
   r.note(status, made.wrapper.brandFeature)
@@ -129,6 +139,10 @@ proc readWrapper(made: var Prepared, data: openArray[byte], r: var J2kResult) =
   r.info.image =
     J2kRect(width: made.wrapper.header.width, height: made.wrapper.header.height)
   r.note tellColour(made.wrapper.colour, made.budget, r.info)
+  var resolutions: Resolutions
+  r.note readResolution(data, made.wrapper.resolution, made.budget, resolutions)
+  r.info.captureDensity = resolutions.capture.boundedDensity
+  r.info.displayDensity = resolutions.display.boundedDensity
 
 proc tellCanvas(canvas: Canvas, budget: var Budget, info: var J2kInfo): J2kStatus =
   ## Copies what SIZ says. `canvas` is valid.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Peek and decode results give capture and display density in `J2kInfo` when the file specifies them.
 - `j2pComponents` returns the codestream components, including palette entry numbers.
   `J2kInfo.pixels` identifies the layout in `outputChannels`. Add a `j2pComponents` branch
   to exhaustive cases over `J2kPixels`.
