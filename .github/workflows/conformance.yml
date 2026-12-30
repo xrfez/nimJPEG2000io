@@ -1,0 +1,30 @@
+name: T.803 conformance
+
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+jobs:
+  conformance:
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t project-dev contrib/devcontainer
+      - name: Prepare the container
+        run: |
+          docker run -d --init --name dev project-dev sleep infinity
+          docker exec -u 0 dev mkdir /work
+          docker cp "$GITHUB_WORKSPACE/." dev:/work
+          docker exec -u 0 dev chown -R dev:dev /work
+          docker exec -w /work dev nim c -d:release --out:/tmp/conformance tools/conformance.nim
+      # The corpus licence limits it to conformance testing. Keep it inside this run's container.
+      - name: Fetch the pinned corpus
+        shell: bash
+        run: |
+          docker exec dev bash -c '/tmp/conformance /tmp/t803 || test "$?" -eq 1' |
+            sed -n '/^git /p' |
+            docker exec -i dev bash -e
+      - run: docker exec -w /work dev nim c -d:release -r tools/conformance.nim /tmp/t803

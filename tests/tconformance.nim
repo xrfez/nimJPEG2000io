@@ -9,6 +9,8 @@
 ## Seen to fail with the occupied-path or directory-entry check removed (half-corpus),
 ## the empty-directory check removed (empty), the fallback search removed (my repo-corpus-3),
 ## and the seven-stream list restored ("streams that must pass").
+## Seen to fail with the thirteen-stream list restored, the first command unchained,
+## file links excluded from the missing check or table, and the duplicate policy omitted.
 
 import std/[assertions, tempfiles]
 when defined(posix):
@@ -20,8 +22,8 @@ include ../tools/conformance
 const
   FixtureDir = currentSourcePath().parentDir / "fixtures"
   PassingStreams = @[
-    "p0_01", "p0_02", "p0_04", "p0_08", "p0_09", "p0_10", "p0_11", "p0_12", "p0_14",
-    "p0_16", "p1_01", "p1_04", "p1_07",
+    "p0_01", "p0_02", "p0_03", "p0_04", "p0_07", "p0_08", "p0_09", "p0_10", "p0_11",
+    "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_04", "p1_07",
   ]
 
 proc writePgx(
@@ -198,11 +200,11 @@ proc assertIncomplete(output: string, code: int, folder, first: string, fresh = 
   doAssert "Copyright notice:" notin output, output
   let quoted = quoteShell(absolutePath(folder))
   let commands = @[
-    "git init " & quoted,
-    "git -C " & quoted & " config remote.origin.url " & CorpusUrl,
-    "git -C " & quoted & " sparse-checkout set input/conformance baseline/conformance",
+    "git init " & quoted & " &&",
+    "git -C " & quoted & " config remote.origin.url " & CorpusUrl & " &&",
+    "git -C " & quoted & " sparse-checkout set input/conformance baseline/conformance &&",
     "git -C " & quoted & " fetch --depth=1 --filter=blob:none --no-tags origin " &
-      CorpusCommit,
+      CorpusCommit & " &&",
     "git -C " & quoted & " checkout --detach " & CorpusCommit,
   ]
   let lines = output.splitLines()
@@ -318,6 +320,14 @@ proc testP014(dir: string) =
   let judged = judge(dir, "p0_14", StreamNames.find("p0_14"), 0, pixels, info)
   doAssert judged.code == passed, judged.status
 
+proc addAlternatePaths(dir, input: string) =
+  createDir(input / "z")
+  writeFile(input / "z" / "p0_09.jp2", "damaged duplicate")
+  when defined(posix):
+    moveFile(input / "p0_07.j2c", dir / "linked picture.j2c")
+    createSymlink(dir / "linked picture.j2c", input / "p0_07.j2c")
+    createSymlink(input / "a1.jp2", input / "linked.JP2")
+
 proc testTable(dir: string) =
   let input = dir / InputDir
   let baseline = dir / BaselineDir
@@ -333,6 +343,7 @@ proc testTable(dir: string) =
       copyFile(FixtureDir / "grey53ppm.j2k", input / (name & ".j2k"))
   copyFile(FixtureDir / "grey53.jp2", input / "a1.jp2")
   writeFile(input / "a2.j2k", "")
+  addAlternatePaths(dir, input)
   let raw = readFile(FixtureDir / "grey53.r0.raw")
   var samples: seq[int]
   for y in 0 ..< 37:
@@ -354,10 +365,16 @@ proc testTable(dir: string) =
 
   let executable = getAppFilename()
   let passed = run(executable, "", [dir])
+  when defined(posix):
+    doAssert passed.output.startsWith("Copyright notice:"),
+      "named link missing: " & passed.output
+    doAssert "p0_07 | pass" in passed.output, "named link row missing"
+    doAssert "linked.JP2 | decoded | " in passed.output, "linked row missing"
   doAssert passed.code == 0, passed.output
   doAssert passed.output.endsWith($Expected.len & " of 23"), passed.output
   doAssert "p0_09 | pass | c0 peak 0/0 MSE 0.0/0.0" in passed.output, passed.output
-  doAssert "p0_03 | refused: " & $j2fPpm in passed.output, passed.output
+  doAssert "p0_05 | refused: " & $j2fPpm in passed.output, passed.output
+  doAssert "first path per named stream" in passed.output, "duplicate policy missing"
   doAssert "a1.jp2 | decoded | " in passed.output, passed.output
   doAssert "a2.j2k | The file is cut short. | " in passed.output, passed.output
   doAssert input / "COPYRIGHT" in passed.output, passed.output

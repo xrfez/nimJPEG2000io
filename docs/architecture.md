@@ -140,7 +140,12 @@ read only and not kept after the call. `stop` is called on the thread that made 
 ## Conformance tool
 
 Run `nim c -d:release -r tools/conformance.nim <folder>` to check a local T.803 corpus.
-If files are missing, the tool names them and prints Git commands to fetch the pinned corpus.
+If files are missing, the tool names them and prints five chained Git commands to fetch the pinned corpus.
 The commands use a new or empty path. If the given path is occupied, they use the first
 available sibling ending in `-corpus`, `-corpus-2`, and so on. The tool reads the folder
-and prints its results.
+and prints its results. The stream walks include symbolic links to files. If several paths
+match a named stream, the tool checks the first path in sorted order.
+
+The T.803 conformance workflow runs on Mondays and can also be started with GitHub's
+Run workflow button. It fetches the pinned corpus with the tool's printed commands and
+keeps the corpus in the run's container. The results table appears in the job log.

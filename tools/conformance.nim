@@ -6,7 +6,7 @@
 ## once from https://github.com/uclouvain/openjpeg-data at
 ## 39524bd3a601d90ed8e0177559400d23945f96a9, sparse paths input/conformance and
 ## baseline/conformance. When a named stream or reference is missing, the tool prints the
-## five git commands for a new or empty folder, quoted for the shell. For an occupied path,
+## five chained git commands for a new or empty folder, quoted for the shell. For an occupied path,
 ## it suggests a fresh sibling so the commands preserve the original folder and its origin.
 ## A folder of another commit is judged as it is. The COPYRIGHT notice is
 ## input/conformance/COPYRIGHT. The pictures are for testing conformance alone.
@@ -47,10 +47,10 @@ const
     "p0_10", "p0_11", "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_02",
     "p1_03", "p1_04", "p1_05", "p1_06", "p1_07",
   ]
-  # Streams that pass today. Add a name when another starts to pass.
+  # Keep in step with PassingStreams in tests/tconformance.nim.
   Expected = [
-    "p0_01", "p0_02", "p0_04", "p0_08", "p0_09", "p0_10", "p0_11", "p0_12", "p0_14",
-    "p0_16", "p1_01", "p1_04", "p1_07",
+    "p0_01", "p0_02", "p0_03", "p0_04", "p0_07", "p0_08", "p0_09", "p0_10", "p0_11",
+    "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_04", "p1_07",
   ]
   Tolerances = block:
     let components = [
@@ -358,6 +358,11 @@ proc corpusPathOccupied(path: string, allowEmpty = false): bool =
     # A directory we found but could not list still counts as occupied.
     discard
 
+iterator streamPaths(input: string): string =
+  for path in walkDirRec(input, yieldFilter = {pcFile, pcLinkToFile}):
+    if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
+      yield path
+
 proc reportMissing(dir: string): bool =
   ## True when a named stream or reference is not in `dir`. Prints the count, the first
   ## names and the commands that fetch the pinned corpus into a new or empty folder.
@@ -365,11 +370,10 @@ proc reportMissing(dir: string): bool =
   var present: array[StreamNames.len, bool]
   let input = dir / InputDir
   if dirExists(input):
-    for path in walkDirRec(input):
+    for path in streamPaths(input):
       let index = StreamNames.find(path.splitFile.name)
       if index >= 0:
-        if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
-          present[index] = true
+        present[index] = true
   for index, name in StreamNames:
     if not present[index]:
       missing.add InputDir.replace('\\', '/') & "/" & name
@@ -405,11 +409,12 @@ proc reportMissing(dir: string): bool =
       folder = quoteShell(destination)
       inputRel = InputDir.replace('\\', '/')
       baselineRel = BaselineDir.replace('\\', '/')
-    echo "git init ", folder
-    echo "git -C ", folder, " config remote.origin.url ", CorpusUrl
-    echo "git -C ", folder, " sparse-checkout set ", inputRel, " ", baselineRel
+    echo "git init ", folder, " &&"
+    echo "git -C ", folder, " config remote.origin.url ", CorpusUrl, " &&"
+    echo "git -C ", folder, " sparse-checkout set ", inputRel, " ", baselineRel, " &&"
     echo "git -C ",
-      folder, " fetch --depth=1 --filter=blob:none --no-tags origin ", CorpusCommit
+      folder, " fetch --depth=1 --filter=blob:none --no-tags origin ", CorpusCommit,
+      " &&"
     echo "git -C ", folder, " checkout --detach ", CorpusCommit
     result = true
 
@@ -421,11 +426,10 @@ proc table(dir: string): int =
     var passes = 0
     try:
       echo "Copyright notice: ", dir / InputDir / "COPYRIGHT"
-      echo "Stream | Class 1 result (measured/allowed)"
+      echo "Stream | Class 1 result (measured/allowed), first path per named stream"
       var files: seq[string]
-      for path in walkDirRec(dir / InputDir):
-        if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
-          files.add path
+      for path in streamPaths(dir / InputDir):
+        files.add path
       files.sort()
       for index, name in StreamNames:
         var file = ""
