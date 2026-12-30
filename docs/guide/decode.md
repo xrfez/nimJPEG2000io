@@ -153,7 +153,8 @@ Use `j2pComponents` when you supply the colour table yourself, for example with 
 colour space in a PDF. The output gives one channel per codestream component in codestream
 order. The file's palette, channel mapping and opacity definitions only affect the stored and
 display layouts. `info.paletteEntries` still reports the number of entries in the file's
-palette. Keep `reduce` at zero when reading indices. `atLeast` keeps palette pictures at full
+palette. The samples of a missing tile are zero, the same as entry 0: when `written` is above zero but the
+picture is not `ok`, leave out the rectangles in `picture.gaps`. Keep `reduce` at zero when reading indices. `atLeast` keeps palette pictures at full
 resolution as well.
 
 This example reads the first entry number in an unsigned, single-component picture of up to 8

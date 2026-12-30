@@ -233,7 +233,8 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   kept a decode busy for 23 seconds, and one of 0.9 MB with 65,025 tiles a peek for 37 seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
-times the larger channel count of the stored and requested layouts, after reduction and region selection,
+times its channels, after reduction and region selection. For RGB and RGBA that is the larger count of the stored
+and the display channels, and for `j2pComponents` the number of components alone. The samples are
 counted in pixels: a picture whose components are all spaced 2 by
 2 has a quarter as many as its points. `maxWidth` and `maxHeight` bound the size the file claims in points
 (`info.image`), also when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a

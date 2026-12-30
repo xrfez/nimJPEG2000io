@@ -77,7 +77,8 @@ of the picture:
 - When another tile was written, `gaps` locates missing tiles, tiles with invalid settings, and tiles left
   after a stop or a limit. The rectangles are in output pixels, relative to the output's top left corner.
   They include pixels where any channel repeats a sample across a tile edge. RGB clears them to black
-  and RGBA to transparent black. Stored output clears the missing samples in each channel separately.
+  and RGBA to transparent black. Stored and component
+  output clear the missing samples in each channel separately.
 - Invalid settings of a requested tile give `j2BadHeader`, whatever else is cut, missing or damaged. If no
   other requested tile can be read, `written` is 0 and the buffer keeps its previous contents.
 - An unsupported feature refuses the whole picture and is named in `feature`. In a picture of

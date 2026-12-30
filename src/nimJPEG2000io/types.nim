@@ -130,8 +130,9 @@ type
       ## Maximum source height on the reference grid. Zero means DefaultMaxHeight.
       ## A negative value is an invalid request. Judged as maxWidth is.
     maxSamples*: int64
-      ## Maximum samples across all channels, in both the stored and requested layouts.
-      ## The larger count applies. Zero means DefaultMaxSamples.
+      ## Maximum samples across all channels. For RGB and RGBA the larger count of the stored and
+      ## display layouts applies; `j2pComponents` counts the components alone. Zero means
+      ## DefaultMaxSamples.
       ## A negative value is an invalid request. Judged as maxWidth is.
     maxBytes*: int64
       ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
@@ -293,7 +294,7 @@ type
       ## explicit `reduce`. If an earlier error prevents tile checks, `mainLevels` bounds `reduce`.
     pixels*: J2kPixels
       ## The layout that `outputChannels` describe. This is the requested layout, or
-      ## `j2pStored` when RGB or RGBA was refused.
+      ## `j2pStored` when RGB or RGBA was refused. It says nothing while `outputChannels` is empty.
     outputChannels*: seq[J2kOutputChannel]
       ## One record per output channel, in output order. RGB and RGBA have unsigned, 8-bit
       ## channels without repeats. The `pixels` field identifies the layout.
@@ -328,8 +329,8 @@ type
       ## The tiles are written one after the other, from the top left. Once the first one is, this
       ## is the whole output, also when a stop or a limit then ends the decode. A tile that is
       ## missing, has invalid settings, or was not reached leaves zeros in each stored channel
-      ## wherever that channel would show its samples. Zero can mean another colour in sYCC or
-      ## signed samples. In RGB and RGBA, every channel is zero throughout each rectangle in
+      ## or component wherever it would show its samples. Zero can mean another colour in sYCC or
+      ## signed samples, and is the first entry of a palette. In RGB and RGBA, every channel is zero throughout each rectangle in
       ## `gaps`, so these rectangles are black or transparent.
       ##
       ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
