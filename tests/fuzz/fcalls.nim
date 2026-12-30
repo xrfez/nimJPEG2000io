@@ -1,7 +1,8 @@
 ## Fuzz the public calls with libFuzzer: `peekJ2k`, `outputSize` and `decodeJ2k`, on any bytes and
 ## any options. The first bytes of the input choose every option, when a decode is stopped, and how
-## long the buffer is; the rest is the file. A decode goes into two buffers of other contents: it
-## writes the same whole output to both, or changes neither.
+## long the buffer is; bits 1 and 2 of byte 20 choose the pixels. The rest is the file. A decode
+## goes into two buffers of other contents: it writes the same whole output to both, or changes
+## neither.
 ##
 ## Build and run from the project root:
 ##   nim c -d:release --cc:clang --noMain:on --panics:on -d:noSignalHandler -d:useMalloc \
@@ -31,15 +32,16 @@ const
 
 proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
 
-proc initialize(
-    argc: ptr cint, argv: ptr ptr cstring
-): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
-  nimMain()
-  result = 0
-
 func wide(low, shift: byte): int64 =
   ## A number of any size and sign from two bytes. Zero from two zero bytes.
   cast[int64]((uint64(low) shl (shift and 63)) - uint64(shift shr 6))
+
+func pixelsOf(code: byte): J2kPixels =
+  ## Stored samples for half the codes, so for zero too, and RGB and RGBA for a quarter each.
+  case (code shr 1) and 3
+  of 1: j2pRgb8
+  of 2: j2pRgba8
+  else: j2pStored
 
 proc optionsOf(data: openArray[byte]): J2kOptions {.raises: [].} =
   ## Takes each option from bytes of its own.
@@ -51,6 +53,7 @@ proc optionsOf(data: openArray[byte]): J2kOptions {.raises: [].} =
     wide(data[18], data[19]),
   ]
   result = J2kOptions(
+    pixels: pixelsOf(data[20]),
     # The low bits give the reductions a picture can have, the next byte any other.
     reduce: int(cast[int8](data[0])) + int(cast[int8](data[1])) * 1000,
     region: J2kRect(
@@ -68,6 +71,17 @@ proc optionsOf(data: openArray[byte]): J2kOptions {.raises: [].} =
   if (data[20] and 1) != 0:
     result.stop = proc(): bool {.gcsafe, raises: [].} =
       doAssert false, "a peek does not ask"
+
+proc initialize(
+    argc: ptr cint, argv: ptr ptr cstring
+): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
+  nimMain()
+  # No seed sets the pixels, so what byte 20 gives is asked here.
+  var options: array[OptionBytes, byte]
+  for code, pixels in [j2pStored, j2pRgb8, j2pRgba8, j2pStored]:
+    options[20] = byte(code shl 1)
+    doAssert optionsOf(options).pixels == pixels
+  result = 0
 
 proc checkLists(r: J2kResult) {.raises: [].} =
   ## The lists belong together, and the channels lie side by side in a pixel.
@@ -103,6 +117,9 @@ proc check(r: J2kResult, options: J2kOptions, fileLen: int) {.raises: [].} =
     doAssert info.components.len > 0 and info.channels.len > 0
     doAssert int64(size) == info.output.width * info.output.height * info.pixelStride,
       "the two calls differ"
+    if options.pixels != j2pStored:
+      let channels = if options.pixels == j2pRgb8: 3 else: 4
+      doAssert info.outputChannels.len == channels and info.pixelStride == channels
 
 func atMost(limit, most: int64): int64 =
   ## A limit of zero is the default one, which is larger. A negative one stays.

@@ -13,6 +13,9 @@
 ## target is named `over 60 s`. Seen to pass with a program that quit with exit 0 at the third seed
 ## of fparts: now it is named `ended before its last seed`, as its progress file does not end with
 ## `all seeds done`. Seen to fail with the output reset removed: a silent failure shows compiler output.
+## Seen to fail in fpackets with each of these: `apart-sop-divided` compared with its parts joined,
+## headers that stand apart not told to the reader, one bit alone choosing them, and a changed byte
+## in each seed of parts, of layers and of a stop. In fcalls with `pixels` not set.
 
 import std/[algorithm, assertions, monotimes, os, osproc, sequtils, strutils, times]
 

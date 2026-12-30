@@ -13,6 +13,10 @@
 ## The rest are the volumes (POC), four bytes each as `volumeOf` reads them, the length of each
 ## part but the last, a byte each, and the packets. Seeds made before bytes 16 and 17 have two
 ## zeros there, and so mean what they did.
+## With bit 3 of byte 4 and bit 7 of byte 15, the headers of the packets stand apart, as PPM and
+## PPT give them. Then two bytes behind the volumes, the low one first, tell their length, taken
+## modulo one more than the bytes behind those two. The headers follow, and the parts hold the
+## bodies alone.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each of four block styles: reset, causal, predictable termination and segmentation symbols. Four
@@ -27,7 +31,10 @@
 ## grey53termall, grey53bypasstermall and grey53sopeph in tests/fixtures: those of the resolutions
 ## that the request wants. `volumes` holds the first tile-part of the first tile of rgb53poc2,
 ## its RLCP volume given as two, one for each resolution. `region` holds all packets of
-## grey53roiwholecomponent, with the shift of its RGN.
+## grey53roiwholecomponent, with the shift of its RGN. `apart` holds the first tile of grey53ppt,
+## its headers apart; `apart-headers-end` lacks the last 8 bytes of these headers, and
+## `apart-data-end` the last 100 of the data. `apart-sop-divided` is two empty packets whose
+## headers stand apart, in two parts that divide the SOP in front of the first.
 ## What each named seed is named for is asserted at the start.
 ## From an empty corpus hardly an input reaches a block.
 ##
@@ -151,6 +158,10 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     quant: quant,
   )
 
+func headersApart(options: openArray[byte]): bool {.raises: [].} =
+  ## One bit of each of two bytes, so a quarter of the codes.
+  (options[4] and 0x08) != 0 and (options[15] and 0x80) != 0
+
 func volumeOf(code: openArray[byte]): OrderChange {.raises: [].} =
   ## A volume as `readPoc` could give it, from four bytes: the order; where the resolutions start
   ## (low three bits) and how many there are (high four, plus one); the same of the components,
@@ -234,6 +245,9 @@ proc componentsOf(
       result.add tc
   if status != j2Ok:
     result.setLen(0)
+  elif options.headersApart:
+    for tc in result.mitems:
+      tc.style.headers = headersInParts
 
 func partsOf(
     data: openArray[byte], head, count: int, past: int64
@@ -251,6 +265,42 @@ func partsOf(
       result.add Span(offset: first, len: length)
       first += length
     result.add Span(offset: first, len: past - first)
+
+type Division = object ## Where the headers and the packets of an input lie.
+  headers: Slice[int] ## Empty when they stand in the packets.
+  body: int ## The bytes behind the headers: the part lengths and the packets.
+  spans: seq[Span]
+
+func divisionOf(data: openArray[byte]): Division {.raises: [].} =
+  var head = Prefix + 4 * data.volumeCount
+  result = Division(headers: head .. head - 1)
+  if data.headersApart and data.len - head >= 2:
+    let
+      rest = data.len - head - 2
+      length = (int(data[head]) + 256 * int(data[head + 1])) mod (rest + 1)
+    result.headers = head + 2 ..< head + 2 + length
+    head += 2 + length
+  result.body = data.len - head
+  # Mostly the whole rest of the input, at times up to 8 bytes less or 7 more.
+  let past =
+    if data[12] >= 0xF0:
+      int64(data[12]) - 0xF8
+    else:
+      0
+  result.spans = data.partsOf(head, int(data[15] shr 1) and 3, int64(data.len) + past)
+
+func dividesSop(
+    data: openArray[byte], components: openArray[TileComponent], spans: openArray[Span]
+): bool {.raises: [].} =
+  ## Whether a part may start inside an SOP in front of a body alone: FF 91 stands up to five
+  ## bytes before it. Such a marker is read over only where the parts are joined.
+  result = false
+  if data.headersApart and components.len > 0 and components[0].style.packets.sop:
+    for i in 1 .. spans.high:
+      let start = int(spans[i].offset)
+      for at in max(start - 5, 0) ..< min(start, data.len - 1):
+        if data[at] == 0xFF and data[at + 1] == 0x91:
+          result = true
 
 func isWithinOne(part: Span, spans: openArray[Span]): bool {.raises: [].} =
   result = false
@@ -292,6 +342,7 @@ proc checkInOnePart(
     memory, work: int64,
     blocks: TileBlocks,
     past: PacketPlace,
+    headers: openArray[byte],
 ) {.raises: [].} =
   ## Parts that were read to the end divide between two packets, and they lie side by side. So the
   ## same bytes in one part give the same, for the same work and memory.
@@ -306,7 +357,17 @@ proc checkInOnePart(
     joined = Span(offset: first, len: spans[^1].offset + spans[^1].len - first)
   doAssert initBudget(memory, work, 0, budget) == j2Ok
   doAssert readPackets(
-    data, [joined], components, nil, budget, scratch, whole, ended, feature, changes
+    data,
+    [joined],
+    components,
+    nil,
+    budget,
+    scratch,
+    whole,
+    ended,
+    feature,
+    changes,
+    headers,
   ) == j2Ok
   doAssert ended.offset == past.offset and whole.list.len == blocks.list.len
   for i, kept in blocks.list:
@@ -321,9 +382,32 @@ proc checkInOnePart(
       inc at
     doAssert at == bytes.len
 
+proc checkHeld(
+    components: openArray[TileComponent],
+    changes: openArray[OrderChange],
+    headerBytes: int,
+    left: int64,
+    budget: var Budget,
+) {.raises: [].} =
+  ## What is held is within the count and the spans, whatever was read before, and in a style of
+  ## several segments the lengths of a packet: past the first kilobyte up to 43 bytes for a
+  ## header byte, as readPackets says. `left` is the limit less the spans.
+  var
+    counted = 0'i64
+    feature: J2kFeature
+  doAssert packetMemory(components, counted, feature, changes) == j2Ok
+  var rest = left - counted
+  if components.len > 0 and severalSegments(components[0].style.coding.blockFlags):
+    rest -= 1024 + 43 * int64(headerBytes)
+  if rest > 0:
+    doAssert budget.charge(costMemory, rest) == j2Ok
+    doAssert budget.releaseMemory(rest) == j2Ok
+
 type Outcome = object ## What the last reading of an input gave.
+  first: J2kStatus ## That of the first reading, which has all of the work.
   status: J2kStatus
   bytes: int64 ## Those in blocks.
+  past: PacketPlace
 
 proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
   result = Outcome(status: j2InvalidRequest)
@@ -331,15 +415,9 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
     let
       styles = stylesOf(data)
       components = componentsOf(data.toOpenArray(0, Prefix - 1), styles)
-      head = Prefix + 4 * data.volumeCount
-      there = int64(data.len - head)
-      # Mostly the whole rest of the input, at times up to 8 bytes less or 7 more.
-      past =
-        if data[12] >= 0xF0:
-          int64(data[12]) - 0xF8
-        else:
-          0
-      spans = data.partsOf(head, int(data[15] shr 1) and 3, head + there + past)
+      division = data.divisionOf
+      spans = division.spans
+      headers = division.headers
       memory =
         if data[13] < 0x40:
           int64(data[13]) * 256
@@ -371,10 +449,8 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
       asked == last
     doAssert initBudget(memory, work, 0, budget) == j2Ok
     # The second reading uses the storage of the first, whatever that one ended with.
-    for _ in 0 .. int(data[15] and 1):
-      var
-        past = PacketPlace(offset: -1)
-        counted = 0'i64
+    for reading in 0 .. int(data[15] and 1):
+      var past = PacketPlace(offset: -1)
       asked = 0
       let status = readPackets(
         data,
@@ -387,6 +463,7 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
         past,
         feature,
         styles.changesOf(0),
+        data.toOpenArray(headers.a, headers.b),
       )
       doAssert (status == j2Stopped) == (last > 0 and asked == last)
       doAssert last == 0 or asked <= last, "Asked again after it said true"
@@ -400,23 +477,33 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
         if first >= 0:
           doAssert past.offset == first and blocks.list.len == count,
             "Read again as before"
-        elif spans.len > 1:
+        elif spans.len > 1 and not data.dividesSop(components, spans):
           checkInOnePart(
-            data, spans, components, styles.changesOf(0), memory, work, blocks, past
+            data,
+            spans,
+            components,
+            styles.changesOf(0),
+            memory,
+            work,
+            blocks,
+            past,
+            data.toOpenArray(headers.a, headers.b),
           )
         first = past.offset
         count = blocks.list.len
-        # What is held is within the count and the spans, whatever was read before, and in a
-        # style of several segments the lengths of a packet: past the first kilobyte up to 43
-        # bytes for a header byte, as readPackets says.
-        doAssert packetMemory(components, counted, feature, styles.changesOf(0)) == j2Ok
-        var rest = memory - counted - blocks.spans.charged
-        if components.len > 0 and severalSegments(components[0].style.coding.blockFlags):
-          rest -= 1024 + 43 * there
-        if rest > 0:
-          doAssert budget.charge(costMemory, rest) == j2Ok
-          doAssert budget.releaseMemory(rest) == j2Ok
-      result = Outcome(status: status)
+        let headerBytes = if data.headersApart: headers.len else: division.body
+        checkHeld(
+          components,
+          styles.changesOf(0),
+          headerBytes,
+          memory - blocks.spans.charged,
+          budget,
+        )
+      if reading == 0:
+        result.first = status
+      result.status = status
+      result.past = past
+      result.bytes = 0
       for kept in blocks.list:
         for part in blocks.spans.spans(kept.spec):
           result.bytes += part.len
@@ -431,9 +518,17 @@ type Seed = object ## A kept seed and what it is named for.
   volumes: seq[tuple[order: ProgressionOrder, resolutions: Slice[int]]]
   shift: int
   sop, eph: bool
+  status: J2kStatus
+  noBytes: bool ## No block gets any.
+  layers: int ## Where the name tells them.
+  parts: int ## Where there are several. One of them is empty.
+  blocks: int ## Code-blocks in each layer, where the name is about them.
+  apart: tuple[headers, data: int] ## Lengths, where the headers stand apart.
 
 template seed(file: string, fields: varargs[untyped]): Seed =
   Seed(name: file, bytes: staticRead("seeds/fpackets/" & file), fields)
+
+const ThreeLayers = staticRead("seeds/fpackets/three-layers")
 
 const Seeds = [
   seed("style-reset", flags: {flagReset}),
@@ -450,6 +545,14 @@ const Seeds = [
   seed("sop-eph", sop: true, eph: true),
   seed("volumes", volumes: @[(progRlcp, 0 .. 0), (progRlcp, 1 .. 1)]),
   seed("region", shift: 12),
+  seed("parts-between", noBytes: true, layers: 3, parts: 4),
+  seed("parts-inside", status: j2CutData, noBytes: true, layers: 3, parts: 4),
+  seed("stopped", status: j2Stopped, noBytes: true, layers: 30, blocks: 32_768),
+  seed("three-layers", noBytes: true, layers: 3),
+  seed("twenty-layers", noBytes: true, layers: 20),
+  seed("apart", apart: (38, 961)),
+  seed("apart-headers-end", status: j2CutData, apart: (30, 961)),
+  seed("apart-data-end", status: j2CutData, apart: (38, 861)),
 ]
 
 proc check(seed: Seed) {.raises: [].} =
@@ -470,8 +573,37 @@ proc check(seed: Seed) {.raises: [].} =
     doAssert changes[i].progression == order, seed.name
     doAssert int(changes[i].firstResolution) == resolutions.a, seed.name
     doAssert int(changes[i].pastResolution) == resolutions.b + 1, seed.name
+  if seed.layers > 0:
+    doAssert int(style.packets.layers) == seed.layers, seed.name
+  if seed.blocks > 0:
+    let
+      image = canvasOf(data).image
+      area = (image.x1 - image.x0) * (image.y1 - image.y0)
+      side = style.coding.blockWidth + style.coding.blockHeight
+    doAssert style.coding.levels == 0 and area shr side == seed.blocks, seed.name
+  let division = data.divisionOf
+  doAssert data.headersApart == (seed.apart != (0, 0)), seed.name
+  if data.headersApart:
+    doAssert (division.headers.len, division.body) == seed.apart, seed.name
+  doAssert division.spans.len == max(seed.parts, 1), seed.name
   let outcome = fuzz(data)
-  doAssert outcome.status == j2Ok and outcome.bytes > 0, seed.name
+  doAssert outcome.first == seed.status, seed.name
+  # After a stop the second reading has only the work that is left.
+  doAssert outcome.status == seed.status or seed.status == j2Stopped, seed.name
+  doAssert (outcome.bytes == 0) == seed.noBytes, seed.name
+  if seed.parts > 0:
+    # The packets of three-layers, divided. Read to the end, the last part is reached, so every
+    # division lies between two packets; else one lies inside a packet.
+    var joined: string
+    var empty = 0
+    for span in division.spans:
+      empty += int(span.len == 0)
+      for i in span.offset ..< span.offset + span.len:
+        joined.add char(data[int(i)])
+    doAssert empty == 1, seed.name
+    doAssert joined == ThreeLayers[Prefix ..^ 1], seed.name
+    if outcome.status == j2Ok:
+      doAssert outcome.past.span == division.spans.high, seed.name
 
 proc initialize(
     argc: ptr cint, argv: ptr ptr cstring
@@ -483,6 +615,14 @@ proc initialize(
   doAssert orderOf(224) == progCprl
   doAssert markersOf(0) == (false, false) and markersOf(0x18) == (true, false)
   doAssert markersOf(0x60) == (false, true) and markersOf(0x78) == (true, true)
+  # A quarter of the codes, and no seed from before has either bit.
+  var options: array[Prefix, byte]
+  options[4] = 0x08
+  doAssert not options.headersApart
+  options[15] = 0x80
+  doAssert options.headersApart
+  options[4] = 0
+  doAssert not options.headersApart
   for seed in Seeds:
     check(seed)
   result = 0
