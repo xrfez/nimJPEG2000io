@@ -375,6 +375,16 @@ proc listWithOpacity(
     elif kind == LastPremultipliedOpacity:
       definitions[last] = J2kChannel(index: last, kind: j2chPremultipliedOpacity)
 
+proc listComponentChannels*(
+    canvas: Canvas, budget: var Budget, channels: var Channels
+): J2kStatus {.raises: [].} =
+  ## Lists components in codestream order with unspecified channel definitions. Charges `budget`
+  ## for the work and memory of both lists, and gives `j2LimitReached` when it does not suffice.
+  result = listComponents(canvas.components, budget, channels.sources)
+  if result == j2Ok:
+    result =
+      listDefinitions(channels.sources.len, 0, true, budget, channels.definitions)
+
 proc readChannels*(
     data: openArray[byte],
     wrapper: Wrapper,

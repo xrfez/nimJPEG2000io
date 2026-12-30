@@ -3,14 +3,14 @@
 ## `ReadmeLines` or does not lead to docs/index.md, when docs/api.md is not what `nim apidoc` writes,
 ## when a status of `J2kStatus` has no row in docs/limits.md, when a module of src/ has not exactly one entry in
 ## docs/architecture.md, when an entry there names a .nim file that is not a module of src/, and when
-## an example does not compile and run.
+## an example does not compile and run. The palette example fails when indexed.jp2 is missing.
 ## Seen to fail with: a link in docs/index.md to a page that is not there, a wrong status in a doAssert of
 ## docs/guide/untrusted.md, the row of `j2Stopped` taken out of docs/limits.md, in
 ## docs/architecture.md a second entry for coding.nim and none for tile.nim, and an entry for gone.nim.
 ##
 ## Examples: each `nim` code block of a page is a module of its own, so it must hold every import it needs, as a
-## reader copies it. One program imports them all and runs in a folder that holds only `Photo`, a copy of
-## `Fixture`. A block that is not a whole example has a second word after
+## reader copies it. One program imports them all and runs in a folder with the example pictures.
+## A block that is not a whole example has a second word after
 ## `nim`: "```nim fragment".
 
 import std/[os, osproc, sets, strutils, tables]
@@ -22,6 +22,8 @@ const
   ReadmeLines = 150
   Photo = "photo.jp2" ## The file the examples read.
   Fixture = "tests/fixtures/rgb53.jp2"
+  Indexed = "indexed.jp2" ## The file the palette example reads.
+  IndexedFixture = "tests/fixtures/pal53rgb.jp2"
 
 type Place = enum
   text ## an ordinary line
@@ -188,6 +190,7 @@ proc main*() =
   defer:
     removeDir(scratch)
   copyFile(root / Fixture, scratch / "run" / Photo)
+  copyFile(root / IndexedFixture, scratch / "run" / Indexed)
   for i, page in pages:
     var program = ""
     for k, code in page.examples:

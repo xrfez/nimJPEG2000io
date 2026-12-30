@@ -46,7 +46,8 @@ Build with `-d:release` for speed with Nim's runtime checks enabled. On a proces
 (most Intel since 2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
 
 `image.pixels` holds three bytes per pixel in red, green, blue order. Use `j2pRgba8` for a
-fourth byte of straight opacity or `j2pStored` for the file's samples and opacity layout.
+fourth byte of straight opacity, `j2pStored` for the file's channels with any palette applied,
+or `j2pComponents` for the original components, including palette entry numbers.
 [Decode a picture](docs/guide/decode.md#pixels-to-show).
 
 ## What is decoded

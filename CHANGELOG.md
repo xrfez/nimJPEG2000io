@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `j2pComponents` returns the codestream components, including palette entry numbers.
+  `J2kInfo.pixels` identifies the layout in `outputChannels`. Add a `j2pComponents` branch
+  to exhaustive cases over `J2kPixels`.
+
 ## 0.3.0 - 2026-12-30
 
 Open images with changing packet order, regions of interest, separate packet headers or different
