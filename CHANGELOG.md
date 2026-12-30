@@ -44,11 +44,7 @@ covering several tiles, allow another 32 bytes per tile, including when peeking.
   within a tile that was written.
 - Data that end before the last wanted packet of a tile with separate packet headers return
   `j2CutData`, including when the data stop after the first byte of an SOP marker.
-
-### Faster
-
-- On the 2048 × 2048 RGB benchmark with `-d:release`, whole-image decoding took 910 ms for
-  lossless 5/3 and 322 ms for lossy 9/7. See [benchmark results](README.md#how-fast).
+- Decoding is as fast as in 0.2.0.
 
 ## 0.2.0 - 2026-12-30
 

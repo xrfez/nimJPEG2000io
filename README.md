@@ -3,16 +3,18 @@
 Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your Nim program.
 
 - Plain Nim. The standard library is the only dependency, so there is no C library to install.
-- In 0.3.0 the decoder reproduced all 23 ITU-T T.803 JPEG 2000 Part 1 Class 1 test streams
-  within the standard's tolerances, 15 exactly in every sample. GitHub runs the same
-  [conformance check](.github/workflows/conformance.yml) weekly.
-- Size, samples, decoder memory and work are limited by default; set your own limits for untrusted
-  files. The decoder returns a status you can read with `describe`. See
-  [decoding untrusted files](docs/guide/untrusted.md).
+- Whole pictures decode faster than with OpenJPEG on the measured lossless and lossy files, with
+  Nim's runtime checks on. See [How fast](#how-fast).
+- Read a file into packed RGB or RGBA in one call.
 - Decode a region, or a preview by its longer side with `atLeast`, without first making the whole
   picture.
-- Read a file into packed RGB or RGBA in one call. If only some tiles can be decoded,
-  `J2kResult.gaps` locates the unwritten parts of the output.
+- Decodes all 23 of the standard's own Part 1 test pictures (ITU-T T.803) within its class 1
+  tolerances, 15 of them exactly. GitHub [checks this](.github/workflows/conformance.yml) every
+  week.
+- Size, samples, decoder memory and work are limited by default; set your own limits for untrusted
+  files. The decoder returns a status you can read with `describe`. If only some tiles can be
+  decoded, `J2kResult.gaps` locates the unwritten parts of the output. See
+  [decoding untrusted files](docs/guide/untrusted.md).
 
 ## Install
 
