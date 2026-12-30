@@ -58,6 +58,8 @@ const Pictures = [
   ("grey53termallparts.j2k", 0),
   ("grey53termallparts.j2k", 1),
   ("grey53termallparts.j2k", 2),
+  ("grey53sopeph.j2k", 0),
+  ("grey53sopephtiles.j2k", 0),
 ] ## Those of several layers and nothing else that is not built, at each reduction.
 
 proc testPicturesFound() =

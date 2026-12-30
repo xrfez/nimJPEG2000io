@@ -338,9 +338,10 @@ proc everyTileIsAsked() =
       small.cod.coding.precincts[r] = Precinct(x: 4, y: 4)
     small.cod.packets.layers = 2 # The states of all precincts are kept.
     doAssert row.withOwn(tile, small).counted > plain, name & " with small precincts"
-    var marked = main
-    marked.cod.packets.sop = true
-    doAssert row.withOwn(tile, marked).check == (j2UnsupportedFeature, j2fSop), name
+    var refused = main
+    refused.quant.kind = quantPart2
+    doAssert row.withOwn(tile, refused).check == (j2UnsupportedFeature, j2fPart2AnnexA),
+      name
     # With no levels, it cannot be had at half the size.
     var flat = row.withOwn(tile, handMade(128, 128, levels = 0).styles.main)
     doAssert flat.check.isAccepted, name
@@ -378,8 +379,8 @@ proc tilesWithoutParts() =
     let counted = only.counted
     only.change(0, kind)
     doAssert only.counted == counted
-    only.styles.main.cod.packets.sop = true
-    doAssert only.check == (j2UnsupportedFeature, j2fSop), "way " & $kind
+    only.styles.main.quant.kind = quantPart2
+    doAssert only.check == (j2UnsupportedFeature, j2fPart2AnnexA), "way " & $kind
 
 proc spacedTiles() =
   ## Several tiles are accepted beside a channel of fewer samples than pixels too, and the rows of
@@ -409,8 +410,8 @@ proc spacedTiles() =
   row.planned(J2kOptions(region: J2kRect(x: 127, width: 2, height: 9)))
   doAssert row.check == (j2Ok, j2fUnspecified)
   doAssert [rowsOf(0), rowsOf(1)] == [2'i64 + 1, 2 + 1]
-  row.styles.main.cod.packets.eph = true
-  doAssert row.check == (j2UnsupportedFeature, j2fEph)
+  row.styles.main.quant.kind = quantPart2
+  doAssert row.check == (j2UnsupportedFeature, j2fPart2AnnexA)
 
 proc tilesWithoutSamples() =
   ## Column 1 has no multiple of 2 or of 3. In a picture of that column alone all of the output is
@@ -665,14 +666,11 @@ proc sumOfSeveralLayers() =
 proc refusals() =
   expectRefusal(j2fHighThroughput):
     picture.coding.blockCoder = blockHt
-  expectRefusal(j2fHighThroughput):
-    picture.coding.blockCoder = blockHt
-    picture.packets.eph = true
-  expectRefusal(j2fSop):
-    picture.packets.sop = true
+  expectRefusal(j2fPart2AnnexA):
+    picture.styles.main.quant.kind = quantPart2
   # The output is asked before the packets.
   expectRefusal(j2fPart2AnnexJ):
-    picture.packets.sop = true
+    picture.styles.main.quant.kind = quantPart2
     picture.packets.transform = ctPart2
   # Several precincts in a resolution are read.
   var precincts = handMade(100, 100)

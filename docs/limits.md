@@ -38,6 +38,8 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   need 88 bytes of position tables and heap per component and visited resolution, plus 8 bytes
   per component and visited resolution slot for the precinct state offsets when there are several layers.
   Setup and advancing the heap count toward `maxWork`.
+- **SOP and EPH**: markers that a file can have before each packet and behind each packet header. They are read
+  and checked, but a damaged tile is not taken up again at the next one: it ends at the fault.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
   1,024 samples per side and 4,096 samples in all. Its data can be cut into many segments (TERMALL and
   BYPASS); every style of Part 1 is read.

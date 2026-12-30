@@ -19,10 +19,10 @@ const
   BrokenQuant = "\xFF\x5C\x00\x02" ## A segment too short for any QCD.
   Canary = 0xA5'u8
 
-func withSop(cod: string): string =
-  ## Sets the SOP flag in Scod (T.800 Table A.13).
+func withHt(cod: string): string =
+  ## Sets the bit of the block style that asks for the High-throughput coder (T.814).
   result = cod
-  result[4] = char(ord(result[4]) or 2)
+  result[12] = char(ord(result[12]) or 0x40)
 
 proc recovered(
     decoder: var J2kDecoder,
@@ -98,11 +98,11 @@ proc competingStatuses() =
   let picture = mosaic([tkPlain, tkPlain, tkPlain], 3)
   var decoder: J2kDecoder
   let sound = decoder.decode(picture.toBytes)
-  let sop = Coding.withSop
+  let ht = Coding.withHt
   for (bad, other) in [(0, 1), (1, 0)]:
     let damaged = picture.withHeader(bad, ShortQuant)
-    damaged.withHeader(other, sop).toBytes.refused(
-      j2UnsupportedFeature, feature = j2fSop
+    damaged.withHeader(other, ht).toBytes.refused(
+      j2UnsupportedFeature, feature = j2fHighThroughput
     )
     var flat = Coding
     flat[9] = '\x00'
@@ -283,12 +283,13 @@ type
 proc request(picture: Tiled, options: J2kOptions): Request =
   ## A tile is touched when a feature that is refused in it refuses the request.
   let at = picture.lead.find("\xFF\x52")
-  let sop = picture.lead[at ..< at + Coding.len].withSop
+  let ht = picture.lead[at ..< at + Coding.len].withHt
   result = Request(options: options, sound: picture.toBytes.decode(options))
   doAssert result.sound.r.ok
   for tile in 0 .. picture.parts.high:
-    let peek = peekJ2k(picture.withHeader(tile, sop).toBytes, options)
-    result.touched.add (peek.status, peek.feature) == (j2UnsupportedFeature, j2fSop)
+    let peek = peekJ2k(picture.withHeader(tile, ht).toBytes, options)
+    result.touched.add (peek.status, peek.feature) ==
+      (j2UnsupportedFeature, j2fHighThroughput)
 
 proc inStates(picture: Tiled, states: openArray[TileState]): Tiled =
   result = Tiled(lead: picture.lead)

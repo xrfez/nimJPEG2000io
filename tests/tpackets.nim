@@ -11,8 +11,7 @@
 ## against its style, and the steps of HL and LH swapped. `packetMemory` was also left
 ## out of `readPackets`. What reading costs is checked in tpacketlimits.nim, resolutions of
 ## several precincts in tpacketprecincts.nim, the reference pictures in tpacketpictures.nim.
-## `testBlockCoders` was seen to fail with `split` asked after the markers in `checkStyle`: the
-## name was then j2fSop. Styles of several lengths are checked in tpacketsegments.nim.
+## `testBlockCoders` was seen to fail with `split` not asked in `checkStyle`. Styles of several lengths are checked in tpacketsegments.nim.
 ## `testExponentsPastTheirBound` was seen to fail with the check for too many planes taken out of
 ## packetcounts.nim, and with the lower end taken out of `coding.bitPlanes`.
 ## The reduced RLCP tile failed with RLCP refused, with higher resolutions walked or counted,
@@ -410,15 +409,6 @@ proc testRefusals() =
   var names: set[J2kFeature]
   names.incl refused(
     proc(s: var Style) =
-      s.packets.sop = true
-  )
-  doAssert names == {j2fSop}
-  names.incl refused(
-    proc(s: var Style) =
-      s.packets.eph = true
-  )
-  names.incl refused(
-    proc(s: var Style) =
       s.quant.kind = quantPart2
   )
   names.incl refused(
@@ -427,12 +417,12 @@ proc testRefusals() =
   )
   doAssert names == PacketsUnsupportedFeatures, $names
 
-  # The tile-wide SOP setting also refuses from the first component.
+  # The first component's style refuses the tile too.
   doAssert refused(
     proc(s: var Style) =
-      s.packets.sop = true,
+      s.coding.blockCoder = blockHt,
     component = 0,
-  ) == j2fSop
+  ) == j2fHighThroughput
 
 proc testReducedResolutionOrder(order: ProgressionOrder) =
   # One precinct per resolution, two layers. The two packets of resolution 0 are empty.
@@ -512,17 +502,14 @@ proc testReducedPositionOrder(order: ProgressionOrder) =
     doAssert reducedCounts.table == table, $order & " tables include all resolutions"
 
 proc testBlockCoders() =
-  # The block coder has the name also when a marker is refused beside it.
   for coder in [blockHt, blockHtMixed]:
-    for sop in [false, true]:
-      var stream = opened(Example)
-      stream.components[0].style.coding.blockFlags = {flagTerminateAll}
-      stream.components[0].style.coding.blockCoder = coder
-      stream.components[0].style.packets.sop = sop
-      let got = stream.read()
-      doAssert got.status == j2UnsupportedFeature, $coder & ": " & $got.status
-      doAssert got.feature == j2fHighThroughput, $coder & ": " & $got.feature
-      doAssert got.blocks.list.len == 0, $coder
+    var stream = opened(Example)
+    stream.components[0].style.coding.blockFlags = {flagTerminateAll}
+    stream.components[0].style.coding.blockCoder = coder
+    let got = stream.read()
+    doAssert got.status == j2UnsupportedFeature, $coder & ": " & $got.status
+    doAssert got.feature == j2fHighThroughput, $coder & ": " & $got.feature
+    doAssert got.blocks.list.len == 0, $coder
 
 proc testInvalidRequests() =
   let sound = opened(Example)

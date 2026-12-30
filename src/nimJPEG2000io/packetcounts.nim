@@ -6,7 +6,7 @@
 import
   ./[budget, coding, grid, layout, packetbits, positionorder, segments, tables, types]
 
-const PacketsUnsupportedFeatures* = {j2fSop, j2fEph, j2fPart2AnnexA, j2fHighThroughput}
+const PacketsUnsupportedFeatures* = {j2fPart2AnnexA, j2fHighThroughput}
   ## The features this module refuses. `j2fPart2AnnexA` for a quantiser whose bit-planes
   ## T.800 does not give, `j2fHighThroughput` because `split` refuses its blocks.
 
@@ -263,19 +263,12 @@ func addWanted(tc: TileComponent, r: int, wanted: var int64): J2kStatus =
 
 func checkStyle(style: Style, layers: uint16, feature: var J2kFeature): J2kStatus =
   ## `layers` are those of the tile: no component has a number of its own (T.800 A.6.1).
-  # What `split` refuses it refuses for any block, so that no packet has to be read first. It
-  # is asked before the markers, so that a style with two such features has one name.
+  # What `split` refuses it refuses for any block, so that no packet has to be read first.
   var runs: Runs
   result = split(style, 0, 1, runs, feature)
   if result == j2Ok:
     if layers == 0 or style.packets.layers != layers:
       result = j2InvalidRequest
-    elif style.packets.sop:
-      feature = j2fSop
-      result = j2UnsupportedFeature
-    elif style.packets.eph:
-      feature = j2fEph
-      result = j2UnsupportedFeature
 
 func tableBytes(
     order: ProgressionOrder, components, levels: int, layers: uint16
