@@ -1,6 +1,5 @@
 ## The pictures that the tests of a tile work on, opened from a reference file or made by hand,
-## with a request planned, and what `checkTiles` of tile.nim says of one. `counted` serves ttile.nim
-## alone, and stands here because that file is full.
+## with a request planned, and what `checkTiles` of tile.nim says of one.
 
 import std/[assertions, math]
 import

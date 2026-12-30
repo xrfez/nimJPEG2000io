@@ -4,8 +4,9 @@
 ##
 ## Seen to fail with such tiles refused again in tile.nim (samplesOfEach), and with each of these
 ## changed alone. In mixedplanes.nim: the reversible transform not asked for by `emitsWhole`
-## (samplesOfEach), no component carried over (samplesOfEach), and the planes kept that one was
-## carried over from (sameThroughTheOther). In channelrows.nim: samples cut off in place of
+## (samplesOfEach), no component carried over (samplesOfEach), the planes kept that one was
+## carried over from (sameThroughTheOther), and a row walked where the window has no columns
+## (noColumn). In channelrows.nim: samples cut off in place of
 ## rounded, and the level shift left in them (samplesOfEach). In tile.nim: the second list, the
 ## samples that are carried over or what is given back for them not counted, and the rows of the
 ## output left out of the largest sum (memory). In decode.nim: the second list not charged or not
@@ -22,9 +23,9 @@ import
 import nimJPEG2000io/decode {.all.} # `start`, which shows in no result.
 import plannedtiles, refpics
 import channelmodel except isSpaced
-from peeking import least
+from peeking import least, siz
 from decoding import
-  box, Coding, Decoded, decode, Example, file, fixture, Grey8, HighPacket, inBits,
+  be, box, Coding, Decoded, decode, Example, file, fixture, Grey8, HighPacket, inBits,
   LowPacket, Quant, storedSamples, stream, toBytes
 
 const
@@ -50,14 +51,16 @@ proc samplesOfEach() =
       let
         r = reference(name, reduce)
         got = fixture(name).decode(J2kOptions(reduce: reduce))
-        samples =
-          if r.layout.allIt(it.dx == 1 and it.dy == 1):
-            got.inBits(r.bits)
-          else:
-            got.storedSamples(r.bits)
+      doAssert got.r.ok and got.r.feature == j2fUnspecified, name
+      let samples =
+        if r.layout.allIt(it.dx == 1 and it.dy == 1):
+          got.inBits(r.bits)
+        else:
+          got.storedSamples(r.bits)
+      doAssert samples.len == r.byteLen, name
+      let
         (own, want) = (samples.planes(r), r.sampleBytes.planes(r))
         verdict = samples.sameSamples(r)
-      doAssert got.r.ok and got.r.feature == j2fUnspecified, name
       doAssert verdict.same, verdict.why
       for c in lossless:
         for i in 0 ..< want[c].len:
@@ -395,8 +398,29 @@ proc storageBetweenTiles() =
     (@[false, false, false], @[false, false, false])
   doAssert budget.freeMemory == Ample, "memory stays charged"
 
+proc noColumn() =
+  ## A window with no columns walks no row. The picture is 4 by 65,536, spacing 2 by 2, and the
+  ## region is the column at x = 1: 32,768 empty rows. That is `j2Ok` and nothing written under
+  ## `maxWork` 4,000. Walking the rows would pass the limit.
+  let
+    spaced = "\x07\x02\x02"
+    data = (
+      siz(4, 65_536, @[spaced, spaced]) & "\xFF\x5C\x00\x04\x40\x40" &
+      "\xFF\x52\x00\x0C\x00\x00\x00\x01\x00\x00\x04\x04\x00\x01" &
+      "\xFF\x53\x00\x09\x01\x00\x00\x04\x04\x00\x00" & "\xFF\x5D\x00\x06\x01\x42\x48\x00" &
+      "\xFF\x90\x00\x0A\x00\x00" & be(16, 4) & "\x00\x01\xFF\x93\x00\x00\xFF\xD9"
+    ).toBytes
+    got = data.decode(
+      J2kOptions(
+        region: J2kRect(x: 1, width: 1, height: 65_536), maxWork: 4_000, maxSamples: 4
+      )
+    )
+  doAssert got.r.ok and got.r.written == 0 and got.r.info.output.width == 0,
+    $got.r.status
+
 samplesOfEach()
 regions()
+noColumn()
 tilesInTurn()
 handMadeStreams()
 transformOverBoth()

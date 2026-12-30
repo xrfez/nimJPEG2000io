@@ -45,21 +45,27 @@ proc carryOver*[S, T: Sample](
   ## else. Both charge the same budget. `source` gives back its charge and drops its storage, so
   ## that both are held for one component at a time.
   ##
-  ## Charges what `layOut` does for the window alone, and returns its failures, with `source` as
-  ## it was.
+  ## Charges what `layOut` does for the window, and one work unit for each row that is walked.
+  ## A window with no columns has stride 0: no row is walked, and nothing more is charged.
+  ## Returns the failures of either, with `source` as it was.
   let rebuilt = source.rebuilt
   # As a component of its own without a wavelet, the window is all there is.
   result = target.layOut(rebuilt.window, 0, 0, rebuilt.window, budget)
-  if result == j2Ok:
+  if result == j2Ok and target.rebuilt.stride > 0:
     let place = target.rebuilt
-    for row in 0 ..< int(place.window.y1 - place.window.y0):
-      let
-        first = rebuilt.offset + row * rebuilt.stride
-        goal = place.offset + row * place.stride
-      carryRow(
-        source.samples.toOpenArray(first, first + place.stride - 1),
-        component,
-        target.samples.toOpenArray(goal, goal + place.stride - 1),
-      )
+    var row = 0
+    while result == j2Ok and row < int(place.window.y1 - place.window.y0):
+      result = budget.charge(costWork, 1)
+      if result == j2Ok:
+        let
+          first = rebuilt.offset + row * rebuilt.stride
+          goal = place.offset + row * place.stride
+        carryRow(
+          source.samples.toOpenArray(first, first + place.stride - 1),
+          component,
+          target.samples.toOpenArray(goal, goal + place.stride - 1),
+        )
+      inc row
+  if result == j2Ok:
     result = source.release(budget)
     source = WaveScratch[S]()

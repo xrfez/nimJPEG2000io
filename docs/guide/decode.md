@@ -108,8 +108,8 @@ for channel in info.outputChannels:
 
 A program can make a file smaller by leaving detail out. That is no fault: `ok` is true, and
 `info.incomplete` is true too. The picture is whole, but less sharp, in all of it or in some places.
-That is for tiles with their packet headers in their packets. One whose headers stand apart (PPM or PPT) and
-whose data end early is `j2CutData`.
+That is for tiles with their packet headers in their packets. One whose headers stand apart
+(PPM or PPT) and whose data end before the last wanted packet is `j2CutData`.
 A peek reads only headers and always reports `incomplete` false.
 
 `pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
