@@ -100,14 +100,13 @@ proc clearMissing*(
     dst: var openArray[byte], gaps: seq[J2kRect], width, stride: int64
 ) {.raises: [].} =
   ## Clears every display channel in the rectangles reported to the caller.
+  ## None of them is empty, and all lie in the picture that `dst` holds.
   let rowBytes = width * stride
   for gap in gaps:
-    let left = gap.x * stride
-    let right = (gap.x + gap.width) * stride
+    let bytes = int(gap.width * stride)
     for y in gap.y ..< gap.y + gap.height:
-      let row = y * rowBytes
-      for at in int(row + left) ..< int(row + right):
-        dst[at] = 0
+      # Whole rows at once: a file can make very many rectangles overlap.
+      zeroMem(addr dst[int(y * rowBytes + gap.x * stride)], bytes)
 
 proc decodeDisplay*(
     work: var Workspace,

@@ -15,6 +15,9 @@
 ## the memory limit on the output-channel list. CPRL could not decode at the peek's least
 ## memory while that order was refused.
 ## `gapMemory` fails if the 32-byte reservation for each requested tile is left out.
+## `gapWork` was seen to fail without the charge, with it made only for the tiles, with all
+## channels counted in place of 255, with one made for a single tile, and with the refusal of
+## the memory passed over.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -287,6 +290,33 @@ proc leastWork(data: string): int64 =
       data.peek(J2kOptions(maxWork: work)).status != j2LimitReached
   )
 
+proc gapWork() =
+  ## Tiles without parts cost a peek nothing but the search for their gaps in a decode, which
+  ## goes over the distinct spacings: at most 255 along each axis, however many the channels.
+  func oneOf(tiles, components: int): string =
+    ## A picture `tiles` wide, in tiles of one point, of which only the first has a part.
+    siz(tiles, 1, newSeqWith(components, "\x07\xFF\xFF"), tileWidth = 1) & Quant & Coding &
+      "\xFF\x90\x00\x0A" & be(0, 2) & be(14 + 2 * components, 4) & "\x00\x01\xFF\x93" &
+      repeat('\0', 2 * components) & "\xFF\xD9"
+
+  for (components, spacings) in [(1, 1), (3, 3), (300, 255)]:
+    let work = components + 1000 * 2 * spacings
+    doAssert oneOf(1000, components).leastWork - oneOf(1, components).leastWork == work
+  # Far more than the lists of the headers and the one tile.
+  let rectangles = oneOf(10_200, 1).toBytes.decode(J2kOptions(maxBytes: 10_200 * 32)).r
+  doAssert rectangles.status == j2LimitReached and rectangles.written == 0,
+    "paying for the work must not hide that the memory is refused"
+  let
+    data = oneOf(10_200, 1000)
+    enough = data.leastWork
+    short = data.toBytes.decode(J2kOptions(maxWork: enough - 1)).r
+  doAssert short.status == j2LimitReached and short.written == 0,
+    "the work must be paid before the first tile is written"
+  # Looking at every channel for every tile would take many times as long as this whole file.
+  # Every 255th tile has a pixel.
+  let r = data.toBytes.decode.r
+  doAssert r.status == j2CutData and r.gaps.len == 10_199 div 255, $r.gaps.len
+
 proc workOfManyTiles() =
   ## What a peek may do grows with the tiles and the components, not with the bytes of the file.
   let
@@ -357,6 +387,7 @@ proc main*() =
   listsAreCharged()
   tileIsAddedToTheLists()
   gapMemory()
+  gapWork()
   wideRowsAreCharged()
   memoryOfOtherChannels()
   memoryOfASample()

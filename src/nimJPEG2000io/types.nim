@@ -113,7 +113,9 @@ type
       ## - while allocating the states of fewer than 2^20 precincts in a tile with several layers;
       ## - while the memory for the samples is made, before the first code-block;
       ## - during the wavelet of a component;
-      ## - while the pixels are written or converted for display, after the last call.
+      ## - while the pixels are written or converted for display, after the last call;
+      ## - while `J2kResult.gaps` is made, which comes last. The worst file took 0.4 seconds
+      ##   (measured on 2026-12-30 with -d:release, on one desktop processor).
       ## Those for the memory, a wavelet and the pixels take longer the more samples are asked
       ## for, which `maxSamples` bounds.
     maxWidth*: int64
@@ -334,6 +336,8 @@ type
       ## written, when `written` is 0, and after a peek. A cut or damaged tile that was written
       ## is left out, including one with a header and no packet. See `status` for damage.
       ## Counts 32 bytes per tile of a request of several tiles towards `maxBytes`, in a peek too.
+      ## Towards `maxWork` it counts two units per tile for each channel, up to 510, and one unit
+      ## per channel.
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.

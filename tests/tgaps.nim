@@ -2,6 +2,9 @@
 ## Fails to compile without J2kResult.gaps. The rectangle checks fail when any reason to skip
 ## a tile is removed, when empty rectangles are included, or when each gap starts a new list.
 ## The pixel checks fail with display clearing omitted or applied to stored output.
+## `spacings` fails when a channel without a sample of the tile along one axis counts along the
+## other, when only the first of the spacings paired with another counts, when the pixels before
+## the picture's first sample are left out, and when a span is not cut to the output.
 
 import std/[assertions, os, sequtils, strutils, tempfiles]
 import nimJPEG2000io
@@ -194,6 +197,58 @@ proc tilesWithoutPixels() =
   # Tile 1 lies between two output columns. Tile 2 has the other column.
   r.expect(@[J2kRect(x: 1, width: 1, height: 1)], j2CutData)
 
+func grid(
+    x, y, width, height, tileX, tileY, side: int, spacings: openArray[(int, int)]
+): string =
+  ## The main header of a picture without wavelets, `width` by `height` points from (x, y) on.
+  result =
+    "\xFF\x4F\xFF\x51" & be(38 + 3 * spacings.len, 2) & be(0, 2) & be(x + width, 4) &
+    be(y + height, 4) & be(x, 4) & be(y, 4) & be(side, 4) & be(side, 4) & be(tileX, 4) &
+    be(tileY, 4) & be(spacings.len, 2)
+  for (dx, dy) in spacings:
+    result.add "\x07" & char(dx) & char(dy)
+  result.add ShortQuant & "\xFF\x52\x00\x0C\x00\x00\x00\x01\x00\x00\x04\x04\x00\x01"
+
+proc spacings() =
+  ## Small tiles, so that many hold no sample of some channel along one axis or both.
+  const Far = (1 shl 32) - 18 # The picture ends where coordinates do.
+  const Mixes = [
+    @[(1, 1), (5, 1), (1, 7)],
+    @[(3, 5), (5, 3)],
+    @[(2, 2), (2, 6), (6, 2), (6, 6), (2, 2)],
+    @[(4, 1), (1, 4), (3, 3), (4, 3)],
+    @[(9, 2), (2, 9), (9, 9), (7, 1)],
+  ]
+  var checked = 0
+  for mix in Mixes:
+    for (x, y, tileX, tileY) in [
+      (0, 0, 0, 0), (4, 3, 2, 3), (7, 1, 6, 0), (Far, 3, Far - 1, 3)
+    ]:
+      for side in [2, 3, 5]:
+        let
+          lead = grid(x, y, 17, 14, tileX, tileY, side, mix)
+          packets = repeat('\0', mix.len)
+        for region in [J2kRect(), J2kRect(x: 5, y: 2, width: 8, height: 9)]:
+          let
+            options = J2kOptions(region: region)
+            count = lead.toBytes.peekJ2k(options).info
+            tiles = int(count.tilesAcross * count.tilesDown)
+          for present in [0, tiles div 2, tiles - 1]:
+            let
+              picture = Tiled(
+                lead: lead,
+                parts: @[TilePart(tile: present, count: 1, packets: packets)],
+              )
+              r = picture.toBytes.decode(options).r
+            var lost: set[uint16]
+            for tile in 0 ..< tiles:
+              if tile != present:
+                lost.incl uint16(tile)
+            if r.written > 0:
+              r.expect(r.info.rectangles(lost, 0), j2CutData)
+              inc checked
+  doAssert checked > 100, "pictures with gaps: " & $checked
+
 proc fromFile() =
   let
     picture = tiled("rgb53sub2x2tiles.j2k")
@@ -214,4 +269,5 @@ mosaics()
 interrupted()
 colour()
 tilesWithoutPixels()
+spacings()
 fromFile()

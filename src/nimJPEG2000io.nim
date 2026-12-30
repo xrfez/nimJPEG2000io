@@ -308,7 +308,7 @@ proc planRequest(
       standing = made.budget.charge(costMemory, made.outputBytes(options.pixels))
   if r.ok:
     if standing == j2Ok:
-      standing = request.reserveGaps(made.budget)
+      standing = request.reserveGaps(made.channels, made.budget)
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
       standing, options.stop, made.budget, feature, made.badTiles,
