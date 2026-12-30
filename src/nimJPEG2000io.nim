@@ -1,10 +1,12 @@
 ## Decodes JPEG 2000 pictures, whole or a region of them, at full or at a reduced size, and tells
-## what a picture is from its headers. Reads from memory: a bare codestream, a JP2 file, or a JPX
-## file whose first picture is one whole codestream, shown as it is.
+## what a picture is from its headers. Reads a bare codestream, JP2, or a JPX file whose first
+## picture is one whole codestream, from a file or from bytes in memory.
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
-import std/sequtils
+import std/[os, sequtils, syncio]
+when defined(posix):
+  import std/posix
 import
   nimJPEG2000io/[
     budget, channels, coding, decode, displayoutput, grid, jp2, layout, markers, parts,
@@ -17,7 +19,7 @@ export
   types.J2kComponent, types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel,
   types.J2kInfo, types.J2kResult, types.DefaultMaxWidth, types.DefaultMaxHeight,
   types.DefaultMaxSamples, types.DefaultMaxBytes, types.DefaultMaxWork, types.ok,
-  types.describe
+  types.describe, types.`$`
 
 const
   # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
@@ -26,6 +28,17 @@ const
   HighThroughputBrand = 0x6A70_6820'u32 # 'jph '
 
 type
+  J2kImage* = object
+    ## Owns tightly packed rows of pixels, from top to bottom.
+    ##
+    ## Used again, it keeps the storage of the largest picture it has held, also after a failure,
+    ## and no limit counts what is kept. Assign `J2kImage()` to give it back.
+    width*, height*: int ## Dimensions in pixels.
+    channels*: int
+      ## Channels per pixel. RGB and RGBA use one byte per channel. For stored pixels, use
+      ## `J2kResult.info.pixelStride` for the bytes per pixel and `outputChannels` for their layout.
+    pixels*: seq[byte] ## The output bytes, with no padding between rows.
+
   J2kDecoder* = object
     ## Keeps the memory of the samples from one decode to the next. That pays only for a program
     ## built with `-d:useMalloc` that decodes many pictures or regions of one size: it saves about
@@ -180,12 +193,16 @@ proc layOutPixels(made: var Prepared, info: var J2kInfo): J2kStatus =
     info.outputChannels = made.format.channels
     info.pixelStride = made.format.pixelStride
 
+func outputBytes(made: Prepared, pixels: J2kPixels): int64 =
+  if pixels == j2pStored: made.format.totalBytes else: made.display.bytes
+
 proc planRequest(
     made: var Prepared,
     data: openArray[byte],
     options: J2kOptions,
     r: var J2kResult,
     displayFeature: var J2kFeature,
+    ownsOutput: bool,
 ): J2kStatus =
   ## Goes on from a canvas: channels, plan, pixel layout, and what stands in the way of the tiles.
   ## Returns `j2UnsupportedFeature`, named in `displayFeature`, for a picture that cannot be shown
@@ -218,6 +235,11 @@ proc planRequest(
       result = display
     else:
       standing = display
+  if r.ok and standing == j2Ok and result == j2Ok and ownsOutput:
+    if max(r.info.output.width, r.info.output.height) > int64(high(int)):
+      standing = j2LimitReached
+    else:
+      standing = made.budget.charge(costMemory, made.outputBytes(options.pixels))
   if r.ok:
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
@@ -232,7 +254,12 @@ proc planRequest(
     r.info.tellDisplay(options.pixels)
 
 proc prepare(
-    made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
+    made: var Prepared,
+    data: openArray[byte],
+    options: J2kOptions,
+    r: var J2kResult,
+    fileBytes = 0'i64,
+    ownsOutput = false,
 ) =
   ## Reads the headers and plans the request, for a peek to tell and a decode to start from.
   ## `r` gets the status, and the information as far as the headers could be read.
@@ -250,6 +277,8 @@ proc prepare(
     discard initBudget(
       made.limits.maxBytes, made.limits.maxWork, made.limits.maxSamples, made.budget
     )
+    # File calls have already checked that their input fits by itself.
+    discard made.budget.charge(costMemory, fileBytes)
     made.readWrapper(data, r)
   if r.ok:
     made.readMain(data, r)
@@ -264,7 +293,7 @@ proc prepare(
     displayStatus = j2Ok
     displayFeature: J2kFeature
   if made.canvas.components.len > 0:
-    displayStatus = made.planRequest(data, options, r, displayFeature)
+    displayStatus = made.planRequest(data, options, r, displayFeature, ownsOutput)
   if made.badTiles != {}:
     r.note j2BadHeader
   r.note(parts, marker = made.index.marker)
@@ -287,6 +316,8 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel
   ## buffer when the requested display format needs conversion. A refused display layout
   ## gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
+  ## A decode into a `J2kImage` counts `outputSize` bytes more than this call, so it can end in
+  ## `j2LimitReached` after `j2Ok` here.
   var made: Prepared
   result = J2kResult()
   made.prepare(data, options, result)
@@ -299,8 +330,7 @@ proc decodePrepared(
     options: J2kOptions,
     r: var J2kResult,
 ) =
-  let bytes =
-    if options.pixels == j2pStored: made.format.totalBytes else: made.display.bytes
+  let bytes = made.outputBytes(options.pixels)
   if bytes > int64(dst.len):
     r.endWith(j2BufferTooSmall)
   else:
@@ -381,6 +411,148 @@ proc decodeJ2k*(
   var decoder: J2kDecoder
   result = decoder.decodeJ2k(data, dst, options)
 
+proc clear(image: var J2kImage) =
+  image.width = 0
+  image.height = 0
+  image.channels = 0
+  image.pixels.setLen(0)
+
+func startsIn(data: openArray[byte], pixels: seq[byte]): bool =
+  if data.len > 0 and pixels.len > 0:
+    let
+      first = cast[uint](addr data[0])
+      start = cast[uint](addr pixels[0])
+    result = first >= start and first - start < uint(pixels.len)
+
+proc decodeImage(
+    data: openArray[byte], image: var J2kImage, options: J2kOptions, fileBytes: int64
+): J2kResult =
+  var made: Prepared
+  result = J2kResult()
+  made.prepare(data, options, result, fileBytes, ownsOutput = true)
+  if made.decodable:
+    var work: Workspace
+    let bytes = int(made.outputBytes(options.pixels))
+    if data.startsIn(image.pixels):
+      # Writing into the old buffer could overwrite the packets of a later tile.
+      var pixels = newSeqUninit[byte](bytes)
+      made.decodePrepared(work, data, pixels, options, result)
+      if result.written > 0:
+        image.pixels = move(pixels)
+    else:
+      if image.pixels.capacity >= bytes:
+        image.pixels.setLenUninit(bytes)
+      else:
+        # The old pixels go first, so that old and new are never held together.
+        image.pixels = @[]
+        image.pixels = newSeqUninit[byte](bytes)
+      made.decodePrepared(work, data, image.pixels, options, result)
+  if result.written > 0 or result.ok:
+    image.width = int(result.info.output.width)
+    image.height = int(result.info.output.height)
+    image.channels = result.info.outputChannels.len
+    image.pixels.setLen(result.written)
+  else:
+    image.clear()
+
+proc decodeJ2k*(
+    data: openArray[byte], image: var J2kImage, options = J2kOptions()
+): J2kResult {.raises: [].} =
+  ## Decodes bytes in memory into `image`, keeping any partial picture the status describes.
+  ## A successful empty region keeps its output layout. A failure with `written` zero clears
+  ## the image. Pixel storage is reused when it fits and does not overlap `data`.
+  ## `maxBytes` counts the decode workspace and the requested output, `outputSize` bytes more
+  ## than `peekJ2k` counts.
+  result = decodeImage(data, image, options, 0)
+
+proc openRegular(path: string, file: var File, size: var int64): bool =
+  if '\0' notin path:
+    when defined(posix):
+      # Open without waiting for a writer if the path leads to a FIFO.
+      let fd = posix.open(path.cstring, O_RDONLY or O_NONBLOCK or O_CLOEXEC)
+      if fd >= 0:
+        var info: Stat
+        if fstat(fd, info) == 0 and S_ISREG(info.st_mode):
+          if open(file, fd):
+            size = int64(info.st_size)
+            result = true
+        if not result:
+          discard posix.close(fd)
+    else:
+      if fileExists(path) and open(file, path):
+        try:
+          let info = getFileInfo(file)
+          if info.kind == pcFile:
+            size = info.size
+            result = true
+        except IOError, OSError:
+          discard
+        if not result:
+          close(file)
+
+proc readSized(file: File, size: int, data: var string): J2kStatus =
+  var bytes = newStringUninit(size)
+  try:
+    let got =
+      if size == 0:
+        0
+      else:
+        file.readBuffer(addr bytes[0], size)
+    var extra: char
+    if got == size and file.readBuffer(addr extra, 1) == 0 and
+        getFileInfo(file).size == size:
+      data = move(bytes)
+      result = j2Ok
+    else:
+      result = j2IoFailed
+  except IOError, OSError:
+    result = j2IoFailed
+
+proc loadFile(path: string, options: J2kOptions, data: var string): J2kStatus =
+  var limits: J2kLimits
+  result = limitsInForce(options, limits)
+  if result == j2Ok:
+    var
+      file: File
+      size: int64
+    if not openRegular(path, file, size):
+      result = j2IoFailed
+    else:
+      defer:
+        close(file)
+      # The string also needs its terminating byte.
+      if size > min(limits.maxBytes, int64(high(int)) - 1):
+        result = j2LimitReached
+      else:
+        result = readSized(file, int(size), data)
+
+proc readJ2kFile*(
+    path: string, image: var J2kImage, options = J2kOptions()
+): J2kResult {.raises: [].} =
+  ## Reads and decodes a regular file into `image`, as `decodeJ2k` does for bytes in memory.
+  ## An open or read failure, a non-regular file, or a change in size while reading returns
+  ## `j2IoFailed` and clears the image.
+  ## `maxBytes` counts the file size checked before reading, the decode workspace and the output bytes.
+  var data: string
+  result.status = loadFile(path, options, data)
+  if result.ok:
+    result = decodeImage(data.toOpenArrayByte(0, data.high), image, options, data.len)
+  else:
+    image.clear()
+
+proc peekJ2kFile*(path: string, options = J2kOptions()): J2kResult {.raises: [].} =
+  ## Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if
+  ## the file cannot be read or its size changes while reading.
+  ## `maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the
+  ## workspace that the headers show and the output bytes.
+  var data: string
+  result.status = loadFile(path, options, data)
+  if result.ok:
+    var made: Prepared
+    made.prepare(
+      data.toOpenArrayByte(0, data.high), options, result, data.len, ownsOutput = true
+    )
+
 func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
   ## Makes the simplest picture of the size and pixel spacing in `info`: one component in one tile.
   ## A spacing that no header can give is left to `plan` to refuse.
@@ -441,7 +613,10 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
         height = request.output.y1 - request.output.y0
         count = options.pixels.displayChannels
         stored =
-          if info.storedChannels == 0: info.outputChannels.len else: info.storedChannels
+          if info.storedChannels == 0:
+            int64(info.outputChannels.len)
+          else:
+            info.storedChannels
       var bytes: int64
       status = displayBytes(width, height, count, bytes)
       if status == j2Ok and bytes div count <= limits.maxSamples div max(count, stored):

@@ -55,8 +55,9 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 
 ## Statuses
 
-`written` says whether there is a picture: it is 0 and your buffer is as it was, or it is the whole output.
-The status says what happened.
+`written` gives the byte count of the whole output or zero. With zero bytes written, a caller-supplied
+buffer keeps its contents and a `J2kImage` clears its pixels. The status gives the outcome and
+distinguishes a successful empty region from a failure.
 
 | Status | What happened | Is there a picture? | What to do |
 |---|---|---|---|
@@ -71,7 +72,7 @@ The status says what happened.
 | `j2InvalidRequest` | The options are wrong for this picture: see [mistakes](#common-mistakes). | No. | Fix the options. |
 | `j2LimitReached` | The picture or the work passes a limit of your options. | Only when it has several tiles and some were decoded before: the others are 0. | Look at `written`. Ask for less (`reduce`, `region`), or raise the limit if you trust the file. |
 | `j2BufferTooSmall` | `dst` is shorter than the output. | No. | Make it `outputSize` bytes. |
-| `j2IoFailed` | No call returns it today. | No. | Nothing. |
+| `j2IoFailed` | The file call could not open or read a regular file, or its size changed during the read. | No. | Check the path and read permissions, or retry once the file is complete. |
 | `j2Stopped` | Your `stop` callback returned true. | As for `j2LimitReached`. | Nothing, you asked for it. |
 
 T.800 B.11 allows a tile to omit bytes from the end of its packets. A decode reports
@@ -192,12 +193,16 @@ Nim's runtime checks enabled. [The README](../README.md#pixels-from-a-file) name
 
 A file of a few hundred bytes can claim billions of pixels. What it can cost you:
 
-- **The output buffer.** You allocate it, with the size from `outputSize`. `maxSamples` bounds it: a sample
-  takes one byte through 8 bits, two through 16 bits, four through 32 bits, or eight through 38 bits.
-- **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
-  It counts the library's stored-pixel buffer when display conversion needs one. Your input, output
-  buffer and the memory a kept `J2kDecoder` holds between calls are separate. How many bytes a sample
-  takes is told at [`J2kOptions.maxBytes`](api.md).
+- **The output buffer.** Use `J2kImage` to let the decoder size it, or use `outputSize` to size your own.
+  `maxSamples` bounds it. A stored sample takes one byte through 8 bits, two through 16 bits, four
+  through 32 bits, or eight through 38 bits.
+- **The memory of the operation.** `maxBytes` counts workspace, including the lists in `info` and the
+  stored-pixel buffer used for display conversion. Both file calls also count the file size before
+  reading it. They and `decodeJ2k` into a `J2kImage` count the requested output bytes. `peekJ2k` does not:
+  such a decode counts `outputSize` bytes more. Outside the operation's budget are caller-supplied byte
+  buffers, the storage that a `J2kImage` keeps from a larger picture and the memory that a kept
+  `J2kDecoder` holds between calls.
+  See [`J2kOptions.maxBytes`](api.md).
 - **Time.** Set a deadline with `stop`, for a peek as well as for a decode. It is asked again and again while
   the tiles of a picture are checked and while it is decoded;
   [`J2kOptions.stop`](api.md) says when, and in which steps it is not. `maxWork` bounds the work as well, in

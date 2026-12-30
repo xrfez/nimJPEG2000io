@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Load a file with `readJ2kFile`, inspect its headers with `peekJ2kFile`, or decode memory into a
+  reusable `J2kImage`. `$` on `J2kInfo` gives a one-line picture summary.
 - Pictures whose packets change their order within a tile (POC) decode, with the change in the main header or in
   those of tile-parts. A reduced read consumes all packets of each such tile. `j2fPoc` is gone from `J2kFeature`.
 - Pictures with regions of interest (RGN, the Maxshift method) decode, with the marker in the main header or in

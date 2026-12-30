@@ -1,5 +1,7 @@
 ## Options, image information, and outcomes for JPEG 2000 operations.
 
+from std/sequtils import allIt
+
 type
   J2kStatus* = enum
     ## Outcome of a JPEG 2000 operation.
@@ -21,7 +23,8 @@ type
     j2InvalidRequest ## The caller's options are not a request that can be attempted.
     j2LimitReached ## The image would pass a width, height, sample, byte or work limit.
     j2BufferTooSmall ## The caller's output buffer cannot hold the pixels.
-    j2IoFailed ## The image data could not be read. No call returns it yet.
+    j2IoFailed
+      ## The file was unreadable, was not a regular file, or changed size while being read.
     j2Stopped ## The caller asked the operation to stop.
 
   J2kFeature* = enum
@@ -122,7 +125,9 @@ type
       ## The larger count applies. Zero means DefaultMaxSamples.
       ## A negative value is an invalid request. Judged as maxWidth is.
     maxBytes*: int64
-      ## Maximum live workspace bytes. Zero means DefaultMaxBytes.
+      ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
+      ## file calls. Zero means DefaultMaxBytes. A decode of bytes in memory into a `J2kImage`
+      ## counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
       ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
       ## output sample today (8 without a wavelet level), and up to 28 with the smallest
       ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
@@ -176,9 +181,9 @@ type
       ## file says is not told.
     approximation*: uint8 ## Zero, as precedence is.
     iccProfile*: J2kSpan
-      ## Where the embedded profile stands in the bytes given to the call: `offset` from their
-      ## first byte and `len` bytes, always wholly inside them. Nothing is copied or checked as
-      ## a profile: cut it out of the same bytes. Zero length for another kind.
+      ## Where the embedded profile stands in the input bytes, including for a file call.
+      ## `offset` is from their first byte and `len` is the number of bytes, wholly within the
+      ## input. Read the span from the same input to get the profile. Zero length for another kind.
 
   J2kComponent* = object
     ## Sample format and spacing of one codestream component (T.800 A.5.1).
@@ -292,7 +297,8 @@ type
       ## A peek reports the same header-derived status as a decode, including feature refusals
       ## and the memory that the headers let one count. What only the packets tell is in no
       ## peek: damage inside them, the work they take, and the memory for the lists of their
-      ## pieces and for a block whose bytes come in several. So a decode can still end in
+      ## pieces and for a block whose bytes come in several. Nor does `peekJ2k` count the pixels
+      ## of a `J2kImage`, as `peekJ2kFile` does. So a decode can still end in
       ## j2LimitReached, j2BadPacket, j2CutData or j2DamagedData after a peek with j2Ok.
     info*: J2kInfo ## Filled as far as the headers were read, including on refusal.
     written*: int
@@ -312,11 +318,63 @@ type
       ##
       ## 0 for a peek, for a refusal, and when no tile was written: a stop or a limit came before,
       ## or none of the tiles could be read. Bytes of `dst` past the output never change.
+      ## With a `J2kImage`, the image holds these bytes and is cleared on a failure with 0 written.
     feature*: J2kFeature
       ## The reason for a j2UnsupportedFeature status. j2fUnspecified adds no name of its own.
     marker*: uint16 ## Codestream marker code at the failure, or zero when unavailable.
     box*: uint32
       ## Meant for the JP2 box type code at the failure. No call fills it yet: always zero.
+
+func `$`*(info: J2kInfo): string {.raises: [].} =
+  ## Summarizes the wrapper, dimensions, output channels and declared colour space on one line.
+  ## When a request for RGB or RGBA succeeds, its pixels are named so, and "from" stands before a
+  ## colour space that they were converted from. A refused one still describes the file's pixels.
+  ## Uses the source dimensions when the output rectangle is unavailable.
+  let wrapper =
+    case info.wrapper
+    of j2wUnknown: "Unknown format"
+    of j2wCodestream: "Codestream"
+    of j2wJp2: "JP2"
+    of j2wJpx: "JPX"
+  let size =
+    if info.output != J2kRect():
+      $info.output.width & " x " & $info.output.height & " pixels"
+    elif info.image.width > 0 and info.image.height > 0:
+      let units = if info.pixelSpacing > 1: " reference-grid points" else: " pixels"
+      $info.image.width & " x " & $info.image.height & units
+    else:
+      "unknown size"
+  let count = info.outputChannels.len
+  let channels =
+    if count == 0:
+      "unknown channels"
+    elif info.storedChannels > 0:
+      (if count == 4: "RGBA" else: "RGB") & " of 8 bits"
+    else:
+      let depth = info.outputChannels[0].depth
+      let unit = if count == 1: " channel of " else: " channels of "
+      let bits =
+        if info.outputChannels.allIt(it.depth == depth):
+          $depth & (if depth == 1: " bit" else: " bits")
+        else:
+          "mixed depths"
+      $count & unit & bits
+  let colour =
+    if info.colourSpaces.len == 0:
+      j2cUnknown
+    else:
+      info.colourSpaces[0].kind
+  let name =
+    case colour
+    of j2cUnknown: "unknown colour space"
+    of j2cSrgb: "sRGB"
+    of j2cGrey: "greyscale"
+    of j2cSycc: "sYCC"
+    of j2cIcc: "ICC profile"
+  # sRGB, a profile's colours and unknown ones are passed on, so they still describe the pixels.
+  let origin =
+    if info.storedChannels > 0 and colour in {j2cGrey, j2cSycc}: "from " else: ""
+  result = wrapper & ", " & size & ", " & channels & ", " & origin & name
 
 func limitInForce*(value, defaultLimit: int64): int64 {.inline, raises: [].} =
   ## The limit in force for one options field. Zero means `defaultLimit`.

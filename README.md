@@ -27,29 +27,20 @@ Nim 2.4.2 or newer.
 ```nim
 import nimJPEG2000io
 
-let data = readFile("photo.jp2")
-let options = J2kOptions(pixels: j2pRgb8)
-let peek = peekJ2k(data.toOpenArrayByte(0, data.high), options) # reads the headers only
-
-var pixels = newSeq[byte](outputSize(peek.info, options))
-let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels, options)
-if picture.written == 0:
-  quit picture.describe # no picture
+var image: J2kImage
+let picture = readJ2kFile("photo.jp2", image, J2kOptions(pixels: j2pRgb8))
 if not picture.ok:
-  echo "Only part of the picture: ", picture.describe
-elif picture.info.incomplete:
-  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
-
-let size = picture.info.output
-echo size.width, " x ", size.height
-# tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43
+  echo picture.describe
+if picture.written > 0:
+  echo image.width, " x ", image.height, ", ", image.pixels.len, " bytes" # 61 x 43, 7869 bytes
 ```
 
 Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor with AVX2
 (most Intel since 2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
 
-Each pixel in the example has three bytes in red, green, blue order. Use `j2pRgba8` for a
-fourth byte of opacity or `j2pStored` for the file's samples. [Decode a picture](docs/guide/decode.md#pixels-to-show).
+`image.pixels` holds three bytes per pixel in red, green, blue order. Use `j2pRgba8` for a
+fourth byte of straight opacity or `j2pStored` for the file's samples and opacity layout.
+[Decode a picture](docs/guide/decode.md#pixels-to-show).
 
 ## What is decoded
 
@@ -68,8 +59,8 @@ fourth byte of opacity or `j2pStored` for the file's samples. [Decode a picture]
   termination and segmentation symbols, alone or together.
 - Regions of interest (RGN, the Maxshift method), of the whole picture, one component or one tile. They come out
   like the rest of the picture.
-- Components at different spacings, as colour at half size (4:2:0, 4:2:2): each sample is repeated over its
-  pixels. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
+- Components at different spacings, as colour at half size (4:2:0, 4:2:2). Stored output repeats
+  each sample over its pixels. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
 - Palettes, components mapped to channels, colours in another order than R, G, B, and opacity, straight or
   premultiplied. With stored output, `info.channels` says [which is which](docs/guide/decode.md#which-channel-is-which).

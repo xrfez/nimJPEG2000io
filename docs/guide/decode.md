@@ -2,8 +2,32 @@
 
 ## Pixels to show
 
+```nim
+import nimJPEG2000io
+
+var image: J2kImage
+let picture = readJ2kFile("photo.jp2", image, J2kOptions(pixels: j2pRgb8))
+if not picture.ok:
+  echo picture.describe
+if picture.written > 0:
+  echo image.width, " x ", image.height, ", ", image.pixels.len, " bytes" # 61 x 43, 7869 bytes
+```
+
+`image.width` and `image.height` describe the requested output. `image.pixels` keeps any partial
+picture. A failure with `written` zero clears the image. A successful empty region keeps its
+layout with zero pixel bytes. Reuse the same `image` when loading more pictures to reuse its storage.
+It keeps the storage of the largest one until you assign `J2kImage()`.
+Use `decodeJ2k(data, image, options)` when you already have the bytes, or `peekJ2kFile(path, options)`
+when you only need the headers. `echo picture.info` tells in one line what was read:
+`JP2, 61 x 43 pixels, RGB of 8 bits, sRGB`. These calls return a status and raise no exceptions.
+
 Request `j2pRgb8` for three bytes per pixel in red, green, blue order, or `j2pRgba8` for a
 fourth byte of straight opacity. The rows are tightly packed, from top to bottom.
+
+## Decode into your own buffer
+
+When you supply the output buffer, `peekJ2k` and `outputSize` give its size. The same options
+apply to either decode call.
 
 ```nim
 import nimJPEG2000io
@@ -40,7 +64,8 @@ a separate buffer for the stored pixels in the requested region and size. It cou
 
 ## What comes out
 
-With the default `j2pStored`, the output contains samples in the file's format.
+With the default `j2pStored`, the output contains samples in the file's format. `image.channels`
+counts channels per pixel. `picture.info.pixelStride` gives the byte count per pixel.
 
 The program reads `photo.jp2`, asks what it holds, and decodes it. The comments show what it prints when that
 is `tests/fixtures/rgb53.jp2`.
@@ -128,8 +153,8 @@ all to `2^depth - 1` for fully. It is usually the last channel, but look at `ind
 what it belongs to: 0 is the whole picture, and any other number up to 65534 the colour of that number alone.
 One channel can have several rows in `info.channels`, one for each colour it belongs to.
 
-The samples are those of the file, and nothing is blended. To show the picture over a background, with the
-opacity `a` as a number from 0 to 1:
+Stored output keeps the file's opacity samples and channel definitions. To show the picture over a
+background, scale the opacity `a` to a number from 0 to 1 and use the formula for its channel kind.
 
 - `j2chOpacity`: the colours are stored as they are. A pixel is `colour * a + background * (1 - a)`.
 - `j2chPremultipliedOpacity`: the colours are already multiplied by `a`. A pixel is
@@ -138,15 +163,14 @@ opacity `a` as a number from 0 to 1:
 ## Colour at half size
 
 Many files keep the colour at a coarser grid than the brightness: half as many samples across (4:2:2), or
-across and down (4:2:0). You still get a value of every channel in every pixel: a sample is repeated, unchanged,
-over the pixels it covers. Nothing is smoothed, so colour edges look blocky when you zoom in. A channel's
+across and down (4:2:0). In stored output each sample is repeated unchanged over the pixels it covers,
+so colour edges look blocky when you zoom in. A channel's
 `xRepeat` and `yRepeat` say over how many pixels across and down; both are 1 when each pixel has a sample of
 its own.
 
-To get a channel's stored samples alone, take the pixels whose position on the output grid is a multiple of
-both: `info.output.x` plus the column and `info.output.y` plus the row, not counted from the picture's corner.
-They are the samples of the file, and the pixels to their right and below
-repeat them.
+With `j2pStored`, take the pixels whose absolute output positions are multiples of the channel's
+repeat counts. Add the column to `info.output.x` and the row to `info.output.y` to get those positions.
+The pixels to their right and below repeat the stored samples.
 
 ```nim fragment
 let output = info.output
