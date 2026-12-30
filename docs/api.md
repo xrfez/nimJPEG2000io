@@ -499,10 +499,10 @@ J2kResult = object
   gaps*: seq[J2kRect] ## Where tiles were not written because they were missing, had invalid settings, or were
                       ## not reached before a stop or a limit. One rectangle per tile in raster order, in pixels
                       ## from the output's top left corner, clipped to the output. Each rectangle holds every
-                      ## pixel that shows a sample of that tile in any channel. Past a seam that is up to one pixel
-                      ## less than the widest repeat of a component, `xSpacing` / `pixelSpacing` across and
-                      ## `ySpacing` / `pixelSpacing` down. This holds in RGB and RGBA too, where the `xRepeat` and
-                      ## `yRepeat` of `outputChannels` are 1.
+                      ## pixel that shows a sample of that tile in any channel. A component repeats its samples
+                      ## `xSpacing` / `pixelSpacing` times across and `ySpacing` / `pixelSpacing` times down. A
+                      ## rectangle can run past the tile's edge by up to the largest of these repeats less one.
+                      ## This holds in RGB and RGBA too, where the `xRepeat` and `yRepeat` of `outputChannels` are 1.
                       ## Rectangles of neighbouring tiles can overlap, and one at the picture's edge can begin
                       ## before its tile.
                       ## Tiles without pixels in the output are left out. The list is empty when all tiles were

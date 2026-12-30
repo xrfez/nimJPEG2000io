@@ -34,8 +34,9 @@ func gapBytes*(plan: Plan): int64 {.raises: [].} =
     result = count * sizeof(J2kRect)
 
 func gapWork(plan: Plan, channels: Channels): int64 =
-  ## At least what `missingRects` does: a unit for each channel, and one for each distinct spacing
-  ## of a tile along each axis. A complete decode pays it too, so the spacings are not counted.
+  ## A bound that grows as the work of `missingRects` does: a unit for each channel, and one for
+  ## each distinct spacing of a tile along each axis, which stands for both passes over them. A
+  ## complete decode pays it too, so the spacings are not counted.
   let count = plan.requestedTiles
   if count > 1:
     let
