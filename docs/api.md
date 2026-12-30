@@ -397,7 +397,7 @@ J2kColourKind = enum
   j2cCmyk, ## CMYK, EnumCS 12. Colours 1 to 4 are cyan, magenta, yellow and black;
             ## for stored output `J2kInfo.channels` tells which channel holds which.
             ## A sample of zero means no ink (T.801 Table M.25).
-  j2cLab                     ## CIELab, EnumCS 14.
+  j2cLab                     ## CIELab, EnumCS 14. See `J2kColourSpace.lab`.
 ```
 
 Colour space identified from the file's declaration. More kinds may be added.
@@ -412,6 +412,16 @@ J2kSpan = object
 
 A run of bytes in the caller's input, told by its place.
 
+### `J2kLab`
+
+```nim fragment
+J2kLab = object
+  rangeL*, offsetL*, rangeA*, offsetA*, rangeB*, offsetB*: uint32
+  illuminant*: uint32        ## The illuminant code, such as 0x00443530 for D50.
+```
+
+L*, a* and b* are `(sample - offset) * range / (2^depth - 1)`.
+
 ### `J2kColourSpace`
 
 ```nim fragment
@@ -425,6 +435,14 @@ J2kColourSpace = object
   iccProfile*: J2kSpan ## Where the embedded profile stands in the input bytes, including for a file call.
                        ## `offset` is from their first byte and `len` is the number of bytes, wholly within the
                        ## input. Read the span from the same input to get the profile. Zero length for another kind.
+  lab*: J2kLab ## CIELab parameters for the stored channels, also in component output. Zero for
+               ## other colours or when channel definitions could not be read.
+               ## With fewer than 28 parameter bytes, T.801 M.11.7.4.1 supplies ranges of 100, 170
+               ## and 200 and illuminant D50. The L* offset is zero. Each of a* and b* uses its
+               ## first colour definition (association 2 or 3). For unsigned depth `n`, their
+               ## offsets are `2^(n-1)` and `3 * 2^(n-3)` respectively. Missing and signed
+               ## channels have zero offsets. Larger defaults use the closest representable
+               ## value, `high(uint32)`. Fractional b* offsets round down to 0 at 1 bit and 1 at 2 bits.
 ```
 
 One declared colour specification (T.800 I.5.3.3).

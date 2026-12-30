@@ -17,8 +17,11 @@
 ## the pair, or without recording the work limit from the resolution read.
 ## The JPM refusal gives an unspecified feature without the JPM brand dispatch.
 ## `partTenHint` was seen to fail with the Part 10 bit refused without the bit of Rsiz.
+## Lab checks fail without EP propagation, the EnumCS and length checks, or the checks
+## for Lab and available channel definitions. The defaults fail without the colour,
+## signedness or saturation checks.
 
-import std/[assertions, importutils, os, strutils, tempfiles]
+import std/[assertions, importutils, options, os, strutils, tempfiles]
 import nimJPEG2000io
 import nimJPEG2000io as entry {.all.}
 import nimJPEG2000io/[budget, jp2]
@@ -160,10 +163,125 @@ proc colours() =
     }:
       let colr = box("colr", "\x01\x00\x00" & be(number, 4))
       let info = file(colr, brand = brand).expect(j2Ok).info
-      doAssert info.colourSpaces == @[
-        J2kColourSpace(kind: kind, enumCs: uint32(number))
-      ], brand & " EnumCS " & $number
+      let lab =
+        if kind == j2cLab:
+          J2kLab(rangeL: 100, rangeA: 170, rangeB: 200, illuminant: 0x00443530)
+        else:
+          J2kLab()
+      doAssert info.colourSpaces ==
+        @[J2kColourSpace(kind: kind, enumCs: uint32(number), lab: lab)],
+        brand & " EnumCS " & $number
   doAssert file("").expect(j2Ok).info.colourSpaces.len == 0
+
+func labColour(parameters = ""): string =
+  box("colr", "\x01\x00\x00" & be(14, 4) & parameters)
+
+func labDefaults(a, b: uint32): J2kLab =
+  J2kLab(
+    rangeL: 100,
+    rangeA: 170,
+    offsetA: a,
+    rangeB: 200,
+    offsetB: b,
+    illuminant: 0x00443530,
+  )
+
+proc labNumbers() =
+  const
+    Parameters =
+      be(101, 4) & be(4, 4) & be(171, 4) & be(80, 4) & be(201, 4) &
+      be(0xFFFF_FFFF'i64, 4) & be(0x4354_1D4C, 4)
+    Given = J2kLab(
+      rangeL: 101,
+      offsetL: 4,
+      rangeA: 171,
+      offsetA: 80,
+      rangeB: 201,
+      offsetB: high(uint32),
+      illuminant: 0x4354_1D4C,
+    )
+  let
+    start = siz(1, 9, @[Grey8, Grey8, Grey8])
+    stream = start.stream
+  for (payload, expected, label) in [
+    (Parameters, Given, "all seven numbers"),
+    (Parameters & "extra", Given, "trailing bytes"),
+    (Parameters[0 ..< 27], labDefaults(128, 96), "short EP field"),
+    (repeat('\0', 28), J2kLab(), "explicit zeros"),
+    ("", labDefaults(128, 96), "8-bit defaults"),
+  ]:
+    let info = file(labColour(payload), stream).expect(j2Ok).info
+    doAssert info.colourSpaces[0].lab == expected, label
+
+  let own = box("jplh", box("cgrp", labColour(Parameters)))
+  let jpx = file(GreyColour, stream, brand = "jpx ") & own
+  doAssert jpx.expect(j2Ok).info.colourSpaces[0].lab == Given, "JPX layer colour"
+  doAssert file(labColour(Parameters) & GreyColour, stream)
+    .expect(j2Ok).info.colourSpaces[0].kind == j2cGrey, "choice of colour boxes"
+  let other = box("colr", "\x01\x00\x00" & be(12, 4) & Parameters)
+  doAssert file(other, stream).expect(j2Ok).info.colourSpaces[0].lab == J2kLab(),
+    "parameters only apply to Lab"
+  var budget: Budget
+  discard initBudget(1_000_000, 1_000_000, 1_000_000, budget)
+  let data = file(other, stream).toBytes
+  var wrapper: Wrapper
+  doAssert unwrap(data, budget, wrapper) == j2Ok
+  doAssert wrapper.colour == Colour(kind: ckEnumerated, number: 12),
+    "non-Lab colour box carries no Lab parameters"
+  let layer = jpx.toBytes
+  doAssert unwrap(layer, budget, wrapper) == j2Ok
+  var
+    cursor: ColourCursor
+    spec: ColourSpec
+    done: bool
+  doAssert initColourCursor(layer, wrapper, cursor) == j2Ok
+  doAssert cursor.next(layer, budget, spec, done) == j2Ok and not done
+  doAssert spec.colour.lab == some(Given), "JPX colour cursor"
+
+  let refused = file(labColour(Parameters), stream, brand = "jpm ").expect(
+      j2UnsupportedFeature, j2fJpm
+    )
+  doAssert refused.info.colourSpaces[0].lab == J2kLab(), "refused before channels"
+  let cut = file(labColour(), start).expect(j2CutData)
+  doAssert cut.info.colourSpaces[0].lab == labDefaults(128, 96), "cut after SIZ"
+  let unread = file(labColour(Parameters), start[0 .. 4]).expect(j2CutData)
+  doAssert unread.info.colourSpaces[0].lab == J2kLab(), "cut before channels"
+  let invalid =
+    file(labColour(Parameters) & box("cdef", "\0\0"), stream).expect(j2BadBox)
+  doAssert invalid.info.colourSpaces[0].lab == J2kLab(), "unread channel definitions"
+
+proc labDepths() =
+  for (a, b, expected, label) in [
+    (15, 15, labDefaults(32768, 24576), "16-bit defaults"),
+    (0x87, 0x8F, labDefaults(0, 0), "signed defaults"),
+    (7, 15, labDefaults(128, 24576), "different channel depths"),
+    (31, 32, labDefaults(0x8000_0000'u32, 0xC000_0000'u32), "largest fitting offsets"),
+    (32, 33, labDefaults(high(uint32), high(uint32)), "offsets saturate at uint32"),
+    (0, 0, labDefaults(1, 0), "one-bit b* rounds down"),
+    (1, 1, labDefaults(2, 1), "two-bit b* rounds down"),
+    (2, 2, labDefaults(4, 3), "three-bit b* is integral"),
+  ]:
+    let stream =
+      siz(1, 9, @[char(a) & "\1\1", char(a) & "\1\1", char(b) & "\1\1"]).stream
+    let info = file(labColour(), stream).expect(j2Ok).info
+    doAssert info.colourSpaces[0].lab == expected, label
+
+  let palette = box("pclr", "\0\1\3\7\x0F\x87" & "\0\0\0\0")
+  let mapping = box("cmap", "\0\0\1\0" & "\0\0\1\1" & "\0\0\1\2")
+  let definitions =
+    box("cdef", "\0\3" & "\0\1\0\0\0\3" & "\0\0\0\2\0\2" & "\0\2\0\0\0\2")
+  let data = file(labColour() & palette & mapping & definitions)
+  doAssert data.expect(j2Ok).info.colourSpaces[0].lab == labDefaults(0, 24576),
+    "colour associations use palette precision and skip opacity"
+  let opts = J2kOptions(pixels: j2pComponents)
+  doAssert data.expect(j2Ok, options = opts).info.colourSpaces[0].lab ==
+    labDefaults(0, 24576), "component output keeps stored colour parameters"
+
+  let stream = siz(1, 9, @[Grey8, "\x0F\1\1", Grey8]).stream
+  let repeated = box("cdef", "\0\3" & "\0\1\0\0\0\2" & "\0\0\0\0\0\2" & "\0\2\0\0\0\3")
+  doAssert file(labColour() & repeated, stream, brand = "jpx ")
+    .expect(j2Ok).info.colourSpaces[0].lab == labDefaults(32768, 96),
+    "first JPX definition of a colour"
 
 proc paletteColumns() =
   # Two entries of three columns: 8 bits, 12 bits signed, 8 bits.
@@ -630,6 +748,8 @@ proc main*() =
   badRequests()
   prefixes()
   profiles()
+  labNumbers()
+  labDepths()
   colours()
   paletteColumns()
   channelLists()

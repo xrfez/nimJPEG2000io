@@ -9,6 +9,9 @@
   Update checks for `j2cUnknown` with either code. Add the new names or an `else`
   branch to exhaustive cases over `J2kColourKind`.
 
+- Peek and decode expose CIELab ranges, offsets and illuminant in `J2kColourSpace.lab`.
+  Each colour record counts 32 more bytes towards `maxBytes` on 64-bit builds.
+
 - Peek and decode results give capture and display density in `J2kInfo` when the file specifies them.
 - `j2pComponents` returns the codestream components, including palette entry numbers.
   `J2kInfo.pixels` identifies the layout in `outputChannels`. Add a `j2pComponents` branch

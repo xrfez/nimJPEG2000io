@@ -10,6 +10,7 @@
 ## 8 bits as it is: opacity 1 of 1 bit is 255. Skipping the final RGBA byte fails
 ## testSpans. Treating packed sYCC as RGB fails testSycc. Ignoring the ICC profile
 ## length or signature offset fails testIcc.
+## Treating CMYK as having three display colours fails testRefusals on the three-channel layout.
 
 import std/[assertions, math, os, strutils]
 import nimJPEG2000io
@@ -365,6 +366,7 @@ proc testRefusals() =
 
   refused(layout([8, 8, 8], kind = j2cUnknown), "Unrecognised enumerated colour space")
   refused(layout([8, 8, 8, 8], kind = j2cCmyk), "CMYK")
+  refused(layout([8, 8, 8], kind = j2cCmyk), "CMYK with three colour channels")
   refused(layout([8, 8, 8], kind = j2cLab), "CIELab")
   var bare = layout([8, 8, 8, 8, 8])
   bare.wrapper = j2wCodestream

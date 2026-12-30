@@ -15,11 +15,11 @@ import
 
 export
   types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kPixels,
-  types.J2kWrapper, types.J2kColourKind, types.J2kSpan, types.J2kColourSpace,
-  types.J2kComponent, types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel,
-  types.J2kDensity, types.J2kInfo, types.J2kResult, types.DefaultMaxWidth,
-  types.DefaultMaxHeight, types.DefaultMaxSamples, types.DefaultMaxBytes,
-  types.DefaultMaxWork, types.ok, types.describe, types.`$`
+  types.J2kWrapper, types.J2kColourKind, types.J2kSpan, types.J2kLab,
+  types.J2kColourSpace, types.J2kComponent, types.J2kChannelKind, types.J2kChannel,
+  types.J2kOutputChannel, types.J2kDensity, types.J2kInfo, types.J2kResult,
+  types.DefaultMaxWidth, types.DefaultMaxHeight, types.DefaultMaxSamples,
+  types.DefaultMaxBytes, types.DefaultMaxWork, types.ok, types.describe, types.`$`
 
 const
   # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
@@ -185,12 +185,37 @@ proc readMain(made: var Prepared, data: openArray[byte], r: var J2kResult) =
     r.info.mainLevels = made.styles.main.cod.coding.levels
     r.info.mainLayers = int64(made.styles.main.cod.packets.layers)
 
+func labDefaults(channels: Channels): J2kLab =
+  # T.801 M.11.7.4.1. If JPX gives a colour to several channels, its first definition wins.
+  result = J2kLab(rangeL: 100, rangeA: 170, rangeB: 200, illuminant: 0x00443530)
+  for i in countdown(channels.definitions.high, 0):
+    let definition = channels.definitions[i]
+    if definition.kind == j2chColour:
+      let
+        source = channels.sources[definition.index]
+        midpoint =
+          if source.signed:
+            0'u64
+          else:
+            1'u64 shl (source.depth - 1)
+      case definition.association
+      of 2:
+        result.offsetA = uint32(min(midpoint, uint64(high(uint32))))
+      of 3:
+        result.offsetB = uint32(min((3 * midpoint) shr 2, uint64(high(uint32))))
+      else:
+        discard
+
 proc tellChannels(
     made: var Prepared, data: openArray[byte], pixels: J2kPixels, r: var J2kResult
 ) =
   ## Lists the channels. Their charge goes over to `r.info` with them.
   let before = made.budget.memoryUsed
   r.note readChannels(data, made.wrapper, made.canvas, made.budget, made.channels)
+  for space in r.info.colourSpaces.mitems:
+    if space.kind == j2cLab and made.channels.definitions.len > 0:
+      let lab = made.wrapper.colour.lab
+      space.lab = if lab.isSome: lab.get else: made.channels.labDefaults
   for source in made.channels.sources:
     if source.column != NoColumn:
       r.info.paletteEntries = made.channels.palette.entries
