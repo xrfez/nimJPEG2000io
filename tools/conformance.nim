@@ -15,7 +15,7 @@
 ## decoder workspace plus 256 MiB each for the stream, output, and one reference.
 ## Process and allocator overhead are outside these bounds.
 
-import std/[algorithm, monotimes, os, osproc, streams, strutils, times]
+import std/[algorithm, monotimes, os, osproc, strutils, times]
 import nimJPEG2000io
 
 type
@@ -249,8 +249,9 @@ proc run(
   )
   defer:
     child.close()
-  result.output = child.outputStream.readAll().strip()
-  result.code = child.waitForExit()
+  # Not `readAll`: on Windows it ends at the first short read of a pipe.
+  let (lines, code) = child.readLines()
+  result = (lines.join("\n").strip(), code)
 
 proc referencePath(dir, name: string, component, reduce: int): string =
   let stem = dir / BaselineDir / ("c1" & name)

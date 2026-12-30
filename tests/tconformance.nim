@@ -12,6 +12,7 @@
 ## Seen to fail with the thirteen-stream list restored, the first command unchained,
 ## file links excluded from the missing check or table, and the duplicate policy omitted.
 ## Seen to fail with a dangling stream link admitted or the POSIX shell wording removed.
+## Seen to fail on Windows (under wine) with the tool read by `readAll`: one line of seven.
 
 import std/[assertions, tempfiles]
 when defined(posix):

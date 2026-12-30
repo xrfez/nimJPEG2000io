@@ -14,8 +14,7 @@
 ## of fparts: now it is named `ended before its last seed`, as its progress file does not end with
 ## `all seeds done`.
 
-import
-  std/[algorithm, assertions, monotimes, os, osproc, sequtils, streams, strutils, times]
+import std/[algorithm, assertions, monotimes, os, osproc, sequtils, strutils, times]
 
 const
   Root = currentSourcePath().parentDir.parentDir
@@ -116,7 +115,9 @@ proc runSeeds(target: ptr Target) =
   target.overtime = getMonoTime() - started >= initDuration(seconds = SeedSeconds)
   # Read to the end: a killed program may still be going when waitForExit returns (on Windows),
   # and its output ends only when it is gone.
-  target.output = process.outputStream.readAll
+  # Not `readAll`: on Windows it ends at the first short read of a pipe.
+  for line in process.lines(keepNewLines = true):
+    target.output.add line
   process.close()
   let file = target.folder / ProgressName
   if fileExists(file):
