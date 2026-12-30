@@ -38,8 +38,8 @@ if picture.written == 0:
   quit picture.describe # no picture
 if not picture.ok:
   echo "Only part of the picture: ", picture.describe
-if picture.info.incomplete:
-  echo "Some tiles have fewer packet bytes than expected"
+elif picture.info.incomplete:
+  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
 
 let size = picture.info.output
 echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"

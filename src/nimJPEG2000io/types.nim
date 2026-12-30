@@ -271,7 +271,7 @@ type
       ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
       ## overrun the last part can look the same as a shortened tile. A peek reads no packets,
       ## so its false value says nothing about them. Each decode reports this anew, even with a
-      ## reused decoder.
+      ## reused decoder, and leaves it false when it wrote no picture.
 
   J2kResult* = object ## Reports the outcome and the image information obtained.
     status*: J2kStatus

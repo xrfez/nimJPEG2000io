@@ -146,7 +146,12 @@ proc checkDecode(
     b[i] = 0x5A
   let r = used.decodeInto(file, limited, stopAt, a)
   let again = fresh.decodeInto(file, limited, stopAt, b)
-  doAssert r == again and r.info == peek.info
+  doAssert r == again
+  # Only a decode reads packets, so only it can tell that a tile was shortened.
+  var info = r.info
+  info.incomplete = false
+  doAssert info == peek.info and not peek.info.incomplete
+  doAssert not r.info.incomplete or r.written > 0, "incomplete without a picture"
   doAssert r.written == 0 or r.written == size
   for i in 0 ..< a.len:
     if i < r.written:

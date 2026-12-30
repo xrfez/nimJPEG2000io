@@ -307,11 +307,12 @@ proc decodeJ2k*(
     else:
       var
         emitted = false
+        incomplete = false
         feature = j2fUnspecified
       let status = decoder.work.decodeTiles(
         data, made.canvas, made.styles, made.index, made.plan, made.format,
         made.channels, made.badTiles, options.stop, made.budget, dst, emitted,
-        result.info.incomplete, feature,
+        incomplete, feature,
       )
       if status in TileFaults:
         # What the headers told comes first.
@@ -321,6 +322,8 @@ proc decodeJ2k*(
       if emitted:
         # Not more than `dst` holds, so it fits an int.
         result.written = int(made.format.totalBytes)
+        # It describes a picture, so it stays false without one.
+        result.info.incomplete = incomplete
 
 proc decodeJ2k*(
     data: openArray[byte], dst: var openArray[byte], options = J2kOptions()

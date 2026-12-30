@@ -15,7 +15,7 @@
 ## `stopsBetweenTiles` and `workBetweenTiles` fail for the tiles of spaced channels.
 ## `memoryLimits` was seen to fail with the planes of a tile not given back.
 ## `shortenedTile` failed when a shortened JP2 was still reported as cut and when the EOC
-## requirement was removed.
+## requirement was removed, and when `incomplete` was told for a decode that wrote nothing.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -553,6 +553,14 @@ proc shortenedTile() =
   let withEoc = decoder.decode(toEoc)
   doAssert withEoc.r.ok and withEoc.r.info.incomplete, "short Psot zero with EOC"
   doAssert withEoc.pixels == withoutEoc.pixels
+  # The packets are read, but no pixel is written.
+  let work = least(
+    proc(limit: int64): bool =
+      toEoc.decode(J2kOptions(maxWork: limit)).r.ok
+  )
+  let ended = decoder.decode(toEoc, J2kOptions(maxWork: work - 1))
+  doAssert ended.r.status == j2LimitReached and not ended.r.info.incomplete,
+    "incomplete without a picture: " & ended.r.describe
 
 proc prefixesOfTiles() =
   ## Every prefix of a file of six tiles: the tiles before the cut are there, that at the cut has
