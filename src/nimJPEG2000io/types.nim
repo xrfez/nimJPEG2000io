@@ -50,6 +50,7 @@ type
     j2fPart2AnnexK = "non-linear point transforms (JPEG 2000 Part 2, Annex K)"
     j2fPart2AnnexL = "regions of interest by scaling (JPEG 2000 Part 2, Annex L)"
     j2fMotionJpeg2000 = "Motion JPEG 2000 (Part 3)"
+    j2fDisplayChannels = "this colour or opacity layout for RGB or RGBA output"
 
   J2kRect* = object ## Half-open rectangle expressed as a top-left position and size.
     x*, y*, width*, height*: int64
