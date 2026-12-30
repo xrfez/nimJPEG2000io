@@ -6,7 +6,7 @@
 |---|---|
 | write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
 | decode Part 2 coding extensions, Motion JPEG 2000, High-throughput JPEG 2000 or [JPX outside the supported subset](../README.md#what-is-refused) | Use a decoder that supports the file's features. |
-| show CMYK, Lab or an unsupported colour or opacity layout as RGB or RGBA (`j2fDisplayChannels`), or apply an ICC profile | Ask for `j2pStored`. Use `info.colourSpaces` and convert the samples with colour management when needed. |
+| show CMYK, Lab or an unsupported colour or opacity layout as RGB or RGBA (`j2fDisplayChannels`), or apply an ICC profile | Ask for `j2pStored`. Check `info.colourSpaces` for `j2cCmyk`, `j2cLab` or an ICC profile, and convert the samples with colour management when needed. |
 | blend a picture with opacity over a background | The opacity is a channel of its own: [blend it yourself](guide/decode.md#opacity). |
 | decode directly from a stream | Read the stream into memory and pass the bytes to `decodeJ2k`. For a regular file, use `readJ2kFile` to decode or `peekJ2kFile` to inspect its headers. |
 | give you XML or UUID boxes | Read those boxes with another program. |

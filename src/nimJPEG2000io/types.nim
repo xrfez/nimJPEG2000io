@@ -174,12 +174,17 @@ type
     j2wJpx ## 'jpx ' is, and 'jp2 ' is not.
 
   J2kColourKind* = enum
-    ## Colour space identified from the file's declaration.
-    j2cUnknown ## A number that T.800 does not define: see enumCs.
+    ## Colour space identified from the file's declaration. More kinds may be added.
+    ## Use an `else` branch in a case over this enum.
+    j2cUnknown ## An unrecognised enumerated colour space. See `enumCs`.
     j2cSrgb ## sRGB, EnumCS 16.
     j2cGrey ## Greyscale with the tone curve of sRGB, EnumCS 17.
     j2cSycc ## sYCC, EnumCS 18: luminance and two colour differences from sRGB.
     j2cIcc ## What iccProfile points to.
+    j2cCmyk
+      ## CMYK, EnumCS 12. Cyan, magenta, yellow and black in that order.
+      ## A sample of zero means no ink (T.801 Table M.25).
+    j2cLab ## CIELab, EnumCS 14.
 
   J2kSpan* = object ## A run of bytes in the caller's input, told by its place.
     offset*, len*: int64
@@ -423,6 +428,8 @@ func `$`*(info: J2kInfo): string {.raises: [].} =
     of j2cGrey: "greyscale"
     of j2cSycc: "sYCC"
     of j2cIcc: "ICC profile"
+    of j2cCmyk: "CMYK"
+    of j2cLab: "CIELab"
   # sRGB, a profile's colours and unknown ones are passed on, so they still describe the pixels.
   let origin =
     if info.pixels in {j2pRgb8, j2pRgba8} and colour in {j2cGrey, j2cSycc}:

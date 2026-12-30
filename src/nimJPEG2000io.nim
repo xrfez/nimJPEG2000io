@@ -114,6 +114,8 @@ proc tellColour(colour: Colour, budget: var Budget, info: var J2kInfo): J2kStatu
           j2cIcc
         else:
           case colour.number
+          of 12: j2cCmyk
+          of 14: j2cLab
           of 16: j2cSrgb
           of 17: j2cGrey
           of 18: j2cSycc

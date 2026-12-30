@@ -152,9 +152,15 @@ proc profiles() =
   doAssert none.info.colourSpaces.len == 0
 
 proc colours() =
-  for (number, kind) in {16: j2cSrgb, 17: j2cGrey, 18: j2cSycc, 12: j2cUnknown}:
-    let info = file(box("colr", "\x01\x00\x00" & be(number, 4))).peek.info
-    doAssert info.colourSpaces == @[J2kColourSpace(kind: kind, enumCs: uint32(number))]
+  for brand in ["jp2 ", "jpx "]:
+    for (number, kind) in {
+      12: j2cCmyk, 14: j2cLab, 16: j2cSrgb, 17: j2cGrey, 18: j2cSycc, 999: j2cUnknown
+    }:
+      let colr = box("colr", "\x01\x00\x00" & be(number, 4))
+      let info = file(colr, brand = brand).expect(j2Ok).info
+      doAssert info.colourSpaces == @[
+        J2kColourSpace(kind: kind, enumCs: uint32(number))
+      ], brand & " EnumCS " & $number
   doAssert file("").expect(j2Ok).info.colourSpaces.len == 0
 
 proc paletteColumns() =

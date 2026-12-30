@@ -363,10 +363,9 @@ proc testRefusals() =
       var dst: seq[byte] = @[]
       doAssert convertDisplay(plan, [], dst, 0) == j2InvalidRequest
 
-  for number in [12'u32, 14, 999]:
-    var info = layout([8, 8, 8], kind = j2cUnknown)
-    info.colourSpaces[0].enumCs = number
-    refused(info, "Unrecognised enumerated colour space")
+  refused(layout([8, 8, 8], kind = j2cUnknown), "Unrecognised enumerated colour space")
+  refused(layout([8, 8, 8, 8], kind = j2cCmyk), "CMYK")
+  refused(layout([8, 8, 8], kind = j2cLab), "CIELab")
   var bare = layout([8, 8, 8, 8, 8])
   bare.wrapper = j2wCodestream
   bare.colourSpaces.setLen(0)

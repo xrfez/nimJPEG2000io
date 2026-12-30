@@ -88,7 +88,8 @@ Check the status for damage within tiles that were written. See
 Every coding feature of Part 1 is decoded; no refusal names one.
 The decoder refuses Part 2 coding extensions, Motion JPEG 2000 (Part 3),
 High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
-Some colour and opacity layouts are refused for RGB or RGBA output (`j2fDisplayChannels`).
+Peek and decode identify CMYK and CIELab in `info.colourSpaces`. RGB and RGBA requests
+for these colours or other unsupported layouts report `j2fDisplayChannels`.
 Use `j2pStored` to read their samples.
 
 `peekJ2k` tells of unsupported features in the headers, by name where it knows one. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
