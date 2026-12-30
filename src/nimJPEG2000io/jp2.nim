@@ -2,6 +2,7 @@
 ## plain one, and records what the header boxes say about the picture. Spans are byte ranges
 ## within the caller's buffer.
 
+import std/options
 import ./[boxes, budget, jpx, source, types]
 
 const
@@ -49,6 +50,7 @@ type
       ## The file's own number of an enumerated colour space: 16 sRGB, 17 grey, 18 sYCC.
       ## T.801 Table M.25 defines others, such as 12 for CMYK. Any number is passed on as it is.
     profile*: Span ## The ICC profile, unchecked.
+    lab*: Option[J2kLab] ## All seven EP fields of EnumCS 14, if present.
 
   ColourSpec* = object
     ## One colour box of the picture, as a walk over all of them gives it.
@@ -227,12 +229,23 @@ proc profileColourSpace*(data: openArray[byte], profile: Span): uint32 {.raises:
       reader.skip(16) == j2Ok:
     discard reader.readU32(data, result)
 
+proc readLab(reader: var Cursor, data: openArray[byte]): J2kLab =
+  ## T.801 M.11.7.4.1. The caller checked that all seven words fit.
+  discard reader.readU32(data, result.rangeL)
+  discard reader.readU32(data, result.offsetL)
+  discard reader.readU32(data, result.rangeA)
+  discard reader.readU32(data, result.offsetA)
+  discard reader.readU32(data, result.rangeB)
+  discard reader.readU32(data, result.offsetB)
+  discard reader.readU32(data, result.illuminant)
+
 proc readColour(
     data: openArray[byte], content: Span, anyProfile: bool, spec: var ColourSpec
 ): J2kStatus {.raises: [].} =
   ## Reads the content of a whole colr box anew into `spec`. One with an unknown method gives
   ## the method alone, whatever else it holds (T.800 Table I.9). Method 3 is known only with
-  ## `anyProfile`. A box too short for its fields is `j2BadBox`, and gives no colour.
+  ## `anyProfile`. A box too short for its required fields is `j2BadBox`, and gives no
+  ## colour. A short CIELab parameter field counts as absent.
   var reader: Cursor
   spec = ColourSpec()
   discard initCursor(data, content.offset, content.len, reader)
@@ -251,6 +264,8 @@ proc readColour(
       result = reader.readU32(data, number)
       if result == j2Ok:
         spec.colour = Colour(kind: ckEnumerated, number: number)
+        if number == 14 and reader.remaining >= 28:
+          spec.colour.lab = some(reader.readLab(data))
     elif result == j2Ok and reader.remaining > 0:
       spec.colour = Colour(kind: ckProfile)
       result = reader.take(reader.remaining, spec.colour.profile)

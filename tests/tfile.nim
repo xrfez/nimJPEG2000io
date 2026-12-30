@@ -7,6 +7,7 @@
 ## the converted colours told as the file's, without "from", and with "1 bits".
 ## The named colour checks fail without the EnumCS mappings or summary names, or if CMYK
 ## and CIELab are treated as RGB during display planning.
+## The CIELab file and decoder checks fail when the EP values are left out of the result.
 
 import std/[algorithm, assertions, os, strutils, tempfiles]
 when defined(posix):
@@ -397,14 +398,56 @@ proc displaySummaries() =
 proc namedColours(folder: string, image: var J2kImage) =
   let path = folder / "colour.jp2"
   var decoder: J2kDecoder
-  for (fixture, number, kind, name) in [
-    ("rgb53alpha.jp2", 12'u32, j2cCmyk, "CMYK"), ("rgb53.jp2", 14'u32, j2cLab, "CIELab")
+  for (fixture, number, kind, lab, name) in [
+    (
+      "rgb53.jp2",
+      14'u32,
+      j2cLab,
+      J2kLab(
+        rangeL: 101,
+        offsetL: 1,
+        rangeA: 171,
+        offsetA: 2,
+        rangeB: 201,
+        offsetB: 3,
+        illuminant: 0x00443635,
+      ),
+      "CIELab with EP",
+    ),
+    (
+      "rgb53.jp2",
+      14'u32,
+      j2cLab,
+      J2kLab(
+        rangeL: 100,
+        rangeA: 170,
+        offsetA: 128,
+        rangeB: 200,
+        offsetB: 96,
+        illuminant: 0x00443530,
+      ),
+      "CIELab",
+    ),
+    ("rgb53alpha.jp2", 12'u32, j2cCmyk, J2kLab(), "CMYK"),
   ]:
     let original = readFile(Fixtures / fixture)
     var data = original
     let at = data.find("colr") + 10
     doAssert data[at - 6 .. at] == "\1\0\0\0\0\0\x10"
     data[at] = char(number)
+    if name == "CIELab with EP":
+      let header = data.find("jp2h") - 4
+      let colr = at - 14
+      let length = int(uint8(data[header + 3]))
+      doAssert data[header .. header + 2] == "\0\0\0" and
+        data[colr .. colr + 3] == be(15, 4)
+      data[header .. header + 3] = be(length + 28, 4)
+      data[colr .. colr + 3] = be(15 + 28, 4)
+      data.insert(
+        be(101, 4) & be(1, 4) & be(171, 4) & be(2, 4) & be(201, 4) & be(3, 4) &
+          be(0x00443635, 4),
+        at + 1,
+      )
     writeFile(path, data)
     template bytes(): untyped =
       data.toOpenArrayByte(0, data.high)
@@ -415,7 +458,9 @@ proc namedColours(folder: string, image: var J2kImage) =
       let label = name & " in " & $mode
       let colour = peek.info.colourSpaces[0]
       doAssert colour.kind == kind and colour.enumCs == number, label & ": wrong colour"
-      doAssert ($peek.info).endsWith(", " & name), label & ": wrong summary"
+      doAssert colour.lab == lab, label & ": wrong Lab parameters"
+      doAssert ($peek.info).endsWith(if kind == j2cLab: ", CIELab" else: ", CMYK"),
+        label & ": wrong summary"
       doAssert peekJ2kFile(path, options) == peek, label & ": file peek differs"
       let memory = precise(bytes, options)
       var dst = newSeq[byte](memory.pixels.len)

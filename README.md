@@ -92,7 +92,9 @@ Every coding feature of Part 1 is decoded; no refusal names one.
 The decoder refuses Part 2 coding extensions, Motion JPEG 2000 (Part 3),
 JPM documents (Part 6), three-dimensional JPEG 2000 (JP3D, Part 10),
 High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
-Peek and decode identify CMYK and CIELab in `info.colourSpaces`. RGB and RGBA requests
+Peek and decode identify CMYK and CIELab in `info.colourSpaces`. For CIELab,
+`info.colourSpaces[0].lab` gives the ranges, offsets and illuminant for interpreting
+the stored samples. RGB and RGBA requests
 for these colours or other unsupported layouts report `j2fDisplayChannels`.
 Use `j2pStored` to read their samples.
 

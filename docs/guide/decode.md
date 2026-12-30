@@ -74,6 +74,17 @@ With the default `j2pStored`, the output follows the file's channel mapping and 
 palette. `image.channels` counts channels per pixel. `picture.info.pixelStride` gives the byte
 count per pixel. `picture.info.pixels` identifies the layout described by `outputChannels`.
 
+For CIELab, `picture.info.colourSpaces[0].lab` gives the ranges, offsets and illuminant.
+In `picture.info.channels`, the `j2chColour` associations 1, 2 and 3 identify L\*, a\*
+and b\*. For each stored channel, use its depth from `outputChannels` and its range and
+offset from `lab` to calculate `(sample - offset) * range / (2^depth - 1)`. If the channel
+is `signed`, which is rare, it is `(sample - offset / 2) * range / (2^(depth - 1) - 1)`. Use
+floating-point arithmetic so that samples below the offset produce negative values.
+
+For example, with the unsigned 8-bit defaults, samples 255, 128 and 96 give
+L\* = `(255 - 0) * 100 / 255 = 100`, a\* = `(128 - 128) * 170 / 255 = 0`, and
+b\* = `(96 - 96) * 200 / 255 = 0`, with illuminant D50.
+
 The program reads `photo.jp2`, asks what it holds, and decodes it. The comments show what it prints when that
 is `tests/fixtures/rgb53.jp2`.
 
