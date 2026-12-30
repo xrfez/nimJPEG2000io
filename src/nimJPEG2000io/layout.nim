@@ -316,7 +316,7 @@ func plan*(
   ## Returns, in this order of precedence:
   ## - `j2BadHeader` for a canvas that `validate` refuses.
   ## - `j2InvalidRequest` for an empty or negative region, one outside the image, or a reduction
-  ##   outside 0 to 32.
+  ##   outside 0 to 32. Also for a negative `atLeast` or a positive one with nonzero `reduce`.
   ## - `j2LimitReached` for an image beyond `maxWidth` or `maxHeight` of `limits`.
   ##
   ## A region narrower or lower than `pixelSpacing` of the canvas times 2^reduce can hold no pixel:
@@ -328,7 +328,10 @@ func plan*(
   var wanted: Plan
   result = validate(canvas)
   if result == j2Ok:
-    result = locate(canvas, options, wanted)
+    if options.atLeast < 0 or (options.atLeast > 0 and options.reduce != 0):
+      result = j2InvalidRequest
+    else:
+      result = locate(canvas, options, wanted)
   if result == j2Ok:
     result = checkSides(canvas.image, limits)
     plan = wanted

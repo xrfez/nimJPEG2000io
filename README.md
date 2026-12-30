@@ -6,7 +6,8 @@ Decode JPEG 2000 scans, maps and images extracted from PDFs into pixels for your
 - Size, samples, decoder memory and work are limited by default; set your own limits for untrusted
   files. The decoder returns a status you can read with `describe`. See
   [decoding untrusted files](docs/guide/untrusted.md).
-- Decode a region or a smaller preview without first making the whole picture.
+- Decode a region, or a preview by its longer side with `atLeast`, without first making the whole
+  picture.
 - Whole-image decoding beat OpenJPEG on the measured lossless and lossy files with Nim's
   runtime checks enabled. See [the benchmark](#how-fast).
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Choose a preview with `J2kOptions.atLeast`, the minimum length of its longer side in pixels.
 - Load a file with `readJ2kFile`, inspect its headers with `peekJ2kFile`, or decode memory into a
   reusable `J2kImage`. `$` on `J2kInfo` gives a one-line picture summary.
 - Pictures whose packets change their order within a tile (POC) decode, with the change in the main header or in

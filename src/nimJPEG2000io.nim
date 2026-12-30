@@ -196,6 +196,70 @@ proc layOutPixels(made: var Prepared, info: var J2kInfo): J2kStatus =
 func outputBytes(made: Prepared, pixels: J2kPixels): int64 =
   if pixels == j2pStored: made.format.totalBytes else: made.display.bytes
 
+proc previewLevels(
+    made: var Prepared,
+    plan: Plan,
+    onlyTile: bool,
+    levels: var int,
+    questions: var Questions,
+): J2kStatus =
+  # Use the same tile set and coding overrides as the explicit-reduction checks.
+  result = j2Ok
+  for tile in plan.touched:
+    result = questions.askWhenDue(made.budget)
+    if result == j2Ok:
+      result = made.budget.charge(costWork, 1)
+    if result != j2Ok:
+      return
+    if onlyTile or made.index.usableParts(tile) > 0:
+      for component in 0 ..< made.canvas.components.len:
+        var style: Style
+        let status =
+          resolve(made.styles, uint16(tile), uint16(component), made.budget, style)
+        case status
+        of j2Ok:
+          levels = min(levels, int(style.coding.levels))
+        of j2BadHeader:
+          break # The ordinary tile check reports the damage.
+        else:
+          result = status
+          return
+
+proc planPreview(made: var Prepared, options: J2kOptions, info: J2kInfo): J2kStatus =
+  var
+    exact = options
+    checked: TileRange
+    levels: int
+    questions = initQuestions(options.stop, made.budget)
+  exact.atLeast = 0
+  let onlyTile = info.tilesAcross == 1 and info.tilesDown == 1
+  result = j2Ok
+  for reduce in 1 .. int(info.mainLevels):
+    exact.reduce = reduce
+    var candidate: Plan
+    result = made.budget.charge(costWork, made.canvas.components.len)
+    if result == j2Ok:
+      result = plan(made.canvas, exact, made.limits, candidate)
+    if result != j2Ok:
+      return
+    let
+      size = candidate.output
+      width = size.x1 - size.x0
+      height = size.y1 - size.y0
+    # The longer side of a thin region can still be long enough when no pixel is left.
+    if max(width, height) < options.atLeast or min(width, height) == 0:
+      break
+    # Subsampled components may use a different set of tiles at each reduction.
+    if candidate.tiles != checked:
+      levels = MaxDecompositionLevels
+      result = made.previewLevels(candidate, onlyTile, levels, questions)
+      if result != j2Ok:
+        return
+      checked = candidate.tiles
+    # A coarser reduction can miss the tile that refuses this one, so the search goes on.
+    if reduce <= levels:
+      made.plan = candidate
+
 proc planRequest(
     made: var Prepared,
     data: openArray[byte],
@@ -210,6 +274,8 @@ proc planRequest(
   var feature: J2kFeature
   r.note made.tellChannels(data, r.info)
   r.note plan(made.canvas, options, made.limits, made.plan)
+  if r.ok and options.atLeast > 0 and r.info.paletteEntries == 0:
+    r.note made.planPreview(options, r.info)
   let request = made.plan
     # The tiles are asked for this one, also when no pixels come of it.
   var standing = j2Ok
@@ -575,17 +641,17 @@ func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
 func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
   ## Returns the bytes that a decode with `options` writes: rows from top to bottom without
   ## padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored
-  ## pixel. The peek may have used a different region, reduction, format, callback or resource
-  ## limits. To size stored pixels from a successful RGB or RGBA peek, peek again with
-  ## `j2pStored`. This call returns 0 when the stored layout is unavailable.
+  ## pixel. Without `atLeast`, the peek may have used a different region, reduction, format,
+  ## callback or resource limits. With `atLeast`, use the info from a peek with the same
+  ## `atLeast` and `region`. To size stored pixels from a successful RGB or RGBA peek, peek
+  ## again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
   ##
   ## Returns 0 when no pixels would come of it: the region or reduction is not valid for the
   ## picture or holds no pixel, a limit is negative, the picture passes `maxWidth`,
   ## `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives
-  ## `j2LimitReached`), or the peek did not get as far as the channels.
-  ## Whether the picture is decoded at all is not judged here: one that a peek refuses for a
-  ## feature has a size too. Nor are tiles or components with fewer levels than
-  ## `info.mainLevels`: a peek with the same options tells.
+  ## `j2LimitReached`), or the peek did not get as far as the channels. Even a refused picture
+  ## can have a size. With explicit `reduce`, peek with the same options to check tiles or
+  ## components with fewer levels than `info.mainLevels`.
   var
     limits: J2kLimits
     budget: Budget
@@ -605,6 +671,8 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
     # The plan knows no levels. More than a header can give are no picture's.
     if info.mainLevels > MaxDecompositionLevels or options.reduce > info.mainLevels:
       status = j2InvalidRequest
+    elif options.atLeast > 0:
+      request.output = Rect(x1: info.output.width, y1: info.output.height)
   if status == j2Ok and options.pixels != j2pStored:
     if info.outputChannels.len > 0 and info.storedChannels >= 0 and
         info.outputChannels.allIt(sampleBytes(it.depth) > 0):
