@@ -2,7 +2,8 @@
 ##
 ##   nim c -d:release -r tools/conformance.nim <folder>
 ##
-## Git populates a missing or empty corpus folder and resumes its own unfinished fetch.
+## Git fills a missing or empty corpus folder by renaming a finished sibling checkout
+## into place. A leftover partial folder is named and refused; nothing there is deleted.
 ## Each decode runs in its own process. Peak live image buffers are bounded by 3 GiB of
 ## decoder workspace plus 256 MiB each for the stream, output, and one reference. Git and
 ## process/allocator overhead are outside these bounds.
@@ -19,6 +20,13 @@ type
     bytes: int
     data: seq[byte]
 
+  # Child exit codes. `passed` outside the 23 also means not decoded or not judged.
+  # `refused` is allowed unless the stream is in Expected.
+  Verdict = enum
+    passed = 0
+    failed = 1
+    refused = 2
+
 const
   MaxBytes = 3'i64 shl 30
   BufferLimit = 256'i64 shl 20
@@ -27,7 +35,8 @@ const
     "p0_10", "p0_11", "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_02",
     "p1_03", "p1_04", "p1_05", "p1_06", "p1_07",
   ]
-  Expected = ["p0_01", "p0_09", "p0_10", "p0_14", "p0_16", "p1_04"]
+  # Streams that pass today. Add a name when another starts to pass.
+  Expected = ["p0_01", "p0_04", "p0_09", "p0_10", "p0_14", "p0_16", "p1_04"]
   Tolerances = block:
     let components = [
       # T.803 Table C.6
@@ -190,8 +199,14 @@ proc compare(
     for col in 0 ..< limit.width:
       let
         offset = int(start + col * channel.xRepeat * info.pixelStride)
+        # Stored width, sign from its top bit: masking to depth would hide a high bit.
         actual = sample(
-          pixels, offset, int(channel.bytes), int(channel.depth), channel.signed, true
+          pixels,
+          offset,
+          int(channel.bytes),
+          int(channel.bytes) * 8,
+          channel.signed,
+          true,
         )
         wanted = sample(
           reference.data,
@@ -229,9 +244,9 @@ proc referencePath(dir, name: string, component, reduce: int): string =
 
 proc judge(
     dir, name: string, index, reduce: int, pixels: openArray[byte], info: J2kInfo
-): tuple[status: string, code: int] =
+): tuple[status: string, code: Verdict] =
   if info.outputChannels.len < Tolerances[index].len:
-    result = ("fail: missing output components", 1)
+    result = ("fail: missing output components", failed)
   else:
     var metrics = ""
     for component, limit in Tolerances[index]:
@@ -239,28 +254,28 @@ proc judge(
         let pgx = readPgx(referencePath(dir, name, component, reduce))
         let (peak, mse) = compare(pixels, info, component, pgx, limit)
         if not within(peak, mse, limit):
-          result.code = 1
+          result.code = failed
         metrics.add " | c" & $component & " peak " & $peak & "/" & $limit.peak & " MSE " &
           $mse & "/" & $limit.mse
       except CatchableError as error:
-        result.code = 1
+        result.code = failed
         metrics.add " | c" & $component & " " & error.msg
-    result.status = (if result.code == 0: "pass" else: "fail") & metrics
+    result.status = (if result.code == passed: "pass" else: "fail") & metrics
 
-func decodeStatus(r: J2kResult, index: int): tuple[status: string, code: int] =
+func decodeStatus(r: J2kResult, index: int): tuple[status: string, code: Verdict] =
   if r.status == j2UnsupportedFeature:
-    ("refused: " & $r.feature, 2)
+    ("refused: " & $r.feature, refused)
   elif index < 0:
-    (r.describe, 0)
+    (r.describe, passed)
   else:
-    ("fail: " & r.describe, 1)
+    ("fail: " & r.describe, failed)
 
 proc outputBuffer(size: int): seq[byte] =
   if size <= 0 or size.int64 > BufferLimit:
     raise newException(IOError, "output is empty or exceeds the output buffer limit")
   result = newSeq[byte](size)
 
-proc checkPicture(dir, file: string, index: int): tuple[status: string, code: int] =
+proc checkPicture(dir, file: string, index: int): tuple[status: string, code: Verdict] =
   let source = open(file)
   defer:
     source.close()
@@ -283,27 +298,32 @@ proc checkPicture(dir, file: string, index: int): tuple[status: string, code: in
     if not decoded.ok:
       result = decodeStatus(decoded, index)
     elif index < 0:
-      result = ("decoded", 0)
+      result = ("decoded", passed)
     else:
       result =
         judge(dir, StreamNames[index], index, options.reduce, pixels, decoded.info)
 
-proc row(dir, name, file: string, index: int): int =
+proc row(dir, name, file: string, index: int): Verdict =
   let started = getMonoTime()
   var status = ""
   try:
     if file.len == 0:
-      (status, result) = ("fail: missing stream", 1)
+      status = "fail: missing stream"
+      result = failed
     else:
-      (status, result) = run(getAppFilename(), "", ["--decode", dir, file])
-      if result notin {0, 1, 2} or status.len == 0:
-        status = "fail: decoder child exited with code " & $result
-        result = 1
-      elif result == 2 and name in Expected:
-        status.add " (expected pass)"
-        result = 1
+      let ran = run(getAppFilename(), "", ["--decode", dir, file])
+      status = ran.output
+      if ran.code notin {ord(passed), ord(failed), ord(refused)} or status.len == 0:
+        status = "fail: decoder child exited with code " & $ran.code
+        result = failed
+      else:
+        result = Verdict(ran.code)
+        if result == refused and name in Expected:
+          status.add " (expected pass)"
+          result = failed
   except CatchableError as error:
-    (status, result) = ("fail: " & error.msg, 1)
+    status = "fail: " & error.msg
+    result = failed
   let time =
     if index < 0:
       " | " & $(getMonoTime() - started).inMilliseconds & " ms"
@@ -312,7 +332,7 @@ proc row(dir, name, file: string, index: int): int =
   echo name, " | ", status.replace('\r', ' ').replace('\n', ' '), time
 
 proc table(dir: string): int =
-  var passed = 0
+  var passes = 0
   try:
     prepareCorpus(dir)
     echo "Copyright notice: ", dir / InputDir / "COPYRIGHT"
@@ -329,20 +349,20 @@ proc table(dir: string): int =
           file = path
           break
       case row(dir, name, file, index)
-      of 0:
-        inc passed
-      of 1:
+      of passed:
+        inc passes
+      of failed:
         result = 1
-      else:
+      of refused:
         discard
     for file in files:
       if file.splitFile.name notin StreamNames and
-          row(dir, file.extractFilename, file, -1) == 1:
+          row(dir, file.extractFilename, file, -1) == failed:
         result = 1
   except CatchableError as error:
     echo "fail: ", error.msg
     result = 1
-  echo passed, " of ", StreamNames.len
+  echo passes, " of ", StreamNames.len
 
 proc main(args: seq[string]): int =
   if args.len == 3 and args[0] == "--decode":
@@ -350,7 +370,7 @@ proc main(args: seq[string]): int =
       let (status, code) =
         checkPicture(args[1], args[2], StreamNames.find(args[2].splitFile.name))
       echo status
-      result = code
+      result = ord(code)
     except CatchableError as error:
       echo "fail: ", error.msg
       result = 1

@@ -2,6 +2,8 @@
 ## Seen to fail with PGX header and length checks, component grid alignment, tolerances,
 ## resolution reduction, decoder status and expected-pass checks removed.
 ## Seen to fail with corpus ownership checks removed and the 149-row p0_14 limit restored.
+## Seen to fail with the partial-folder refusal, the trailing-slash symlink check, the
+## stored-width sample read, the reference sign and size checks, and inherited GIT_DIR removed.
 
 import std/[assertions, tempfiles]
 when defined(posix):
@@ -109,29 +111,56 @@ proc testComparison() =
   wrong.depth = 7
   doAssertRaises ValueError:
     discard compare(pixels, info, 0, wrong, limit)
+  var otherSign = reference
+  otherSign.signed = true
+  doAssertRaises ValueError:
+    discard compare(pixels, info, 0, otherSign, limit)
+  var otherSize = reference
+  otherSize.width = 1
+  otherSize.height = 2
+  doAssertRaises ValueError:
+    discard compare(pixels, info, 0, otherSize, limit)
+  let
+    wideLimit: Limits = (1'i64, 1'i64, 0'i64, 0.0)
+    wideInfo = J2kInfo(
+      output: J2kRect(width: 1, height: 1),
+      pixelStride: 2,
+      outputChannels:
+        @[J2kOutputChannel(bytes: 2, depth: 12, signed: true, xRepeat: 1, yRepeat: 1)],
+    )
+    wideRef = Pgx(
+      width: 1,
+      height: 1,
+      depth: 12,
+      signed: true,
+      little: true,
+      bytes: 2,
+      data: @[0xFF'u8, 0x0F],
+    )
+    highInfo = J2kInfo(
+      output: J2kRect(width: 1, height: 1),
+      pixelStride: 2,
+      outputChannels: @[J2kOutputChannel(bytes: 2, depth: 12, xRepeat: 1, yRepeat: 1)],
+    )
+    highRef =
+      Pgx(width: 1, height: 1, depth: 12, little: true, bytes: 2, data: @[5'u8, 0])
+  var widePixels = @[0xFF'u8, 0x0F]
+  let (widePeak, _) = compare(widePixels, wideInfo, 0, wideRef, wideLimit)
+  doAssert widePeak != 0, "decoder sample was masked to depth"
+  var highPixels = @[5'u8, 0x10]
+  let (highPeak, _) = compare(highPixels, highInfo, 0, highRef, wideLimit)
+  doAssert highPeak != 0, "unsigned decoder sample was masked to depth"
 
-proc testCompletedCorpus(nested, trace: string) =
-  let commit = run(
-    "git",
-    nested,
-    [
-      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c",
-      "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Local checkout",
-    ],
-  )
-  doAssert commit.code == 0, commit.output
-  for packed in [false, true]:
-    if packed:
-      let pack = run("git", nested, ["pack-refs", "--all", "--prune"])
-      doAssert pack.code == 0, pack.output
-    removeFile(trace)
-    let completed = run(getAppFilename(), nested, ["."])
-    doAssert completed.code == 1 and
-      "refusing to populate corpus folder" in completed.output,
-      "repository with a checked-out commit was accepted"
-    doAssert not fileExists(trace), "Git ran in a refused folder"
+proc clearInheritedGit() =
+  delEnv("GIT_DIR")
+  for name in [
+    "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE", "GIT_CONFIG",
+    "GIT_SHALLOW_FILE",
+  ]:
+    delEnv(name)
 
 proc testCorpus(dir: string) =
+  clearInheritedGit()
   let
     executable = getAppFilename()
     occupied = dir / "occupied"
@@ -155,7 +184,8 @@ proc testCorpus(dir: string) =
 
   let nonempty = run(executable, occupied, ["."])
   doAssert readFile(occupied / "keep") == "user file" and
-    not dirExists(occupied / ".git"), "occupied folder changed"
+    not dirExists(occupied / ".git") and not dirExists(occupied & ".part"),
+    "occupied folder changed"
   doAssert nonempty.code == 1 and "refusing to populate corpus folder" in nonempty.output,
     nonempty.output
   let unrelated = run(executable, repo, ["."])
@@ -168,25 +198,46 @@ proc testCorpus(dir: string) =
   createDir(nested)
   when defined(posix):
     createSymlink(nested, repo / "linked")
-    let linked = run(executable, repo, ["linked"])
-    doAssert linked.code == 1 and "refusing to populate corpus folder" in linked.output,
-      "symlink destination was accepted"
-    doAssert not fileExists(trace), "Git ran in a refused folder"
+    for link in ["linked", "linked/"]:
+      let linked = run(executable, repo, [link])
+      doAssert linked.code == 1 and "refusing to populate corpus folder" in linked.output,
+        link & " was accepted: " & linked.output
+      doAssert not dirExists(nested / ".git"), "symlink target was populated: " & link
+      doAssert not dirExists(repo / "linked.part"), "symlink started a fetch: " & link
+      doAssert not fileExists(trace), "Git ran in a refused folder"
 
   putEnv("GIT_COMMON_DIR", repo / ".git")
   defer:
     delEnv("GIT_COMMON_DIR")
-  for name in ["nested", "nested", "fresh"]:
-    let fetch = run(executable, repo, [name])
-    doAssert (readFile(config), readFile(head)) == original, "parent repository changed"
-    doAssert "git fetch failed" in fetch.output, fetch.output
-    doAssert fetch.code == 1 and
-      "https://github.com/uclouvain/openjpeg-data" in
-      readFile(repo / name / ".git" / "config"),
-      "nested folder did not start or resume its own fetch"
-  delEnv("GIT_COMMON_DIR")
-
-  testCompletedCorpus(nested, trace)
+  # A fetch that stops leaves the folder as it was and a sibling to delete.
+  let first = run(executable, repo, ["nested"])
+  doAssert (readFile(config), readFile(head)) == original, "parent repository changed"
+  doAssert "git fetch failed" in first.output, first.output
+  doAssert first.code == 1
+  doAssert dirExists(nested) and not dirExists(nested / ".git"),
+    "failed fetch wrote the corpus folder"
+  doAssert dirExists(nested & ".part"), "partial fetch folder missing"
+  doAssert "https://github.com/uclouvain/openjpeg-data" in
+    readFile((nested & ".part") / ".git" / "config"),
+    "fetch did not start in the sibling folder"
+  removeFile(trace)
+  let again = run(executable, repo, ["nested"])
+  doAssert again.code == 1 and "delete the unfinished corpus folder" in again.output and
+    (nested & ".part") in again.output, again.output
+  doAssert not fileExists(trace), "Git ran instead of naming the partial folder"
+  doAssert not dirExists(nested / ".git"), "second run wrote the corpus folder"
+  let fresh = repo / "fresh"
+  let missing = run(executable, repo, ["fresh"])
+  doAssert "git fetch failed" in missing.output, missing.output
+  doAssert not dirExists(fresh), "failed fetch created the corpus folder"
+  doAssert dirExists(fresh & ".part"), "partial fetch folder missing for a new folder"
+  removeFile(trace)
+  let missingAgain = run(executable, repo, ["fresh"])
+  doAssert missingAgain.code == 1 and
+    "delete the unfinished corpus folder" in missingAgain.output and
+    (fresh & ".part") in missingAgain.output, missingAgain.output
+  doAssert not fileExists(trace), "Git ran instead of naming the partial folder"
+  doAssert (readFile(config), readFile(head)) == original, "parent repository changed"
 
 proc testP014(dir: string) =
   let
@@ -202,7 +253,7 @@ proc testP014(dir: string) =
   for component in 0 .. 2:
     writePgx(referencePath(dir, "p0_14", component, 0), side, side, 8, samples)
   let judged = judge(dir, "p0_14", StreamNames.find("p0_14"), 0, pixels, info)
-  doAssert judged.code == 0, judged.status
+  doAssert judged.code == passed, judged.status
 
 proc testTable(dir: string) =
   let input = dir / InputDir
@@ -235,7 +286,7 @@ proc testTable(dir: string) =
   let executable = getAppFilename()
   let passed = run(executable, "", [dir])
   doAssert passed.code == 0, passed.output
-  doAssert passed.output.endsWith("6 of 23"), passed.output
+  doAssert passed.output.endsWith($Expected.len & " of 23"), passed.output
   doAssert "p0_09 | pass | c0 peak 0/0 MSE 0.0/0.0" in passed.output, passed.output
   doAssert "p0_08 | refused: " & $j2fEph in passed.output, passed.output
   doAssert "a1.jp2 | decoded | " in passed.output, passed.output
@@ -244,9 +295,9 @@ proc testTable(dir: string) =
 
   samples[0] = samples[0] xor 1
   writePgx(pgx, 17, 37, 8, samples)
-  let failed = run(executable, "", [dir])
-  doAssert failed.code == 1 and "p0_09 | fail | c0 peak 1/0 MSE " in failed.output,
-    failed.output
+  let over = run(executable, "", [dir])
+  doAssert over.code == 1 and "p0_09 | fail | c0 peak 1/0 MSE " in over.output,
+    over.output
   samples[0] = samples[0] xor 1
   writePgx(pgx, 17, 37, 8, samples)
 
@@ -273,7 +324,7 @@ proc testTable(dir: string) =
   damagedPacket[697] = char(ord(damagedPacket[697]) xor 0x55)
   writeFile(input / "p0_02.j2k", damagedPacket)
   let afterPeek = checkPicture(dir, input / "p0_02.j2k", 1)
-  doAssert afterPeek == ("fail: The image data is damaged.", 1), $afterPeek
+  doAssert afterPeek == ("fail: The image data is damaged.", failed), $afterPeek
   copyFile(FixtureDir / "grey53eph.j2k", input / "p0_02.j2k")
   writeFile(pgx, "damaged reference\n")
   let raised = run(executable, "", [dir])
@@ -284,7 +335,7 @@ proc testTable(dir: string) =
   let crashed = run(executable, "", [dir])
   doAssert crashed.code == 1 and
     "a1.jp2 | fail: decoder child exited with code " in crashed.output, crashed.output
-  doAssert crashed.output.endsWith("6 of 23"), crashed.output
+  doAssert crashed.output.endsWith($Expected.len & " of 23"), crashed.output
 
   let absent = run(executable, "", [dir / "missing" / "corpus"])
   doAssert absent.code == 1 and "corpus parent folder is missing" in absent.output,
@@ -294,8 +345,8 @@ proc testTable(dir: string) =
 let args = commandLineParams()
 if args.len != 0:
   if args.len == 3 and args[0] == "--decode" and getFileSize(args[2]) == 0:
-    # No matching fixture for the other five Expected streams. Supply successful worker
-    # outcomes to exercise the exit policy while p0_09 and the refusals use the real decoder.
+    # No matching fixture for the Expected streams other than p0_09. Supply successful
+    # worker outcomes to exercise the exit policy while p0_09 and the refusals use the real decoder.
     if args[2].extractFilename == "a1.jp2":
       when defined(posix):
         discard kill(Pid(getCurrentProcessId()), SIGTERM)

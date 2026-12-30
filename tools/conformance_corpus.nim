@@ -1,11 +1,12 @@
 ## Prepares the pinned T.803 conformance corpus in a dedicated checkout.
+## A missing or empty folder is filled from a sibling checkout that is renamed into
+## place only when the checkout is whole. A leftover partial folder is refused.
 
 import std/[os, osproc, strtabs, strutils]
 
 const
   CorpusUrl = "https://github.com/uclouvain/openjpeg-data"
   CorpusCommit = "39524bd3a601d90ed8e0177559400d23945f96a9"
-  PendingBranch = "openjpeg-conformance-" & CorpusCommit
   InputDir* = "input" / "conformance"
   BaselineDir* = "baseline" / "conformance"
 
@@ -23,43 +24,44 @@ proc git(dir: string, args: varargs[string]) =
   if code != 0:
     raise newException(IOError, "git " & args[0] & " failed: " & output.strip())
 
+proc fetchCorpus(dir: string) =
+  createDir(dir)
+  git(dir, "init", "--template=")
+  git(dir, "config", "remote.origin.url", CorpusUrl)
+  git(
+    dir,
+    "sparse-checkout",
+    "set",
+    InputDir.replace('\\', '/'),
+    BaselineDir.replace('\\', '/'),
+  )
+  git(
+    dir, "fetch", "--depth=1", "--filter=blob:none", "--no-tags", "origin", CorpusCommit
+  )
+  git(dir, "checkout", "--detach", CorpusCommit)
+
 proc prepareCorpus*(dir: string) =
-  ## Fetches the pinned corpus into a new or unfinished folder. Raises IOError for a
-  ## destination with existing data when the corpus is absent.
-  if not (dirExists(dir / InputDir) and dirExists(dir / BaselineDir)):
-    if not dirExists(dir.parentDir):
-      raise newException(IOError, "corpus parent folder is missing: " & dir.parentDir)
-    let
-      refusal = "refusing to populate corpus folder containing existing data: " & dir
-      metadata = dir / ".git"
-      pendingHead = "ref: refs/heads/" & PendingBranch & "\n"
-    if symlinkExists(dir):
+  ## Uses `dir` when both picture folders are already there. Otherwise fills a missing
+  ## or empty folder from a sibling checkout named with `.part`, renamed into place only
+  ## after checkout. Raises IOError for other existing data, a symbolic link where a
+  ## missing or empty folder was asked for, a missing parent, or a leftover `.part`
+  ## (the tool does not delete it).
+  let
+    place = dir.normalizedPath
+    part = place & ".part"
+    refusal = "refusing to populate corpus folder containing existing data: " & place
+    ready = dirExists(place / InputDir) and dirExists(place / BaselineDir)
+  if not ready:
+    if symlinkExists(place):
       raise newException(IOError, refusal)
-    createDir(dir)
-    var empty = true
-    for entry in walkDir(dir, relative = true, checkDir = true):
-      if entry != (pcDir, ".git"):
-        raise newException(IOError, refusal)
-      empty = false
-    if empty:
-      # The dedicated unborn branch identifies setup that stopped before checkout.
-      git(dir, "init", "--template=", "--initial-branch=" & PendingBranch)
-    elif not fileExists(metadata / "HEAD") or
-        getFileSize(metadata / "HEAD") != pendingHead.len or
-        readFile(metadata / "HEAD") != pendingHead or
-        fileExists(metadata / "refs" / "heads" / PendingBranch) or
-        fileExists(metadata / "packed-refs"):
-      raise newException(IOError, refusal)
-    git(dir, "config", "remote.origin.url", CorpusUrl)
-    git(
-      dir,
-      "sparse-checkout",
-      "set",
-      InputDir.replace('\\', '/'),
-      BaselineDir.replace('\\', '/'),
-    )
-    git(
-      dir, "fetch", "--depth=1", "--filter=blob:none", "--no-tags", "origin",
-      CorpusCommit,
-    )
-    git(dir, "checkout", "--detach", CorpusCommit)
+    if not dirExists(place.parentDir):
+      raise newException(IOError, "corpus parent folder is missing: " & place.parentDir)
+    if dirExists(place):
+      for entry in walkDir(place, relative = true):
+        raise newException(IOError, refusal & " (" & entry.path & ")")
+    if symlinkExists(part) or dirExists(part) or fileExists(part):
+      raise newException(IOError, "delete the unfinished corpus folder: " & part)
+    fetchCorpus(part)
+    if dirExists(place):
+      removeDir(place)
+    moveDir(part, place)
