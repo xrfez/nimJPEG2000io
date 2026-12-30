@@ -122,6 +122,7 @@ proc featureNames() =
     "j2fUnspecified", "j2fHighThroughput", "j2fJpx", "j2fPart2AnnexA", "j2fPart2AnnexB",
     "j2fPart2AnnexE", "j2fPart2AnnexF", "j2fPart2AnnexH", "j2fPart2AnnexJ",
     "j2fPart2AnnexK", "j2fPart2AnnexL", "j2fMotionJpeg2000", "j2fDisplayChannels",
+    "j2fJpm", "j2fJp3d",
   ]
   doAssert ord(J2kFeature.high) + 1 == required.len, "A feature was added or deleted"
   var names: seq[string] = @[]

@@ -5,6 +5,8 @@
 ## `peekBudget` was seen to fail with the output left out of a file peek's count,
 ## `storageGoesFirst` with the old pixels kept until the new are made, and the summaries with
 ## the converted colours told as the file's, without "from", and with "1 bits".
+## The named colour checks fail without the EnumCS mappings or summary names, or if CMYK
+## and CIELab are treated as RGB during display planning.
 
 import std/[algorithm, assertions, os, strutils, tempfiles]
 when defined(posix):
@@ -392,6 +394,47 @@ proc displaySummaries() =
     let peek = peekJ2k(bytes.toOpenArrayByte(0, bytes.high), J2kOptions(pixels: mode))
     doAssert peek.ok and $peek.info == line, $peek.info & " instead of " & line
 
+proc namedColours(folder: string, image: var J2kImage) =
+  let path = folder / "colour.jp2"
+  var decoder: J2kDecoder
+  for (fixture, number, kind, name) in [
+    ("rgb53alpha.jp2", 12'u32, j2cCmyk, "CMYK"), ("rgb53.jp2", 14'u32, j2cLab, "CIELab")
+  ]:
+    let original = readFile(Fixtures / fixture)
+    var data = original
+    let at = data.find("colr") + 10
+    doAssert data[at - 6 .. at] == "\1\0\0\0\0\0\x10"
+    data[at] = char(number)
+    writeFile(path, data)
+    template bytes(): untyped =
+      data.toOpenArrayByte(0, data.high)
+
+    for mode in J2kPixels:
+      let options = J2kOptions(pixels: mode)
+      let peek = peekJ2k(bytes, options)
+      let label = name & " in " & $mode
+      let colour = peek.info.colourSpaces[0]
+      doAssert colour.kind == kind and colour.enumCs == number, label & ": wrong colour"
+      doAssert ($peek.info).endsWith(", " & name), label & ": wrong summary"
+      doAssert peekJ2kFile(path, options) == peek, label & ": file peek differs"
+      let memory = precise(bytes, options)
+      var dst = newSeq[byte](memory.pixels.len)
+      doAssert decoder.decodeJ2k(bytes, dst, options) == memory.r and
+        dst == memory.pixels
+      doAssert decodeJ2k(bytes, image, options) == memory.r
+      doAssert image.pixels == memory.pixels
+      doAssert readJ2kFile(path, image, options) == memory.r
+      doAssert image.pixels == memory.pixels
+      if mode in {j2pRgb8, j2pRgba8}:
+        doAssert peek.status == j2UnsupportedFeature and
+          peek.feature == j2fDisplayChannels, label & ": display accepted"
+        doAssert memory.r == peek
+      else:
+        let reference = precise(original.toOpenArrayByte(0, original.high), options)
+        doAssert peek.ok and memory.r.ok and memory.r.info == peek.info
+        doAssert reference.r.ok and memory.pixels == reference.pixels,
+          label & ": samples differ"
+
 proc main*() =
   let folder = createTempDir("file-", "")
   defer:
@@ -410,6 +453,7 @@ proc main*() =
   stop(image)
   summaries()
   displaySummaries()
+  namedColours(folder, image)
 
 when isMainModule:
   main()

@@ -49,8 +49,10 @@ elif picture.info.incomplete:
 Grey becomes three equal colour bytes. Signed and wider samples are scaled to 0 through 255,
 and sYCC is converted to RGB. For 8-bit sYCC, a few exact half steps can round one value lower.
 An embedded ICC profile is reported in `info.colourSpaces`. Its colour management is left to
-the caller. CMYK, Lab and unsupported colour or opacity layouts report `j2fDisplayChannels`
-from the peek onward. Use `j2pStored` to get their original samples.
+the caller. Peek and decode report CMYK (EnumCS 12) as `j2cCmyk` and CIELab (EnumCS 14)
+as `j2cLab` in `info.colourSpaces[0].kind`. The original code is in `enumCs`.
+RGB and RGBA requests for these colour spaces report `j2fDisplayChannels`.
+Use `j2pStored` for the stored channels or `j2pComponents` for the codestream components.
 
 RGBA makes a pixel fully opaque when the file gives no opacity and straightens colours
 stored with premultiplied opacity. RGB drops opacity and keeps the colour values at their

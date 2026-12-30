@@ -15,6 +15,8 @@
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 ## Density checks fail without the resolution read in `readWrapper`, without the bounds on
 ## the pair, or without recording the work limit from the resolution read.
+## The JPM refusal gives an unspecified feature without the JPM brand dispatch.
+## `partTenHint` was seen to fail with the Part 10 bit refused without the bit of Rsiz.
 
 import std/[assertions, importutils, os, strutils, tempfiles]
 import nimJPEG2000io
@@ -152,9 +154,15 @@ proc profiles() =
   doAssert none.info.colourSpaces.len == 0
 
 proc colours() =
-  for (number, kind) in {16: j2cSrgb, 17: j2cGrey, 18: j2cSycc, 12: j2cUnknown}:
-    let info = file(box("colr", "\x01\x00\x00" & be(number, 4))).peek.info
-    doAssert info.colourSpaces == @[J2kColourSpace(kind: kind, enumCs: uint32(number))]
+  for brand in ["jp2 ", "jpx "]:
+    for (number, kind) in {
+      12: j2cCmyk, 14: j2cLab, 16: j2cSrgb, 17: j2cGrey, 18: j2cSycc, 999: j2cUnknown
+    }:
+      let colr = box("colr", "\x01\x00\x00" & be(number, 4))
+      let info = file(colr, brand = brand).expect(j2Ok).info
+      doAssert info.colourSpaces == @[
+        J2kColourSpace(kind: kind, enumCs: uint32(number))
+      ], brand & " EnumCS " & $number
   doAssert file("").expect(j2Ok).info.colourSpaces.len == 0
 
 proc paletteColumns() =
@@ -233,6 +241,75 @@ proc brands() =
     doAssert outputSize(info) == 0, "without the channels no size can be said"
     # Cut behind the brand, it is cut, not refused.
     file(brand = brand)[0 .. 25].expect(j2CutData)
+
+proc namedRefusals() =
+  let folder = createTempDir("refusal-", "")
+  defer:
+    removeDir(folder)
+  let
+    path = folder / "picture.jp2"
+    jpm = file(brand = "jpm ")
+    ftyp = box("ftyp", "jpm " & be(0, 4) & "jpm ")
+    start = siz(1, 9, @[Grey8])
+    cap = "\xFF\x50\x00\x08" & be(0x0040_0000, 4) & be(0, 2)
+    nsi =
+      "\xFF\x54\x00\x15" & be(3, 2) & be(2, 4) & be(0, 4) & be(2, 4) & be(0, 4) & "\1"
+  for (compatible, wrapper) in [("jp2 ", j2wJp2), ("jpx ", j2wJpx)]:
+    let data = jpm.replace(ftyp, box("ftyp", "jpm " & be(0, 4) & "jpm " & compatible))
+    doAssert data.expect(j2Ok).info.wrapper == wrapper
+  discard jpm[0 .. 25].expect(j2CutData)
+  var
+    image: J2kImage
+    decoder: J2kDecoder
+    pixels: seq[byte]
+  for (data, marker, feature, name) in [
+    (jpm, 0, j2fJpm, "the JPM document format (Part 6)"),
+    (
+      (siz(1, 9, @[Grey8], rsiz = 0x4000) & cap).stream,
+      0xFF50,
+      j2fJp3d,
+      "JPEG 2000 in three dimensions (JP3D, Part 10)",
+    ),
+    (
+      file(codestream = (start & nsi).stream),
+      0xFF54,
+      j2fJp3d,
+      "JPEG 2000 in three dimensions (JP3D, Part 10)",
+    ),
+  ]:
+    let peek = data.peek
+    doAssert peek.status == j2UnsupportedFeature, name & ": " & $peek.status
+    doAssert peek.feature == feature, name & ": wrong feature"
+    doAssert uint16(marker) == peek.marker, name & ": wrong marker"
+    doAssert peek.describe == "This decoder does not support " & name & ".",
+      peek.describe
+    template bytes(): untyped =
+      data.toOpenArrayByte(0, data.high)
+
+    doAssert decoder.decodeJ2k(bytes, pixels) == peek
+    doAssert decodeJ2k(bytes, pixels) == peek
+    doAssert decodeJ2k(bytes, image) == peek
+    writeFile(path, data)
+    doAssert peekJ2kFile(path) == peek
+    doAssert readJ2kFile(path, image) == peek
+
+proc partTenHint() =
+  # T.800 A.5.2: without the bit of Rsiz the CAP only asks readers to try, so a flat picture
+  # decodes. With Part 15 as well it is told as High-throughput here, and as JP3D where Rsiz
+  # announces CAP.
+  const Samples = @[101'u8, 103, 104, 105, 96, 97, 96, 102, 109]
+  let start = siz(1, 9, @[Grey8])
+  let hint = (start & "\xFF\x50\x00\x08" & be(0x0040_0000, 4) & be(0, 2)).stream
+  let peek = hint.peek
+  doAssert peek.status == j2Ok, $peek.status
+  let got = hint.toOpenArrayByte(0, hint.high).decode
+  doAssert got.r.status == j2Ok, $got.r.status
+  doAssert got.pixels == Samples, $got.pixels
+  let both = (start & "\xFF\x50\x00\x0A" & be(0x0042_0000, 4) & be(0, 4)).stream
+  let named = both.peek
+  doAssert named.status == j2UnsupportedFeature and named.feature == j2fHighThroughput,
+    $named.status
+  doAssert both.toOpenArrayByte(0, both.high).decode.r == named
 
 proc jpxFiles() =
   let plain = file(brand = "jpx ")
@@ -557,6 +634,8 @@ proc main*() =
   paletteColumns()
   channelLists()
   brands()
+  namedRefusals()
+  partTenHint()
   jpxFiles()
   densities()
   densityBounds()

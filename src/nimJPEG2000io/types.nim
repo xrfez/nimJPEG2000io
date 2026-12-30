@@ -28,7 +28,8 @@ type
     j2Stopped ## The caller asked the operation to stop.
 
   J2kFeature* = enum
-    ## Feature named when a decoder cannot handle it.
+    ## Feature named when a decoder cannot handle it. More names may be added.
+    ## Use an `else` branch in a case over this enum.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
@@ -43,6 +44,8 @@ type
     j2fPart2AnnexL = "regions of interest by scaling (JPEG 2000 Part 2, Annex L)"
     j2fMotionJpeg2000 = "Motion JPEG 2000 (Part 3)"
     j2fDisplayChannels = "this colour or opacity layout for RGB or RGBA output"
+    j2fJpm = "the JPM document format (Part 6)"
+    j2fJp3d = "JPEG 2000 in three dimensions (JP3D, Part 10)"
 
   J2kRect* = object ## Half-open rectangle expressed as a top-left position and size.
     x*, y*, width*, height*: int64
@@ -174,12 +177,18 @@ type
     j2wJpx ## 'jpx ' is, and 'jp2 ' is not.
 
   J2kColourKind* = enum
-    ## Colour space identified from the file's declaration.
-    j2cUnknown ## A number that T.800 does not define: see enumCs.
+    ## Colour space identified from the file's declaration. More kinds may be added.
+    ## Use an `else` branch in a case over this enum.
+    j2cUnknown ## An unrecognised enumerated colour space. See `enumCs`.
     j2cSrgb ## sRGB, EnumCS 16.
     j2cGrey ## Greyscale with the tone curve of sRGB, EnumCS 17.
     j2cSycc ## sYCC, EnumCS 18: luminance and two colour differences from sRGB.
     j2cIcc ## What iccProfile points to.
+    j2cCmyk
+      ## CMYK, EnumCS 12. Colours 1 to 4 are cyan, magenta, yellow and black;
+      ## for stored output `J2kInfo.channels` tells which channel holds which.
+      ## A sample of zero means no ink (T.801 Table M.25).
+    j2cLab ## CIELab, EnumCS 14.
 
   J2kSpan* = object ## A run of bytes in the caller's input, told by its place.
     offset*, len*: int64
@@ -423,6 +432,8 @@ func `$`*(info: J2kInfo): string {.raises: [].} =
     of j2cGrey: "greyscale"
     of j2cSycc: "sYCC"
     of j2cIcc: "ICC profile"
+    of j2cCmyk: "CMYK"
+    of j2cLab: "CIELab"
   # sRGB, a profile's colours and unknown ones are passed on, so they still describe the pixels.
   let origin =
     if info.pixels in {j2pRgb8, j2pRgba8} and colour in {j2cGrey, j2cSycc}:

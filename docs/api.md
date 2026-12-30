@@ -217,10 +217,13 @@ J2kFeature = enum
   j2fPart2AnnexJ = "multiple component transforms (JPEG 2000 Part 2, Annex J)",
   j2fPart2AnnexK = "non-linear point transforms (JPEG 2000 Part 2, Annex K)", j2fPart2AnnexL = "regions of interest by scaling (JPEG 2000 Part 2, Annex L)",
   j2fMotionJpeg2000 = "Motion JPEG 2000 (Part 3)",
-  j2fDisplayChannels = "this colour or opacity layout for RGB or RGBA output"
+  j2fDisplayChannels = "this colour or opacity layout for RGB or RGBA output",
+  j2fJpm = "the JPM document format (Part 6)",
+  j2fJp3d = "JPEG 2000 in three dimensions (JP3D, Part 10)"
 ```
 
-Feature named when a decoder cannot handle it.
+Feature named when a decoder cannot handle it. More names may be added.
+Use an `else` branch in a case over this enum.
 
 ### `J2kRect`
 
@@ -386,14 +389,19 @@ Container identified in the input.
 
 ```nim fragment
 J2kColourKind = enum
-  j2cUnknown,               ## A number that T.800 does not define: see enumCs.
+  j2cUnknown,               ## An unrecognised enumerated colour space. See `enumCs`.
   j2cSrgb,                  ## sRGB, EnumCS 16.
   j2cGrey,                  ## Greyscale with the tone curve of sRGB, EnumCS 17.
   j2cSycc,                  ## sYCC, EnumCS 18: luminance and two colour differences from sRGB.
-  j2cIcc                     ## What iccProfile points to.
+  j2cIcc,                   ## What iccProfile points to.
+  j2cCmyk, ## CMYK, EnumCS 12. Colours 1 to 4 are cyan, magenta, yellow and black;
+            ## for stored output `J2kInfo.channels` tells which channel holds which.
+            ## A sample of zero means no ink (T.801 Table M.25).
+  j2cLab                     ## CIELab, EnumCS 14.
 ```
 
-Colour space identified from the file's declaration.
+Colour space identified from the file's declaration. More kinds may be added.
+Use an `else` branch in a case over this enum.
 
 ### `J2kSpan`
 

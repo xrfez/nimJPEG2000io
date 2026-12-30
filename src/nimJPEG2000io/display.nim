@@ -59,7 +59,7 @@ func colourCount(info: J2kInfo, data: openArray[byte]): int =
         result = 3
       else:
         discard
-    of j2cUnknown:
+    of j2cUnknown, j2cCmyk, j2cLab:
       discard
   elif info.wrapper == j2wCodestream:
     case info.outputChannels.len

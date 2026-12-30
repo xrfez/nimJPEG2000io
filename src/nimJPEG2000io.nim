@@ -26,6 +26,7 @@ const
   MotionBrand = 0x6D6A_7032'u32 # 'mjp2'
   SimpleMotionBrand = 0x6D6A_3273'u32 # 'mj2s'
   HighThroughputBrand = 0x6A70_6820'u32 # 'jph '
+  JpmBrand = 0x6A70_6D20'u32 # 'jpm '
 
 type
   J2kImage* = object
@@ -98,6 +99,8 @@ func brandFeature(wrapper: Wrapper): J2kFeature =
     case wrapper.brand
     of MotionBrand, SimpleMotionBrand:
       result = j2fMotionJpeg2000
+    of JpmBrand:
+      result = j2fJpm
     of HighThroughputBrand:
       result = j2fHighThroughput
     else:
@@ -114,6 +117,8 @@ proc tellColour(colour: Colour, budget: var Budget, info: var J2kInfo): J2kStatu
           j2cIcc
         else:
           case colour.number
+          of 12: j2cCmyk
+          of 14: j2cLab
           of 16: j2cSrgb
           of 17: j2cGrey
           of 18: j2cSycc
