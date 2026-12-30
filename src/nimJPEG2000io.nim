@@ -448,8 +448,9 @@ proc decodeJ2k*(
   ## places, or the middle of the range where nothing is known.
   ## A tile cut right behind its header, with none of its data, gives one flat tone and
   ## `j2CutData`.
-  ## A tile whose packets were shortened within its own lengths gives what could be decoded,
-  ## with `info.incomplete` set. The status still tells the first fault, if any.
+  ## A tile with its packet headers in its packets that were shortened within its own lengths
+  ## gives what could be decoded, with `info.incomplete` set. One whose headers stand apart gives
+  ## it with `j2CutData`. The status still tells the first fault, if any.
   ##
   ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
   ## of the largest. Once one is written, `written` is the size of the output also after
