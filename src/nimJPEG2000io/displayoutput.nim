@@ -97,7 +97,7 @@ proc convertRows(
     )
 
 proc clearMissing*(
-    dst: var openArray[byte], gaps: seq[J2kRect], width, stride: int64
+    dst: var openArray[byte], gaps: openArray[J2kRect], width, stride: int64
 ) {.raises: [].} =
   ## Clears every display channel in the rectangles reported to the caller.
   ## None of them is empty, and all lie in the picture that `dst` holds.

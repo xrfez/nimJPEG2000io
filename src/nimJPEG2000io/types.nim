@@ -114,7 +114,7 @@ type
       ## - while the memory for the samples is made, before the first code-block;
       ## - during the wavelet of a component;
       ## - while the pixels are written or converted for display, after the last call;
-      ## - while `J2kResult.gaps` is made, which comes last. The worst file took 0.4 seconds
+      ## - while `J2kResult.gaps` is made, which comes last. The worst file took half a second
       ##   (measured on 2026-12-30 with -d:release, on one desktop processor).
       ## Those for the memory, a wavelet and the pixels take longer the more samples are asked
       ## for, which `maxSamples` bounds.
@@ -330,8 +330,12 @@ type
       ## Where tiles were not written because they were missing, had invalid settings, or were
       ## not reached before a stop or a limit. One rectangle per tile in raster order, in pixels
       ## from the output's top left corner, clipped to the output. Each rectangle holds every
-      ## pixel that shows a sample of that tile in any channel, up to `xRepeat` - 1 columns and
-      ## `yRepeat` - 1 rows past a seam.
+      ## pixel that shows a sample of that tile in any channel. Past a seam that is up to one pixel
+      ## less than the widest repeat of a component, `xSpacing` / `pixelSpacing` across and
+      ## `ySpacing` / `pixelSpacing` down. This holds in RGB and RGBA too, where the `xRepeat` and
+      ## `yRepeat` of `outputChannels` are 1.
+      ## Rectangles of neighbouring tiles can overlap, and one at the picture's edge can begin
+      ## before its tile.
       ## Tiles without pixels in the output are left out. The list is empty when all tiles were
       ## written, when `written` is 0, and after a peek. A cut or damaged tile that was written
       ## is left out, including one with a header and no packet. See `status` for damage.
