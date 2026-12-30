@@ -9,6 +9,7 @@ type DisplayOutput* = object
   ## The layout and scratch storage needed after decoding a request.
   conversion: DisplayPlan
   bytes*: int64
+    ## Size of the packed RGB or RGBA rows that the caller's buffer has to hold.
   buffered: bool
 
 func displayChannels*(pixels: J2kPixels): int64 {.raises: [].} =
@@ -39,17 +40,19 @@ proc planOutput*(
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Plans display conversion and reserves its live storage before checking tile memory.
+  ## The size and the samples are judged before the colours, so `j2UnsupportedFeature`, named in
+  ## `feature`, means that the picture passes neither limit.
   let
     count = pixels.displayChannels
     form = if pixels == j2pRgb8: displayRgb else: displayRgba
-  result = planDisplay(info, data, form, output.conversion, feature)
-  if result == j2Ok:
-    result = displayBytes(stored.width, stored.height, count, output.bytes)
+  result = displayBytes(stored.width, stored.height, count, output.bytes)
   if result == j2Ok:
     # Stored output samples were already charged. Apply the same cap independently to both
     # layouts, so dropping opacity cannot make a larger stored picture pass.
     let extra = max(0'i64, count - int64(stored.channels.len))
     result = budget.charge(costOutputSamples, output.bytes div count * extra)
+  if result == j2Ok:
+    result = planDisplay(info, data, form, output.conversion, feature)
   if result == j2Ok:
     output.buffered = not output.conversion.directRgb
     let lists =

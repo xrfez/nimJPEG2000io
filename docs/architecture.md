@@ -85,7 +85,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 5. `channels.nim`: what each channel is and where it comes from.
 6. `layout.nim`: the region and reduction, checked against the size, and the tiles they touch.
 7. `pixels.nim`: the stored layout. For a display request, `displayoutput.nim` plans its byte layout
-   and reserves the stored buffer if conversion will need it.
+   and reserves the stored buffer if conversion will need it. A limit that this layout passes is told
+   where one of the stored layout is.
 8. `tile.nim`, for each of these tiles, with `stop` asked between two of them: its settings, also that it has
    fewer levels than the request skips, what the output, the packets, their order and the coding passes refuse,
    and the memory it takes. Each stage counts its own memory; only the sum is made here. The largest tile has
@@ -97,7 +98,7 @@ A failure does not end the walk where a later stage can still tell something: `J
 the headers go. The status is the first failure, in the order of the list, with one exception. What a decode
 goes on behind is told only when nothing else is in the way: first the settings of one tile of several that
 cannot be right, wherever it stands, then cut data or a fault among the tile-parts. Each module exports the
-set of the features it refuses. A refusal to convert the display layout follows the existing header faults.
+set of the features it refuses. That a picture cannot be shown as RGB or RGBA is told last, behind these faults.
 
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 such tiles and tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these

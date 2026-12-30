@@ -4,6 +4,7 @@
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
+import std/sequtils
 import
   nimJPEG2000io/[
     budget, channels, coding, decode, displayoutput, grid, jp2, layout, markers, parts,
@@ -187,6 +188,8 @@ proc planRequest(
     displayFeature: var J2kFeature,
 ): J2kStatus =
   ## Goes on from a canvas: channels, plan, pixel layout, and what stands in the way of the tiles.
+  ## Returns `j2UnsupportedFeature`, named in `displayFeature`, for a picture that cannot be shown
+  ## as `options.pixels` asks, which is told last. Anything else is noted in `r`.
   var feature: J2kFeature
   r.note made.tellChannels(data, r.info)
   r.note plan(made.canvas, options, made.limits, made.plan)
@@ -207,10 +210,14 @@ proc planRequest(
   if standing == j2Ok:
     standing = pixels
   if r.ok and standing == j2Ok and options.pixels != j2pStored:
-    result = planOutput(
+    let display = planOutput(
       r.info, data, options.pixels, made.format, made.budget, made.display,
       displayFeature,
     )
+    if display == j2UnsupportedFeature:
+      result = display
+    else:
+      standing = display
   if r.ok:
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
@@ -233,8 +240,10 @@ proc prepare(
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
   ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
   ## of the main header, the pixels, then what else is not built of the tiles, and their memory.
+  ## The limits on the pixels are those on the stored layout and then on the RGB or RGBA asked for.
   ## Only what a decode goes on behind waits until the end: first settings of a tile that cannot
-  ## be right, wherever it stands, then a cut or a fault among the tile-parts.
+  ## be right, wherever it stands, then a cut or a fault among the tile-parts. Behind these comes
+  ## `j2fDisplayChannels`, for a picture that decodes, but not to RGB or RGBA.
   r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
@@ -277,7 +286,7 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ##
   ## The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel
   ## buffer when the requested display format needs conversion. A refused display layout
-  ## gives `j2fDisplayChannels` after any existing header problem and describes the stored pixels.
+  ## gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
   var made: Prepared
   result = J2kResult()
   made.prepare(data, options, result)
@@ -425,7 +434,8 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
     if info.mainLevels > MaxDecompositionLevels or options.reduce > info.mainLevels:
       status = j2InvalidRequest
   if status == j2Ok and options.pixels != j2pStored:
-    if info.outputChannels.len > 0:
+    if info.outputChannels.len > 0 and info.storedChannels >= 0 and
+        info.outputChannels.allIt(sampleBytes(it.depth) > 0):
       let
         width = request.output.x1 - request.output.x0
         height = request.output.y1 - request.output.y0

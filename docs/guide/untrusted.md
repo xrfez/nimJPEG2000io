@@ -74,8 +74,9 @@ of the picture:
 - `written` is the full size of the output. No byte of it is older than the call.
 - Where data is missing, the picture is blurred, or shows the middle of the range where nothing is known.
 - A tile cut right behind its header gives one flat tone.
-- A missing tile or one with invalid coding settings gives zero wherever its samples would appear, when
-  another tile was written. The same holds for tiles left after a stop or a limit. Zero gives black in an
+- When another tile was written, a missing tile, one with invalid coding settings, and one left after a stop
+  or a limit are blank. With `j2pRgb8` that is a black rectangle, with `j2pRgba8` a transparent one, whatever
+  the colours of the file. With `j2pStored` it is zero wherever the tile's samples would appear: black in an
   unsigned grey or RGB picture, transparency in an opacity channel, and a colour in sYCC.
 - Invalid settings of a requested tile give `j2BadHeader`, whatever else is cut, missing or damaged. If no
   other requested tile can be read, `written` is 0 and the buffer keeps its previous contents.

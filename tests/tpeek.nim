@@ -417,7 +417,15 @@ proc inventedInfo() =
   for depth in [0'i64, -3, 39, high(int64)]:
     var made = info
     made.outputChannels[0].depth = depth
-    doAssert outputSize(made) == 0
+    for pixels in J2kPixels:
+      doAssert outputSize(made, J2kOptions(pixels: pixels)) == 0,
+        $pixels & " of " & $depth
+  for count in [-1'i64, low(int64)]:
+    var made = info
+    made.storedChannels = count
+    for pixels in J2kPixels:
+      doAssert outputSize(made, J2kOptions(pixels: pixels)) == 0,
+        $pixels & " of " & $count
 
 proc main*() =
   workedExample()

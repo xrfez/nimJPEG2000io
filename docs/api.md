@@ -25,7 +25,7 @@ Reads the headers in `data` and tells what the picture is and what `options` ask
 
 The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only some tiles or a later part of the file are missing or damaged. They are told when nothing else is in the way, and a tile with settings that cannot be right before anything missing or damaged, wherever it stands.
 
-The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel buffer when the requested display format needs conversion. A refused display layout gives `j2fDisplayChannels` after any existing header problem and describes the stored pixels.
+The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel buffer when the requested display format needs conversion. A refused display layout gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
 
 Raises nothing.
 
@@ -344,7 +344,10 @@ J2kOutputChannel = object
   signed*: bool              ## True when the sample is two's complement; otherwise it is zero-extended.
   bytes*: int64 ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, 4 for up to 32,
                 ## and 8 for up to 38. Multi-byte samples are little-endian.
-  xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down: the spacing of its
+  xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down. Always 1 by 1 in RGB and
+                            ## RGBA output, also where the file has fewer samples of a colour than pixels.
+                            ## 
+                            ## In stored output (`j2pStored`) this is the spacing of the channel's
                             ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
                             ## its own; else each sample is written unchanged to all its pixels. A sample stands
                             ## itself where the pixel's position on the output grid (`output.x` plus the column,

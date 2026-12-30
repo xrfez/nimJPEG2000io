@@ -214,7 +214,10 @@ type
       ## Stored width in bytes: 1 for up to 8 bits, 2 for up to 16, 4 for up to 32,
       ## and 8 for up to 38. Multi-byte samples are little-endian.
     xRepeat*, yRepeat*: int64
-      ## Pixels that one sample of this channel covers, across and down: the spacing of its
+      ## Pixels that one sample of this channel covers, across and down. Always 1 by 1 in RGB and
+      ## RGBA output, also where the file has fewer samples of a colour than pixels.
+      ##
+      ## In stored output (`j2pStored`) this is the spacing of the channel's
       ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
       ## its own; else each sample is written unchanged to all its pixels. A sample stands
       ## itself where the pixel's position on the output grid (`output.x` plus the column,

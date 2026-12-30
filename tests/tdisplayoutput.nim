@@ -3,6 +3,8 @@
 ## The missing-tile and stop checks fail if zero stored bytes are converted as ordinary samples.
 ## The spaced RGB fixture fails if packed RGB bypasses clearing missing tiles.
 ## The profile's memory fails if its values are converted by way of a second buffer.
+## Limits told behind the faults a decode goes on behind fail limitsBeforeFaults, and colours
+## looked at before the samples are counted fail refusals.
 ## Refusals, sample and memory bounds, and output sizing fail when their checks are bypassed.
 
 import std/[assertions, sequtils, strutils]
@@ -194,6 +196,15 @@ proc refusals() =
       doAssert data.decode(options).r == peek
       let limited = peekJ2k(data, J2kOptions(pixels: pixels, maxSamples: 1))
       doAssert limited.status == j2LimitReached, "the stored sample limit comes first"
+      if pixels == j2pRgba8:
+        # One sample a pixel more than the file has: only the layout asked for passes the limit.
+        let short = J2kOptions(pixels: pixels, maxSamples: 61 * 43 * 4 - 1)
+        doAssert peekJ2k(data, short).status == j2LimitReached and
+          data.decode(short).r.status == j2LimitReached,
+          "too many samples come before colours that cannot be shown"
+        let enough = J2kOptions(pixels: pixels, maxSamples: 61 * 43 * 4)
+        doAssert peekJ2k(data, enough).feature == j2fDisplayChannels,
+          "exact sample limit"
       let cut = data[0 ..< data.len - 2]
       let cutStored = peekJ2k(cut)
       doAssert cutStored.status == j2CutData and peekJ2k(cut, options) == cutStored,
@@ -252,6 +263,38 @@ proc missingAndCut() =
       let shortened = short.file(signed).decode(options)
       doAssert shortened.r.ok and shortened.r.info.incomplete,
         "legal shortening survives conversion"
+
+proc limitsBeforeFaults() =
+  ## Four grey tiles of 2 by 2 pixels: 16 samples stored and 64 in RGBA.
+  let whole = mosaic([tkPlain, tkPlain, tkPlain, tkPlain], 2)
+  var
+    missing = whole
+    bad = whole
+  missing.parts.delete(1)
+  bad.parts[1].header = "\xFF\x5C\x00\x04\x40\x40"
+  for (picture, fault) in [(missing, j2CutData), (bad, j2BadHeader)]:
+    let data = picture.toBytes
+    for (samples, status, written) in [(63, j2LimitReached, 0), (64, fault, 64)]:
+      let options = J2kOptions(pixels: j2pRgba8, maxSamples: samples)
+      doAssert peekJ2k(data, options).status == status,
+        "peek of " & $fault & " at " & $samples & " samples"
+      let got = data.decode(options).r
+      doAssert got.status == status and got.written == written,
+        "decode of " & $fault & " at " & $samples & " samples"
+    proc leastFor(pixels: J2kPixels): int64 =
+      least(
+        proc(memory: int64): bool =
+          peekJ2k(data, J2kOptions(pixels: pixels, maxBytes: memory)).status !=
+            j2LimitReached
+      )
+
+    let
+      needed = leastFor(j2pRgba8)
+      short = J2kOptions(pixels: j2pRgba8, maxBytes: needed - 1)
+    doAssert needed - leastFor(j2pStored) ==
+      16 + 3 * (sizeof(J2kChannel) + sizeof(J2kOutputChannel)),
+      "memory of the conversion comes before " & $fault
+    doAssert data.decode(short).r.status == j2LimitReached, "decode short of memory"
 
 proc missingSpacedRgb() =
   let
@@ -387,6 +430,7 @@ proc earlyExit() =
 fixtures()
 refusals()
 missingAndCut()
+limitsBeforeFaults()
 missingSpacedRgb()
 earlyExit()
 memoryLimits()

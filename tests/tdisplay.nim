@@ -6,7 +6,8 @@
 ## sYCC colours before undoing premultiplication fails testSycc.
 ## Defaulting the file bytes fails the static check. Copying an unnamed fourth byte
 ## or writing alpha 254 fails testLayouts. Assuming the wrong stored stride or
-## copying premultiplied RGB fails testOpacity. Skipping the final RGBA byte fails
+## copying premultiplied RGB fails testOpacity. So does copying a fourth byte of fewer than
+## 8 bits as it is: opacity 1 of 1 bit is 255. Skipping the final RGBA byte fails
 ## testSpans. Treating packed sYCC as RGB fails testSycc. Ignoring the ICC profile
 ## length or signature offset fails testIcc.
 
@@ -356,7 +357,7 @@ proc testRefusals() =
       doAssert planDisplay(layout([8]), [], form, plan, feature) == j2Ok
       doAssert planDisplay(info, data, form, plan, feature) == j2UnsupportedFeature,
         message
-      doAssert feature == j2fDisplayChannels
+      doAssert feature == j2fDisplayChannels and feature in DisplayUnsupportedFeatures
       doAssert describe(J2kResult(status: j2UnsupportedFeature, feature: feature)) ==
         "This decoder does not support this colour or opacity layout for RGB or RGBA output."
       var dst: seq[byte] = @[]
