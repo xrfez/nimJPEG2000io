@@ -2,16 +2,19 @@
 ##
 ##   nim c -d:release -r tools/conformance.nim <folder>
 ##
-## The folder must not exist yet: Git fetches the corpus into a sibling folder, which is
-## renamed when it is whole. Later runs with that folder use it without a network. Any
-## other existing folder is refused, and nothing in it is changed.
+## The tool only reads the folder. It fetches nothing and writes nothing. Get the pictures
+## once from https://github.com/uclouvain/openjpeg-data at
+## 39524bd3a601d90ed8e0177559400d23945f96a9, sparse paths input/conformance and
+## baseline/conformance. The tool prints those five git commands, with the folder quoted
+## as the shell needs it, when a named stream or reference is missing. A folder of another
+## commit is judged as it is. The COPYRIGHT notice is input/conformance/COPYRIGHT. The
+## pictures are for testing conformance alone.
 ## Each decode runs in its own process. Peak live image buffers are bounded by 3 GiB of
-## decoder workspace plus 256 MiB each for the stream, output, and one reference. Git and
-## process/allocator overhead are outside these bounds.
+## decoder workspace plus 256 MiB each for the stream, output, and one reference.
+## Process and allocator overhead are outside these bounds.
 
 import std/[algorithm, monotimes, os, osproc, streams, strutils, times]
 import nimJPEG2000io
-import ./conformance_corpus
 
 type
   Limits = tuple[width, height, peak: int64, mse: float64]
@@ -31,6 +34,13 @@ type
 const
   MaxBytes = 3'i64 shl 30
   BufferLimit = 256'i64 shl 20
+  CorpusUrl = "https://github.com/uclouvain/openjpeg-data"
+  CorpusCommit = "39524bd3a601d90ed8e0177559400d23945f96a9"
+  InputDir = "input" / "conformance"
+    ## Streams and their COPYRIGHT notice, under the folder given to the tool.
+  BaselineDir = "baseline" / "conformance"
+    ## Reference pictures, under the folder given to the tool.
+  ShownMissing = 5
   StreamNames = [
     "p0_01", "p0_02", "p0_03", "p0_04", "p0_05", "p0_06", "p0_07", "p0_08", "p0_09",
     "p0_10", "p0_11", "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_02",
@@ -332,38 +342,84 @@ proc row(dir, name, file: string, index: int): Verdict =
       ""
   echo name, " | ", status.replace('\r', ' ').replace('\n', ' '), time
 
+proc reportMissing(dir: string): bool =
+  ## True when a named stream or reference is not in `dir`. Prints the count, the first
+  ## names and the commands that fetch the pinned corpus. Reads only.
+  var missing: seq[string] = @[]
+  var present: array[StreamNames.len, bool]
+  let input = dir / InputDir
+  if dirExists(input):
+    for path in walkDirRec(input):
+      let index = StreamNames.find(path.splitFile.name)
+      if index >= 0:
+        if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
+          present[index] = true
+  for index, name in StreamNames:
+    if not present[index]:
+      missing.add InputDir.replace('\\', '/') & "/" & name
+    # p0_08 is judged one resolution down, the same reduction checkPicture uses.
+    let reduce = if name == "p0_08": 1 else: 0
+    for component in 0 ..< Tolerances[index].len:
+      let path = referencePath(dir, name, component, reduce)
+      if not fileExists(path):
+        missing.add BaselineDir.replace('\\', '/') & "/" & path.extractFilename
+  if missing.len == 0:
+    result = false
+  else:
+    var line = $missing.len & " missing:"
+    for i in 0 ..< min(missing.len, ShownMissing):
+      line.add (if i == 0: " " else: ", ")
+      line.add missing[i]
+    if missing.len > ShownMissing:
+      line.add ", ..."
+    echo line
+    let
+      folder = quoteShell(dir)
+      inputRel = InputDir.replace('\\', '/')
+      baselineRel = BaselineDir.replace('\\', '/')
+    echo "git init ", folder
+    echo "git -C ", folder, " config remote.origin.url ", CorpusUrl
+    echo "git -C ", folder, " sparse-checkout set ", inputRel, " ", baselineRel
+    echo "git -C ",
+      folder, " fetch --depth=1 --filter=blob:none --no-tags origin ", CorpusCommit
+    echo "git -C ", folder, " checkout --detach ", CorpusCommit
+    result = true
+
 proc table(dir: string): int =
-  var passes = 0
-  try:
-    prepareCorpus(dir)
-    echo "Copyright notice: ", dir / InputDir / "COPYRIGHT"
-    echo "Stream | Class 1 result (measured/allowed)"
-    var files: seq[string]
-    for path in walkDirRec(dir / InputDir):
-      if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
-        files.add path
-    files.sort()
-    for index, name in StreamNames:
-      var file = ""
-      for path in files:
-        if path.splitFile.name == name:
-          file = path
-          break
-      case row(dir, name, file, index)
-      of passed:
-        inc passes
-      of failed:
-        result = 1
-      of refused:
-        discard
-    for file in files:
-      if file.splitFile.name notin StreamNames and
-          row(dir, file.extractFilename, file, -1) == failed:
-        result = 1
-  except CatchableError as error:
-    echo "fail: ", error.msg
+  # A named file that is not there is not a corpus: say so before any decode, and write nothing.
+  if reportMissing(dir):
     result = 1
-  echo passes, " of ", StreamNames.len
+  else:
+    var passes = 0
+    try:
+      echo "Copyright notice: ", dir / InputDir / "COPYRIGHT"
+      echo "Stream | Class 1 result (measured/allowed)"
+      var files: seq[string]
+      for path in walkDirRec(dir / InputDir):
+        if path.splitFile.ext.toLowerAscii in [".j2k", ".j2c", ".jp2"]:
+          files.add path
+      files.sort()
+      for index, name in StreamNames:
+        var file = ""
+        for path in files:
+          if path.splitFile.name == name:
+            file = path
+            break
+        case row(dir, name, file, index)
+        of passed:
+          inc passes
+        of failed:
+          result = 1
+        of refused:
+          discard
+      for file in files:
+        if file.splitFile.name notin StreamNames and
+            row(dir, file.extractFilename, file, -1) == failed:
+          result = 1
+    except CatchableError as error:
+      echo "fail: ", error.msg
+      result = 1
+    echo passes, " of ", StreamNames.len
 
 proc main(args: seq[string]): int =
   if args.len == 3 and args[0] == "--decode":
@@ -378,7 +434,7 @@ proc main(args: seq[string]): int =
   elif args.len == 1:
     result = table(absolutePath(args[0]))
   else:
-    echo "Usage: conformance <folder>   (must not exist yet, or be a corpus fetched before)"
+    echo "Usage: conformance <folder>   (only read; missing files are named)"
     result = 1
 
 when isMainModule and not declared(ConformanceTest):
