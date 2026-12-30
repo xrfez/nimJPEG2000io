@@ -1,6 +1,6 @@
 # Package
 
-version       = "0.2.0"
+version       = "0.3.0"
 author        = "xrfez"
 description   = "A JPEG 2000 decoder in plain Nim: bytes in, pixels out, for input that cannot be trusted"
 license       = "MIT"

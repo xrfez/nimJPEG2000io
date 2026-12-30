@@ -44,7 +44,7 @@ covering several tiles, allow another 32 bytes per tile, including when peeking.
   to the output's top left. RGB clears these rectangles to black and RGBA clears them to
   transparent, including where a repeated sample crosses a tile seam. Check the status for damage
   within a tile that was written.
-- On the one picture that the [benchmark](README.md#how-fast) generates, decoding the whole picture takes
+- On the one picture that the [benchmark](https://github.com/xrfez/nimJPEG2000io/blob/v0.3.0/README.md#how-fast) generates, decoding the whole picture takes
   about as long as in 0.2.0.
 
 ## 0.2.0 - 2026-12-30
