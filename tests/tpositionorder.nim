@@ -8,7 +8,8 @@
 ## PCRL failed with its walk or next step disabled, either pair of comparison keys exchanged
 ## (x with y, component with resolution), or a count order accepted by `startPositions`.
 ## CPRL failed with its order refused, with positions compared before components, or with
-## the next step using the count walk. Its stop check failed when it was given no callback.
+## the next step using the count walk. The bounds failed with the first layer taken for zero, and
+## without the look whether there is a layer to give. Its stop check failed when it was given no callback.
 
 import std/[assertions, random]
 import
@@ -94,6 +95,7 @@ proc checkPoints(
     rasters: var array[33, array[4, Raster]],
     walk: var Walk,
     budget: var Budget,
+    questions: var Questions,
 ) =
   var
     got: PacketKey
@@ -106,7 +108,7 @@ proc checkPoints(
         (x mod p.stepX == 0 or (x == tile.x0 and p.firstX)):
       for l in 0'i64 ..< int64(layers):
         let expected = PacketKey(layer: l, resolution: r, component: c, precinct: p.k)
-        doAssert walk.next(budget, got, done) == j2Ok
+        doAssert walk.next(budget, questions, got, done) == j2Ok
         doAssert not done and got == expected,
           $order & " trial " & $trial & " at " & $(x, y) & ": " & $got & " expected " &
             $expected
@@ -133,7 +135,7 @@ proc checkPoints(
   for row in rasters:
     for p in row:
       doAssert p.k == p.count
-  doAssert walk.next(budget, got, done) == j2Ok and done,
+  doAssert walk.next(budget, questions, got, done) == j2Ok and done,
     "extra packet in trial " & $trial
 
 proc check(
@@ -155,7 +157,7 @@ proc check(
     components.add component(tile, sampling, layers, reduce, order)
     highest = max(highest, sampling.levels - (if order == progRpcl: reduce else: 0))
   doAssert initBudget(0, high(int64), 0, budget) == j2Ok
-  doAssert startWalk(components, budget, questions, walk) == j2Ok,
+  doAssert startWalk(components, [], budget, questions, walk) == j2Ok,
     "start " & $order & " walk"
   if layers == 1:
     doAssert walk.starts.len == 0, "one layer uses one state at a time"
@@ -168,7 +170,9 @@ proc check(
         doAssert walk.starts[r * samplings.len + c] == precincts,
           $order & " precinct state offset"
         precincts += rasters[r][c].count
-  checkPoints(tile, layers, trial, order, samplings.len, highest, rasters, walk, budget)
+  checkPoints(
+    tile, layers, trial, order, samplings.len, highest, rasters, walk, budget, questions
+  )
 
 block coincidentResolutions:
   var s = Sampling(dx: 1, dy: 1, levels: 1)
@@ -245,6 +249,61 @@ block workCharges:
   doAssert walk.next(budget, key, done) == j2Ok and key == PacketKey(layer: 1) and
     not done
   doAssert walk.next(budget, key, done) == j2Ok and done
+
+block bounds:
+  # Two components of two resolutions, 2 by 1 precincts each at the higher one, three layers.
+  var sampling = Sampling(dx: 1, dy: 1, levels: 1)
+  sampling.precincts[0] = Precinct(x: 1, y: 1)
+  sampling.precincts[1] = Precinct(x: 1, y: 1)
+  let one = component(Rect(x1: 4, y1: 2), sampling, 3, 0)
+  var
+    walk: PositionWalk
+    budget = workBudget(high(int64))
+    questions = initQuestions(nil, budget)
+  doAssert preparePositions([one, one], 1, 3, budget, questions, walk) == j2Ok
+
+  proc keys(
+      walk: var PositionWalk,
+      order: ProgressionOrder,
+      layers, resolutions, components: Extent,
+  ): seq[(int, int, int, int)] =
+    var
+      budget = workBudget(high(int64))
+      questions = initQuestions(nil, budget)
+      key: PacketKey
+      done = false
+    let bounds =
+      PacketBounds(layers: layers, resolutions: resolutions, components: components)
+    doAssert walk.startWithin(order, bounds, budget, questions) == j2Ok
+    while not done:
+      doAssert walk.next(budget, key, done) == j2Ok
+      doAssert result.len < 24 or done, "more packets than the tile has"
+      if not done:
+        result.add (
+          int(key.layer), int(key.resolution), int(key.component), int(key.precinct)
+        )
+
+  let all = Extent(past: 99)
+  doAssert walk.keys(progCprl, all, all, all).len == 18
+  doAssert walk.keys(
+    progRpcl, Extent(first: 1, past: 2), all, Extent(first: 1, past: 2)
+  ) == @[(1, 0, 1, 0), (1, 1, 1, 0), (1, 1, 1, 1)]
+  doAssert walk.keys(
+    progPcrl, Extent(first: 1, past: 9), Extent(first: 1, past: 9), all
+  ) ==
+    @[
+      (1, 1, 0, 0),
+      (2, 1, 0, 0),
+      (1, 1, 1, 0),
+      (2, 1, 1, 0),
+      (1, 1, 0, 1),
+      (2, 1, 0, 1),
+      (1, 1, 1, 1),
+      (2, 1, 1, 1),
+    ]
+  doAssert walk.keys(progPcrl, Extent(first: 1, past: 1), all, all).len == 0, "no layer"
+  doAssert walk.keys(progPcrl, all, Extent(first: 2, past: 9), all).len == 0
+  doAssert walk.keys(progPcrl, all, all, Extent(first: 2, past: 9)).len == 0
 
 block invalidSetup:
   let

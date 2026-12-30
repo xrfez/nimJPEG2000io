@@ -10,8 +10,7 @@
 ## one; and in `outputSize` the bound on the levels, either sum of the image's edges and the status
 ## of the plan. Also with no memory for the layout in `outputSize`.
 ## `inventedInfo` was seen to fail with a stand-in that takes a spacing of 0 for 1.
-## The regions of interest: seen to fail with the refusal of a shift taken out of
-## `layout.tileComponent`, and with a shift of 0 refused there too.
+## The regions of interest: seen to fail with a shift refused in `layout.tileComponent`.
 ## The High-throughput styles: seen to fail with their bit read only behind a CAP.
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 
@@ -268,11 +267,11 @@ proc orderOfFaults() =
     j2UnsupportedFeature, j2fPart2AnnexB, options = J2kOptions(reduce: 9)
   )
   doAssert r.marker == 0xFF70
-  # So does a change of the packet order come before a reduction and what the pixels refuse,
-  # but the tiles that it is refused with know no marker.
-  let poc = "\xFF\x5F\x00\x09\x00\x00\x00\x01\x02\x01\x00"
-  let changed = siz(1, 9, @[Deep, Deep]) & poc & Quant & Coding & Tile
-  let c = changed.expect(j2UnsupportedFeature, j2fPoc, options = J2kOptions(reduce: 9))
+  # So do packed packet headers come before a reduction and what the pixels refuse, but the
+  # tiles that they are refused with know no marker.
+  let ppm = "\xFF\x60" & be(8, 2) & "\x00" & be(1, 4) & "\xC7"
+  let packed = siz(1, 9, @[Deep, Deep]) & ppm & Quant & Coding & Tile
+  let c = packed.expect(j2UnsupportedFeature, j2fPpm, options = J2kOptions(reduce: 9))
   doAssert c.marker == 0
   # The settings of a single component are read, and stand in nobody's way.
   let coc = "\xFF\x53\x00\x09\x00\x00\x01\x04\x04\x00\x01"
@@ -335,18 +334,15 @@ func tileWith(header: string): string =
     Tile[SotLen .. ^1]
 
 proc regionsOfInterest() =
-  ## A shift is refused wherever its RGN stands; the four reference pictures with regions are
-  ## held to the same by `referencePictures` in tpeekpictures.nim.
+  ## No shift is refused, wherever its RGN stands. The samples of pictures with regions are checked
+  ## in tdecode.nim and tpacketregions.nim.
   let start = siz(1, 9, @[Grey8, Grey8, Grey8])
-  for shift in [0, 7]:
+  for shift in [0, 7, 255]:
     for data in [
       start & rgn(1, shift) & Quant & Coding & Tile,
       start & Quant & Coding & tileWith(rgn(1, shift)),
     ]:
-      if shift == 0:
-        data.expect(j2Ok)
-      else:
-        data.expect(j2UnsupportedFeature, j2fRgn)
+      data.expect(j2Ok)
 
 proc packedHeaders() =
   ## Packet headers in PPM or PPT are refused by the plan, which knows no marker.
@@ -421,7 +417,15 @@ proc inventedInfo() =
   for depth in [0'i64, -3, 39, high(int64)]:
     var made = info
     made.outputChannels[0].depth = depth
-    doAssert outputSize(made) == 0
+    for pixels in J2kPixels:
+      doAssert outputSize(made, J2kOptions(pixels: pixels)) == 0,
+        $pixels & " of " & $depth
+  for count in [-1'i64, low(int64)]:
+    var made = info
+    made.storedChannels = count
+    for pixels in J2kPixels:
+      doAssert outputSize(made, J2kOptions(pixels: pixels)) == 0,
+        $pixels & " of " & $count
 
 proc main*() =
   workedExample()

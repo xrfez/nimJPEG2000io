@@ -254,11 +254,10 @@ block from_the_block_record:
   var
     budget: Budget
     spec: BlockSpec
-    feature: J2kFeature
     coeff: Coeff
     plane = newSeq[int64](6)
   doAssert initBudget(1_000_000, 0, 0, budget) == j2Ok
-  doAssert initBlock(3, 2, LL, 9, spec, feature) == j2Ok
+  doAssert initBlock(3, 2, LL, 9, 0, spec) == j2Ok
   doAssert spec.setZeroPlanes(4) == j2Ok
   doAssert coeff.start(spec, budget) == j2Ok
   coeff.magnitude[4] = 16

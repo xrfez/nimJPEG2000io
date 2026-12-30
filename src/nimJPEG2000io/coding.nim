@@ -494,9 +494,9 @@ proc resolve*(
 ): J2kStatus {.raises: [].} =
   ## Resolves coding and quantisation, each on its own, in the order tile component, tile
   ## default, main component, main default, and the region of interest in the order tile, main
-  ## header, none. Neither a region, nor a change of the packet order, nor packet headers that
-  ## stand apart are refused here: whoever decodes has to look at `Style.region`,
-  ## `Style.hasChanges` and `Style.headers`.
+  ## header, none. Neither a region nor packet headers that stand apart are refused here, and a
+  ## change of the packet order is only told: whoever decodes has to look at `Style.region`,
+  ## `Style.headers` and `Style.hasChanges`.
   ## Ask `PartIndex.decodable` first: a tile whose own settings are damaged or lost resolves as if
   ## it had none.
   ## Returns `j2BadHeader` when the main header lacks COD or QCD, when there are fewer steps than

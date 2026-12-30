@@ -1,5 +1,47 @@
 # Decode a picture to pixels
 
+## Pixels to show
+
+Request `j2pRgb8` for three bytes per pixel in red, green, blue order, or `j2pRgba8` for a
+fourth byte of straight opacity. The rows are tightly packed, from top to bottom.
+
+```nim
+import nimJPEG2000io
+
+let data = readFile("photo.jp2")
+let options = J2kOptions(pixels: j2pRgba8)
+let peek = peekJ2k(data.toOpenArrayByte(0, data.high), options) # reads the headers only
+
+var pixels = newSeq[byte](outputSize(peek.info, options))
+let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels, options)
+if picture.written == 0:
+  quit picture.describe # no picture
+if not picture.ok:
+  echo "Only part of the picture: ", picture.describe
+elif picture.info.incomplete:
+  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
+```
+
+Grey becomes three equal colour bytes. Signed and wider samples are scaled to 0 through 255,
+and sYCC is converted to RGB. For 8-bit sYCC, a few exact half steps can round one value lower.
+An embedded ICC profile is reported in `info.colourSpaces`. Its colour management is left to
+the caller. CMYK, Lab and unsupported colour or opacity layouts report `j2fDisplayChannels`
+from the peek onward. Use `j2pStored` to get their original samples.
+
+RGBA makes a pixel fully opaque when the file gives no opacity and straightens colours
+stored with premultiplied opacity. RGB drops opacity and keeps the colour values at their
+stored opacity. If some tiles were decoded, a missing tile is black in RGB and transparent
+black in RGBA. Check `picture.ok` and `picture.info.incomplete` to decide how to show the result.
+
+With `j2pRgb8`, a picture stored as red, green and blue of 8 bits goes directly into the caller's
+buffer, with or without an ICC profile. Any other picture is converted, which uses
+a separate buffer for the stored pixels in the requested region and size. It counts toward
+`maxBytes`, including during a peek. `maxSamples` must cover both the stored and display layouts.
+
+## What comes out
+
+With the default `j2pStored`, the output contains samples in the file's format.
+
 The program reads `photo.jp2`, asks what it holds, and decodes it. The comments show what it prints when that
 is `tests/fixtures/rgb53.jp2`.
 
@@ -38,8 +80,6 @@ let at = (y * int(info.output.width) + x) * int(info.pixelStride)
 for channel in info.outputChannels:
   echo sample(pixels, at + int(channel.offset), channel)
 ```
-
-## What comes out
 
 A program can make a file smaller by leaving detail out. That is no fault: `ok` is true, and
 `info.incomplete` is true too. The picture is whole, but less sharp, in all of it or in some places.
@@ -121,8 +161,8 @@ for y in 0 ..< int(output.height):
 When every component has the coarser grid, the picture itself is smaller: `info.pixelSpacing` is above 1,
 and `info.output` counts pixels, not the points of `info.image`.
 
-Look at `info.colourSpaces` before you show such a picture: it is often `j2cSycc`. The three channels are then
-brightness and two colour differences, not R, G and B, and they are not converted: convert them yourself.
+A picture with colour at half size often declares `j2cSycc` in `info.colourSpaces`. With stored
+output its channels are brightness and two colour differences. Ask for display pixels to convert them.
 
 ## Eight bits for a screen
 

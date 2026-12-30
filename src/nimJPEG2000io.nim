@@ -4,17 +4,18 @@
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
+import std/sequtils
 import
   nimJPEG2000io/[
-    budget, channels, coding, decode, grid, jp2, layout, markers, parts, pixels, tile,
-    types,
+    budget, channels, coding, decode, displayoutput, grid, jp2, layout, markers, parts,
+    pixels, tile, types,
   ]
 
 export
-  types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kWrapper,
-  types.J2kColourKind, types.J2kSpan, types.J2kColourSpace, types.J2kComponent,
-  types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel, types.J2kInfo,
-  types.J2kResult, types.DefaultMaxWidth, types.DefaultMaxHeight,
+  types.J2kStatus, types.J2kFeature, types.J2kRect, types.J2kOptions, types.J2kPixels,
+  types.J2kWrapper, types.J2kColourKind, types.J2kSpan, types.J2kColourSpace,
+  types.J2kComponent, types.J2kChannelKind, types.J2kChannel, types.J2kOutputChannel,
+  types.J2kInfo, types.J2kResult, types.DefaultMaxWidth, types.DefaultMaxHeight,
   types.DefaultMaxSamples, types.DefaultMaxBytes, types.DefaultMaxWork, types.ok,
   types.describe
 
@@ -48,6 +49,7 @@ type
     channels: Channels
     plan: Plan
     format: PixelFormat
+    display: DisplayOutput
     badTiles: set[uint16] ## The tiles of the request whose settings cannot be right.
     decodable: bool
       ## Nothing is in the way of a decode, though some tiles may be skipped.
@@ -179,9 +181,15 @@ proc layOutPixels(made: var Prepared, info: var J2kInfo): J2kStatus =
     info.pixelStride = made.format.pixelStride
 
 proc planRequest(
-    made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
-) =
+    made: var Prepared,
+    data: openArray[byte],
+    options: J2kOptions,
+    r: var J2kResult,
+    displayFeature: var J2kFeature,
+): J2kStatus =
   ## Goes on from a canvas: channels, plan, pixel layout, and what stands in the way of the tiles.
+  ## Returns `j2UnsupportedFeature`, named in `displayFeature`, for a picture that cannot be shown
+  ## as `options.pixels` asks, which is told last. Anything else is noted in `r`.
   var feature: J2kFeature
   r.note made.tellChannels(data, r.info)
   r.note plan(made.canvas, options, made.limits, made.plan)
@@ -201,6 +209,15 @@ proc planRequest(
   let pixels = made.layOutPixels(r.info)
   if standing == j2Ok:
     standing = pixels
+  if r.ok and standing == j2Ok and options.pixels != j2pStored:
+    let display = planOutput(
+      r.info, data, options.pixels, made.format, made.budget, made.display,
+      displayFeature,
+    )
+    if display == j2UnsupportedFeature:
+      result = display
+    else:
+      standing = display
   if r.ok:
     let tiles = checkTiles(
       made.canvas, made.styles, made.index, request, made.format, made.channels,
@@ -210,7 +227,9 @@ proc planRequest(
     if tiles == j2InvalidRequest:
       # Also for a tile with fewer levels than the main header, and than the request skips.
       r.info.output = J2kRect()
-  made.decodable = r.ok
+  made.decodable = r.ok and result == j2Ok
+  if made.decodable and options.pixels != j2pStored:
+    r.info.tellDisplay(options.pixels)
 
 proc prepare(
     made: var Prepared, data: openArray[byte], options: J2kOptions, r: var J2kResult
@@ -221,8 +240,10 @@ proc prepare(
   ## The first failure counts, in this order: the limits, the wrapper, the main header, the
   ## tile-parts, the channels' boxes, the request, the settings of the tiles in their order, the levels
   ## of the main header, the pixels, then what else is not built of the tiles, and their memory.
+  ## The limits on the pixels are those on the stored layout and then on the RGB or RGBA asked for.
   ## Only what a decode goes on behind waits until the end: first settings of a tile that cannot
-  ## be right, wherever it stands, then a cut or a fault among the tile-parts.
+  ## be right, wherever it stands, then a cut or a fault among the tile-parts. Behind these comes
+  ## `j2fDisplayChannels`, for a picture that decodes, but not to RGB or RGBA.
   r.note limitsInForce(options, made.limits)
   if r.ok:
     # Only a negative limit fails.
@@ -239,13 +260,17 @@ proc prepare(
   )
   if parts notin {j2CutData, j2BadHeader}:
     r.note(parts, made.index.feature, made.index.marker)
+  var
+    displayStatus = j2Ok
+    displayFeature: J2kFeature
   if made.canvas.components.len > 0:
-    made.planRequest(data, options, r)
+    displayStatus = made.planRequest(data, options, r, displayFeature)
   if made.badTiles != {}:
     r.note j2BadHeader
   r.note(parts, marker = made.index.marker)
   if made.wrapper.cut:
     r.note j2CutData
+  r.note(displayStatus, displayFeature)
 
 proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises: [].} =
   ## Reads the headers in `data` and tells what the picture is and what `options` ask of it. No
@@ -259,10 +284,53 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## are missing or damaged. They are told when nothing else is in the way, and a tile with settings
   ## that cannot be right before anything missing or damaged, wherever it stands.
   ##
-  ## The lists in `info` are copies, and count towards `maxBytes`.
+  ## The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel
+  ## buffer when the requested display format needs conversion. A refused display layout
+  ## gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
   var made: Prepared
   result = J2kResult()
   made.prepare(data, options, result)
+
+proc decodePrepared(
+    made: var Prepared,
+    work: var Workspace,
+    data: openArray[byte],
+    dst: var openArray[byte],
+    options: J2kOptions,
+    r: var J2kResult,
+) =
+  let bytes =
+    if options.pixels == j2pStored: made.format.totalBytes else: made.display.bytes
+  if bytes > int64(dst.len):
+    r.endWith(j2BufferTooSmall)
+  else:
+    var
+      emitted = false
+      incomplete = false
+      last: int64 # Only the display conversion needs it.
+      feature = j2fUnspecified
+    let status =
+      if options.pixels != j2pStored:
+        work.decodeDisplay(
+          data, made.canvas, made.styles, made.index, made.plan, made.format,
+          made.channels, made.badTiles, options.stop, made.budget, made.display, dst,
+          emitted, incomplete, feature,
+        )
+      else:
+        work.decodeTiles(
+          data, made.canvas, made.styles, made.index, made.plan, made.format,
+          made.channels, made.badTiles, options.stop, made.budget, dst, emitted,
+          incomplete, last, feature,
+        )
+    if status in TileFaults:
+      # What the headers told comes first.
+      r.note(status)
+    elif status != j2Ok:
+      r.endWith(status, feature)
+    if emitted:
+      r.written = int(bytes)
+      # It describes a picture, so it stays false without one.
+      r.info.incomplete = incomplete
 
 proc decodeJ2k*(
     decoder: var J2kDecoder,
@@ -272,8 +340,9 @@ proc decodeJ2k*(
 ): J2kResult {.raises: [].} =
   ## Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes,
   ## rows from top to bottom without padding, and in each pixel the channels as
-  ## `J2kInfo.outputChannels` lists them. Samples keep the depth and sign of the file, and colours
-  ## are not converted. A longer `dst` is left as it is behind the picture, and a shorter one
+  ## `J2kInfo.outputChannels` lists them. `options.pixels` selects stored samples, RGB, or straight
+  ## RGBA. Display formats use one byte per channel. A longer `dst` is left as it is behind the
+  ## picture, and a shorter one
   ## returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
   ##
   ## `written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after
@@ -289,7 +358,8 @@ proc decodeJ2k*(
   ## Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
   ## of the largest. Once one is written, `written` is the size of the output also after
   ## `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not
-  ## reached gives zero wherever its samples would appear. If no tile of the request can be
+  ## reached gives zero wherever its samples would appear in stored output, and a black or
+  ## transparent rectangle in RGB or RGBA. If no tile of the request can be
   ## read, `written` is 0 and `dst` is untouched.
   ##
   ## `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
@@ -302,28 +372,7 @@ proc decodeJ2k*(
   result = J2kResult()
   made.prepare(data, options, result)
   if made.decodable:
-    if made.format.totalBytes > int64(dst.len):
-      result.endWith(j2BufferTooSmall)
-    else:
-      var
-        emitted = false
-        incomplete = false
-        feature = j2fUnspecified
-      let status = decoder.work.decodeTiles(
-        data, made.canvas, made.styles, made.index, made.plan, made.format,
-        made.channels, made.badTiles, options.stop, made.budget, dst, emitted,
-        incomplete, feature,
-      )
-      if status in TileFaults:
-        # What the headers told comes first.
-        result.note(status)
-      elif status != j2Ok:
-        result.endWith(status, feature)
-      if emitted:
-        # Not more than `dst` holds, so it fits an int.
-        result.written = int(made.format.totalBytes)
-        # It describes a picture, so it stays false without one.
-        result.info.incomplete = incomplete
+    made.decodePrepared(decoder.work, data, dst, options, result)
 
 proc decodeJ2k*(
     data: openArray[byte], dst: var openArray[byte], options = J2kOptions()
@@ -353,8 +402,10 @@ func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
 
 func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
   ## Returns the bytes that a decode with `options` writes: rows from top to bottom without
-  ## padding, `info.pixelStride` bytes a pixel. `info` is from a peek, which may have had other
-  ## options.
+  ## padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored
+  ## pixel. The peek may have used a different region, reduction, format, callback or resource
+  ## limits. To size stored pixels from a successful RGB or RGBA peek, peek again with
+  ## `j2pStored`. This call returns 0 when the stored layout is unavailable.
   ##
   ## Returns 0 when no pixels would come of it: the region or reduction is not valid for the
   ## picture or holds no pixel, a limit is negative, the picture passes `maxWidth`,
@@ -382,7 +433,20 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
     # The plan knows no levels. More than a header can give are no picture's.
     if info.mainLevels > MaxDecompositionLevels or options.reduce > info.mainLevels:
       status = j2InvalidRequest
-  if status == j2Ok:
+  if status == j2Ok and options.pixels != j2pStored:
+    if info.outputChannels.len > 0 and info.storedChannels >= 0 and
+        info.outputChannels.allIt(sampleBytes(it.depth) > 0):
+      let
+        width = request.output.x1 - request.output.x0
+        height = request.output.y1 - request.output.y0
+        count = options.pixels.displayChannels
+        stored =
+          if info.storedChannels == 0: info.outputChannels.len else: info.storedChannels
+      var bytes: int64
+      status = displayBytes(width, height, count, bytes)
+      if status == j2Ok and bytes div count <= limits.maxSamples div max(count, stored):
+        result = int(bytes)
+  elif status == j2Ok and info.storedChannels == 0:
     var sources = newSeqOfCap[ChannelSource](info.outputChannels.len)
     for channel in info.outputChannels:
       sources.add ChannelSource(
@@ -391,5 +455,5 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
     status = pixelFormat(
       request.output, canvas.components, sources, request.pixelSpacing, budget, format
     )
-  if status == j2Ok and format.totalBytes <= int64(high(int)):
-    result = int(format.totalBytes)
+    if status == j2Ok and format.totalBytes <= int64(high(int)):
+      result = int(format.totalBytes)

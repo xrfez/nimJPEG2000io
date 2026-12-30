@@ -3,8 +3,8 @@
 
 import
   ./[
-    budget, channels, coding, grid, layout, output, packets, parts, passes, pixels,
-    rows, segments, synthesis, types,
+    budget, changes, channels, coding, grid, layout, output, packets, parts, passes,
+    pixels, rows, segments, synthesis, types,
   ]
 
 const
@@ -95,12 +95,13 @@ func tileMemory(
     components: openArray[TileComponent],
     format: PixelFormat,
     sources: openArray[ChannelSource],
+    changes: openArray[OrderChange],
     bytes: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
   ## Counts what the stages hold together for one tile. See `checkTiles`.
   var total = 0'i64
-  result = packetMemory(components, total, feature)
+  result = packetMemory(components, total, feature, changes)
   if result == j2Ok:
     result = checkedAdd(total, CoeffBytes + FlagBytes, total)
   for tc in components:
@@ -193,9 +194,14 @@ proc checkTile(
 ): J2kStatus =
   ## Fills `components` with those of `tile`, asks each stage, and counts the tile's memory.
   result = plan.tileComponents(canvas, styles, tile, budget, components, feature)
+  template changes(): untyped =
+    styles.changesOf(uint16(tile))
+
   if result == j2Ok:
-    # A file can name very many sources, and every tile has them walked.
-    result = budget.charge(costWork, SourceWork * int64(channels.sources.len))
+    # A file can name very many sources and volumes, and every tile has them walked.
+    result = budget.charge(
+      costWork, SourceWork * int64(channels.sources.len) + int64(changes.len)
+    )
   if result == j2Ok:
     result = components.chargePrecincts(budget)
   if result == j2Ok:
@@ -205,8 +211,9 @@ proc checkTile(
   if result == j2Ok:
     result = checkWavelets(components, feature)
   if result == j2Ok:
-    result =
-      tileMemory(canvas, plan, components, format, channels.sources, bytes, feature)
+    result = tileMemory(
+      canvas, plan, components, format, channels.sources, changes, bytes, feature
+    )
   if result == j2Ok:
     for tc in components:
       result = refusal(tc.style.coding, feature)
@@ -332,7 +339,8 @@ proc checkTiles*(
   ##   largest precinct, or of all precincts when there are several layers. The table of the packet
   ##   order is in that count, though it is given back before the planes are made. For each
   ##   component and resolution it takes 8 bytes in LRCP and RLCP or 88 in RPCL, PCRL and CPRL,
-  ##   plus 8 bytes with several layers;
+  ##   plus 8 bytes with several layers. A tile that changes its order takes 16, or 104 when one
+  ##   of the volumes is in RPCL, PCRL or CPRL, 2 for each precinct and 10 for each volume;
   ## - the coefficients and the flags of one block, as the blocks of all components are decoded
   ##   one after the other;
   ## - the planes of every component. They are rebuilt one after the other, but the pixels are
@@ -345,8 +353,8 @@ proc checkTiles*(
   ## come in several spans.
   ##
   ## The memory is charged and given back, so that `budget` has as much left as before. The work
-  ## stays charged: that of `tileComponent`, and for each tile 4 units for each source and
-  ## 40 for each precinct that `packetMemory` looks at.
+  ## stays charged: that of `tileComponent`, and for each tile 4 units for each source, one for
+  ## each change of its packet order and 40 for each precinct that `packetMemory` looks at.
   ##
   ## `stop` is asked between two tiles, when another `WorkPerQuestion` units are done, and not again
   ## after it said true, which returns `j2Stopped`. A picture of one tile brings no question.

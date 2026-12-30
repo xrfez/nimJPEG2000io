@@ -88,8 +88,7 @@ proc bandBlocks(p: Picture, r: int, band: SubBand, s: var Stream): BandBlocks =
       var b = PictureBlock(lengthBits: 3)
       doAssert codeBlockRect(grid, i, b.bounds) == j2Ok
       let (width, height) = (b.bounds.x1 - b.bounds.x0, b.bounds.y1 - b.bounds.y0)
-      doAssert initBlock(width, height, band, quant.planes, b.spec, feature, p.shift) ==
-        j2Ok
+      doAssert initBlock(width, height, band, quant.planes, p.shift, b.spec) == j2Ok
       result.blocks.add b
 
 proc readBlock(

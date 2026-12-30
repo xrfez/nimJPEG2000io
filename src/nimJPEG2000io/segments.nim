@@ -131,19 +131,14 @@ func isBlockSize*(width, height: int64): bool {.raises: [].} =
     width * height <= MaxBlockSamples
 
 proc initBlock*(
-    width, height: int64,
-    band: SubBand,
-    planes: int,
-    spec: var BlockSpec,
-    feature: var J2kFeature,
-    shift = 0,
+    width, height: int64, band: SubBand, planes, shift: int, spec: var BlockSpec
 ): J2kStatus {.raises: [].} =
   ## Starts a block that no packet has included yet. `planes` is Mb. A header can make it zero
   ## or negative (T.800 E-2): then the band has no planes. `shift` is the scaling value s of the
-  ## component's region of interest (`Region.shift`), whose planes are not counted in `planes`.
+  ## component's region of interest (`Region.shift`), zero without one. Its planes are not
+  ## counted in `planes`.
   ## Returns `j2InvalidRequest` for a side outside 1 to `MaxBlockSide`, an area over
   ## `MaxBlockSamples`, more than `MaxPlanes` planes, or a shift outside 0 to `MaxShift`.
-  ## Refuses nothing by name, so `feature` stays as it is.
   if not isBlockSize(width, height):
     result = j2InvalidRequest
   elif planes > MaxPlanes or shift < 0 or shift > MaxShift:
@@ -157,6 +152,17 @@ proc initBlock*(
       planes: int16(max(planes, 0)),
     )
     result = j2Ok
+
+proc initBlock*(
+    width, height: int64,
+    band: SubBand,
+    planes: int,
+    spec: var BlockSpec,
+    feature: var J2kFeature,
+    shift: int,
+): J2kStatus {.raises: [], deprecated: "give `shift` before `spec`, without `feature`".} =
+  ## The same with the parameters that tests/fuzz/fpasses.nim gives. `feature` stays as it is.
+  initBlock(width, height, band, planes, shift, spec)
 
 proc setZeroPlanes*(spec: var BlockSpec, count: int): J2kStatus {.raises: [].} =
   ## Records the empty bit-planes a packet header gives when it first includes the block.

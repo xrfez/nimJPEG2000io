@@ -13,10 +13,13 @@ type
     x, y, precinct, resolution, component: int64
 
   PositionWalk* = object
-    ## One heap head for each nonempty component-resolution raster. A default walk is done.
-    grids: seq[Lattice]
+    ## One heap head for each nonempty component-resolution raster within the bounds. A default
+    ## walk is done.
+    grids: seq[Lattice] ## Of the whole tile, resolution by resolution.
     heap: seq[Head]
-    components, layers, layer: int64
+    components, layers: int64 ## The whole tile.
+    layersWithin: Extent ## The layers to give of each precinct.
+    layer: int64
     order: ProgressionOrder
 
 const PositionOrders* = {progRpcl, progPcrl, progCprl}
@@ -96,37 +99,70 @@ proc collectGrids(
         if result != j2Ok:
           return
 
-proc seed(
-    walk: var PositionWalk,
-    starts: var seq[int64],
-    budget: var Budget,
-    questions: var Questions,
-): J2kStatus =
-  walk.heap = newSeqOfCap[Head](walk.grids.len)
-  if walk.layers > 1:
-    starts = newSeqOfCap[int64](walk.grids.len)
+func listStarts(walk: PositionWalk, starts: var seq[int64]): J2kStatus =
+  ## Fills `starts` with the number of precincts before each raster.
   var precincts = 0'i64
   result = j2Ok
-  for slot, grid in walk.grids:
-    # An insertion climbs at most log2(heap length + 1) levels, with one comparison per level.
-    result = budget.charge(costWork, 8 + 4 * fastLog2(walk.heap.len + 1))
+  starts = newSeqOfCap[int64](walk.grids.len)
+  for grid in walk.grids:
     if result == j2Ok:
-      result = questions.askWhenDue(budget)
-    if result == j2Ok and walk.layers > 1:
       starts.add precincts
       result = checkedAdd(precincts, grid.count, precincts)
-    if result != j2Ok:
-      return
-    if grid.count > 0:
-      walk.heap.push(
-        Head(
-          x: grid.x,
-          y: grid.y,
-          resolution: slot div walk.components,
-          component: slot mod walk.components,
-        ),
-        walk.order,
-      )
+
+proc startWithin*(
+    walk: var PositionWalk,
+    order: ProgressionOrder,
+    bounds: PacketBounds,
+    budget: var Budget,
+    questions: var Questions,
+): J2kStatus {.raises: [].} =
+  ## Starts again at the first packet within `bounds`, whatever was given before, and gives the
+  ## packets in `order`, one of `PositionOrders`, from now on. What lies outside the tile has no
+  ## packets. `walk` is one that `preparePositions` made.
+  ## Charges work for each raster within the bounds, and asks `questions` as work comes due.
+  ## After a failure the walk has to be started again.
+  let within = bounds.clip(
+    walk.layers, walk.grids.len div max(walk.components, 1), walk.components
+  )
+  walk.order = order
+  walk.layersWithin = within.layers
+  walk.layer = within.layers.first
+  walk.heap.setLen(0)
+  result = j2Ok
+  if within.layers.first < within.layers.past:
+    for r in within.resolutions.first ..< within.resolutions.past:
+      for c in within.components.first ..< within.components.past:
+        # An insertion climbs at most log2(heap length + 1) levels, with one comparison per level.
+        result = budget.charge(costWork, 8 + 4 * fastLog2(walk.heap.len + 1))
+        if result == j2Ok:
+          result = questions.askWhenDue(budget)
+        if result != j2Ok:
+          return
+        let grid = walk.grids[r * walk.components + c]
+        if grid.count > 0:
+          walk.heap.push(Head(x: grid.x, y: grid.y, resolution: r, component: c), order)
+
+proc preparePositions*(
+    components: openArray[TileComponent],
+    highest: int,
+    layers: uint16,
+    budget: var Budget,
+    questions: var Questions,
+    walk: var PositionWalk,
+): J2kStatus {.raises: [].} =
+  ## Collects the rasters of a tile through resolution `highest` inclusive for the walks that
+  ## `startWithin` starts, any number of them. Until then there is no packet to give.
+  ## The caller charges the memory of its grids and heap. Charges work for each slot.
+  ## On failure `walk` is unchanged.
+  if components.len notin 1 .. MaxComponents or highest notin 0 .. MaxDecompositionLevels or
+      layers == 0:
+    result = j2InvalidRequest
+  else:
+    var fresh = PositionWalk(components: components.len, layers: int64(layers))
+    result = collectGrids(components, highest, budget, questions, fresh.grids)
+    if result == j2Ok:
+      fresh.heap = newSeqOfCap[Head](fresh.grids.len)
+      walk = fresh
 
 proc startPositions*(
     order: ProgressionOrder,
@@ -143,17 +179,22 @@ proc startPositions*(
   ## Charges work for each slot and for seeding the heap. Asks `questions` as work comes due.
   ## An order outside `PositionOrders` returns `j2InvalidRequest`.
   ## On failure `walk` and `starts` are unchanged.
-  if order notin PositionOrders or components.len notin 1 .. MaxComponents or
-      highest notin 0 .. MaxDecompositionLevels or layers == 0:
+  if order notin PositionOrders:
     result = j2InvalidRequest
   else:
     var
-      fresh =
-        PositionWalk(order: order, components: components.len, layers: int64(layers))
+      fresh: PositionWalk
       offsets: seq[int64] = @[]
-    result = collectGrids(components, highest, budget, questions, fresh.grids)
+    result = preparePositions(components, highest, layers, budget, questions, fresh)
+    if result == j2Ok and layers > 1:
+      result = fresh.listStarts(offsets)
     if result == j2Ok:
-      result = fresh.seed(offsets, budget, questions)
+      let whole = PacketBounds(
+        layers: Extent(past: int64(layers)),
+        resolutions: Extent(past: highest + 1),
+        components: Extent(past: components.len),
+      )
+      result = fresh.startWithin(order, whole, budget, questions)
     if result == j2Ok:
       walk = fresh
       starts = offsets
@@ -179,14 +220,14 @@ proc next*(
     walk: var PositionWalk, budget: var Budget, key: var PacketKey, done: var bool
 ): J2kStatus {.raises: [].} =
   ## Gives a packet in the chosen order, or sets `done` and leaves `key` unchanged at the end.
-  ## Charges one unit per packet and the cost of advancing the heap on the final layer.
+  ## Charges one unit per packet and the cost of advancing the heap on the last layer to give.
   ## If the work is refused, the walk and both outputs are unchanged.
   if walk.heap.len == 0:
     done = true
     result = j2Ok
   else:
     let
-      last = walk.layer == walk.layers - 1
+      last = walk.layer == walk.layersWithin.past - 1
       advanceWork =
         if last:
           # Sifting down compares the children and then the chosen child against the head.
@@ -204,7 +245,7 @@ proc next*(
       )
       done = false
       if last:
-        walk.layer = 0
+        walk.layer = walk.layersWithin.first
         walk.advance(head)
       else:
         inc walk.layer

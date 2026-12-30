@@ -21,48 +21,13 @@ const
   Eph = [0xFF'u8, 0x92]
   SopBytes = 6
 
-type
-  Bounds = object ## A packet in the data.
-    span: int ## The tile-part it lies in.
-    first, body, past: int64
-
-  Rule = enum ## Before which packets an SOP is put.
-    none
-    everySecond
-    all
+type Rule = enum ## Before which packets an SOP is put.
+  none
+  everySecond
+  all
 
 func sop(number: int): seq[byte] =
   @Sop & @[0'u8, 4, uint8(number shr 8 and 0xFF), uint8(number and 0xFF)]
-
-proc bounds(tile: Tile): seq[Bounds] =
-  ## The packets of a tile without markers. The place told for a tile that lacks its last byte is
-  ## the end of the packet before.
-  let whole = tile.read()
-  doAssert whole.status == j2Ok
-  var bodies: seq[int64]
-  for piece in whole.blocks.pieces:
-    for span in piece.spans:
-      bodies.add span.offset
-  var cut = tile
-  while cut.spans.len > 0:
-    let last = cut.spans[^1]
-    if last.len == 0:
-      cut.spans.setLen(cut.spans.len - 1)
-    else:
-      dec cut.spans[^1].len
-      let
-        got = cut.read()
-        past = last.offset + last.len
-        first = if got.inSpan == cut.spans.high: got.past else: last.offset
-      doAssert got.status == j2CutData
-      var body = past
-      for at in bodies:
-        if at in first ..< past:
-          body = min(body, at)
-      result.insert(
-        Bounds(span: cut.spans.high, first: first, body: body, past: past), 0
-      )
-      cut.spans[^1].len = first - last.offset
 
 proc marked(tile: Tile, packets: seq[Bounds], rule: Rule, eph: bool): Tile =
   ## The same packets with markers between them, each part still with its own.
@@ -80,17 +45,6 @@ proc marked(tile: Tile, packets: seq[Bounds], rule: Rule, eph: bool): Tile =
       result.data.add Eph
     result.data.add tile.data[int(packet.body) ..< int(packet.past)]
     result.spans[^1].len = result.data.len - result.spans[^1].offset
-
-func contents(tile: Tile, got: Outcome): seq[(Piece, seq[byte])] =
-  ## The blocks with their bytes in place of where these lie.
-  for piece in got.blocks.pieces:
-    var
-      bytes: seq[byte]
-      plain = piece
-    for i, span in piece.spans:
-      bytes.add tile.data[int(span.offset) ..< int(span.offset + span.len)]
-      plain.spans[i].offset = 0
-    result.add (plain, bytes)
 
 proc testEveryOrder() =
   # Layers, precincts and tile-parts, whole and as a smaller size of a region.

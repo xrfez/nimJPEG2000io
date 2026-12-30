@@ -41,8 +41,7 @@ proc makeBudget(memory = Ample): Budget =
   doAssert initBudget(memory, 0, 0, result) == j2Ok
 
 proc makeBlock(width, height: int64, planes: int, band = LL, shift = 0): BlockSpec =
-  var feature: J2kFeature
-  doAssert initBlock(width, height, band, planes, result, feature, shift) == j2Ok
+  doAssert initBlock(width, height, band, planes, shift, result) == j2Ok
 
 proc spansOf(list: BlockSpans, spec: BlockSpec): seq[Span] =
   for span in list.spans(spec):
@@ -277,9 +276,7 @@ block most_passes:
       doAssert spec.passes == most
 
 block block_bounds:
-  var
-    spec = makeBlock(4, 4, 5)
-    feature: J2kFeature
+  var spec = makeBlock(4, 4, 5)
   let before = spec
   for (width, height) in [
     (0'i64, 4'i64),
@@ -291,11 +288,11 @@ block block_bounds:
     (1'i64, 1025'i64),
     (high(int64), high(int64)),
   ]:
-    doAssert initBlock(width, height, HH, 5, spec, feature) == j2InvalidRequest,
+    doAssert initBlock(width, height, HH, 5, 0, spec) == j2InvalidRequest,
       $width & "x" & $height
-  doAssert initBlock(4, 4, HH, 38, spec, feature) == j2InvalidRequest
+  doAssert initBlock(4, 4, HH, 38, 0, spec) == j2InvalidRequest
   for shift in [low(int), -1, 256, high(int)]:
-    doAssert initBlock(4, 4, HH, 5, spec, feature, shift) == j2InvalidRequest, $shift
+    doAssert initBlock(4, 4, HH, 5, shift, spec) == j2InvalidRequest, $shift
   doAssert SegmentsUnsupportedFeatures == {j2fHighThroughput}
   doAssert spec == before, "a refusal leaves the block alone"
   doAssert spec.setZeroPlanes(6) == j2BadPacket

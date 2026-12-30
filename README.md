@@ -28,10 +28,11 @@ Nim 2.4.2 or newer.
 import nimJPEG2000io
 
 let data = readFile("photo.jp2")
-let peek = peekJ2k(data.toOpenArrayByte(0, data.high)) # reads the headers only
+let options = J2kOptions(pixels: j2pRgb8)
+let peek = peekJ2k(data.toOpenArrayByte(0, data.high), options) # reads the headers only
 
-var pixels = newSeq[byte](outputSize(peek.info))
-let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels)
+var pixels = newSeq[byte](outputSize(peek.info, options))
+let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels, options)
 if picture.written == 0:
   quit picture.describe # no picture
 if not picture.ok:
@@ -40,45 +41,47 @@ elif picture.info.incomplete:
   echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
 
 let size = picture.info.output
-echo size.width, " x ", size.height, " pixels in ", picture.written, " bytes"
-# tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43 pixels in 7869 bytes
+echo size.width, " x ", size.height
+# tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43
 ```
 
 Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor with AVX2
 (most Intel since 2013, AMD since 2017) add `--passC:-march=x86-64-v3`. `-d:danger` disables Nim's runtime checks.
 
-[Decode a picture](docs/guide/decode.md) says how the pixels lie in the buffer. Colours are not converted.
+Each pixel in the example has three bytes in red, green, blue order. Use `j2pRgba8` for a
+fourth byte of opacity or `j2pStored` for the file's samples. [Decode a picture](docs/guide/decode.md#pixels-to-show).
 
 ## What is decoded
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of
   its own, shown as it is.
 - Pictures in one tile or in many, in any number of tile-parts, with packets in LRCP, RLCP, RPCL,
-  PCRL or CPRL order. Any number of quality layers, precincts of any size, and the markers SOP and EPH
-  between the packets.
+  PCRL or CPRL order, which can change within a tile (POC). Any number of quality layers, precincts of any
+  size, and the markers SOP and EPH between the packets.
 - When a tile has invalid coding settings, `j2BadHeader` can come with a partial picture. The bad tile
-  is zero wherever its samples would appear if another tile can be decoded.
+  is black in RGB and transparent in RGBA if another tile can be decoded.
 - Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
   [Sample storage](docs/guide/decode.md#what-comes-out) gives the byte widths and order.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
   components, as long as all have the same wavelet.
 - Every code-block style of Part 1: BYPASS, RESET, TERMALL, vertically causal contexts, predictable
   termination and segmentation symbols, alone or together.
+- Regions of interest (RGN, the Maxshift method), of the whole picture, one component or one tile. They come out
+  like the rest of the picture.
 - Components at different spacings, as colour at half size (4:2:0, 4:2:2): each sample is repeated over its
   pixels. [Colour at half size](docs/guide/decode.md#colour-at-half-size) says how to get the
   stored samples back.
 - Palettes, components mapped to channels, colours in another order than R, G, B, and opacity, straight or
-  premultiplied. The channels come out as the file has them, nothing moved or blended, and `info.channels`
-  says [which is which](docs/guide/decode.md#which-channel-is-which).
+  premultiplied. With stored output, `info.channels` says [which is which](docs/guide/decode.md#which-channel-is-which).
 
 The words for the parts of a file (tile, tile-part, quality layer, precinct, packet order, code-block) are in
 [Words of the file](docs/limits.md#words-of-the-file).
 
 ## What is refused
 
-The decoder refuses changes of packet order (POC), Maxshift regions of interest with a nonzero shift,
-packed packet headers, mixed wavelets within a tile, Part 2 coding extensions, Motion JPEG 2000
-(Part 3), High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
+The decoder refuses packed packet headers (PPM, PPT), mixed wavelets within a tile, Part 2 coding
+extensions, Motion JPEG 2000 (Part 3), High-throughput JPEG 2000 (Part 15), and JPX files outside the
+first-picture subset above.
 
 `peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)
 for writing JPEG 2000 and other operations outside the decoder's scope.

@@ -441,6 +441,7 @@ block regions_of_interest:
     ("grey53roi", 0, 11, 1, 0),
     ("grey53roitile", 0, 11, 4, 14),
     ("rgb53roi", 1, 11, 1, 0),
+    ("grey97roi", 0, 12, 1, 0),
   ]:
     let
       r = reference(name & ".j2k", 0)
@@ -449,11 +450,14 @@ block regions_of_interest:
       qcd = header.bodies(Qcd)[0]
     # Crgn, Srgn (Maxshift) and SPrgn, the shift (T.800 A.6.3)
     doAssert header.bodies(Rgn) == @[@[byte(component), 0, byte(shift)]], name
-    doAssert qcd.len == 8, name # Sqcd, then an exponent for each of the seven bands
+    # Sqcd, then a step for each of the seven bands: with 9/7 the exponent is in the first of two
+    # bytes (T.800 Table A.28)
+    let size = if name.startsWith("grey97"): 2 else: 1
+    doAssert qcd.len == 1 + 7 * size, name
     var most = 0
-    for value in qcd[1 .. ^1]:
+    for i in countup(1, qcd.high, size):
       # Mb of T.800 equation E-2: guard bits and exponent less 1
-      most = max(most, (qcd[0] shr 5).int + (value shr 3).int - 1)
+      most = max(most, (qcd[0] shr 5).int + (qcd[i] shr 3).int - 1)
     # beside a background the shift is at least every Mb (T.800 H.2), here just that
     doAssert (if name.endsWith("component"): shift > most
     else: shift == most), name

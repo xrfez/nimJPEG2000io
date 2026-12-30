@@ -32,17 +32,21 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `synthesis.nim` rebuilds a window of a tile-component from its bands, one pass a level, in planes it keeps for the next one. It owns the count of their samples.
 - `order.nim` walks the precinct count table lazily in LRCP or RLCP order. Both use the same linked
   runs of empty entries. In RLCP each resolution row repeats for every layer and an empty row is
-  passed once.
+  passed once. A walk can start again within bounds, and in the other order.
 - `positionorder.nim` merges the raster of precinct positions for each component and resolution in
   RPCL, PCRL or CPRL order. A binary heap holds the next precinct of each nonempty raster and
   compares heads by (resolution, y, x, component) for RPCL, (y, x, component, resolution) for PCRL,
   and (component, y, x, resolution) for CPRL.
   It advances after the precinct's last layer. The walk charges for setup, each packet and each advance.
-- `packetcounts.nim` tells what the codestream's headers say of a tile's packets before one is read: the blocks and bit-planes of a precinct, the memory that reading takes, and what is refused. It also declares the records of what is known of a block, a band and a precinct, because it counts their sizes; `packets.nim` fills them. All of it follows from the headers alone, so it sees no byte of a packet, allocates nothing and never imports `packets.nim`.
+  It can start again within bounds and in another of these orders, with the rasters it has.
+- `packetcounts.nim` tells what the codestream's headers say of a tile's packets before one is read: the blocks of a precinct and their bit-planes, with the shift of a region of interest beside them, the memory that reading takes, and what is refused. It also declares the records of what is known of a block, a band and a precinct, because it counts their sizes; `packets.nim` fills them. All of it follows from the headers alone, so it sees no byte of a packet, allocates nothing and never imports `packets.nim`.
 - `packetwalk.nim` selects the tile's walk and maps each resolution and component to its first
   precinct state for a tile with several layers. An LRCP walk can stop early in its last layer.
   RLCP and RPCL walks end after all layers of the highest wanted resolution. PCRL and CPRL walk
   every resolution in the tile at every output size.
+  It also walks a tile whose packets change their order: the volumes that `changes.nim` gives, one after the
+  other, each by `order.nim` or `positionorder.nim` within its bounds. The next layer of each precinct tells
+  which packets an earlier volume gave; those are passed over.
 - `packetmarkers.nim` steps over the markers among the packets, SOP before one and EPH behind its header, and
   checks that they are those of the packet at hand.
 - `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes for a
@@ -56,7 +60,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `quant.nim` turns the decoded coefficients of a code-block into samples of its band, inside the window.
 - `layout.nim` plans a request: the tiles that hold its region and the samples its pixels show, and for each component on its own sample grid the band windows,
   precincts and blocks it needs. It gives the precinct positions of any resolution of a tile-component on the reference grid.
-  It refuses a tile whose packet headers stand apart from its packets or whose packets change their order, and a component with a region of interest with a shift, or of a Part 2 style, by the resolved style, which every reading of packets starts from.
+  It refuses a tile whose packet headers stand apart from its packets, and a component whose region of interest has a Part 2 style, by the resolved style, which every reading of packets starts from.
 - `parts.nim` walks the tile-parts from the first SOT to EOC and records where the header and the data of each lie, in the file's order and chained for each tile. It hands each part its packet headers that stand apart, a damaged one too, so that those behind it find theirs. A damaged header costs its tile the parts from there on, and no other tile; the walk goes on where the part's length leads, if a part or EOC stands there.
 - `passes.nim` decodes the coding passes of one code-block in every style of Part 1, arithmetic-coded or raw, from one or several segments, into signs, magnitudes and known planes (T.800 Annex D). A block with a region of interest comes out in the planes of its band, as if there had been none (T.800 H.1). A wrong segmentation symbol ends the block above the plane it belongs to and is told. One 64-bit word holds the significance and the signs of a column of four rows and of the samples around it. Each pass asks it for the set of rows that have work and visits only these. The three passes, and in `mq.nim` the two routines that bring in bytes and shift the registers, run without the compiler's checks in every build: `decodeBlock` first refuses each block and each `Coeff` that could lead an index or a shift out of range, and the comments beside the passes say what holds each one.
 - `colour.nim` undoes the reversible and the irreversible component transform on a row of three components.
@@ -64,7 +68,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `channelrows.nim` makes one row of one channel out of a tile's planes: transformed, level shifted, rounded and clipped to the depth and sign of its component, then as it stands or through the palette.
 - `spacedoutput.nim` writes a tile when a component has fewer samples than there are pixels: its rows go through `channelrows.nim` at their own width, and the stored bytes are repeated after that. At a seam between two samples the channels of a tile cover different pixels: then each is put in place by itself, and else their rows are packed.
 - `output.nim` turns a tile's samples of 1 to 38 bits into bytes at their place in the caller's buffer. It says what it refuses and accepts, and writes the tiles whose components have a sample for every pixel.
-- `display.nim` turns stored pixels, as `output.nim` leaves them, into RGB or RGBA of 8 bits: a plan for the picture first, which says what cannot be shown so without colour management, then any number of pixels at a time. No call uses it yet.
+- `display.nim` turns stored pixels, as `output.nim` leaves them, into RGB or RGBA of 8 bits: a plan for the picture first, which says what cannot be shown so without colour management, then any number of pixels at a time.
+- `displayoutput.nim` plans and accounts for display output, converts the assembled rows, and clears the rectangles of missing or unreached tiles.
 - `rows.nim` counts, charges and holds the rows that `output.nim` and `spacedoutput.nim` work in, and tells which pixels a tile writes in a channel, for them and for the count of `tile.nim`.
 - `tile.nim` goes over the tiles that a request touches and that have packets to decode, asks each stage for what it refuses, and adds up the memory they hold together. The largest tile counts. It owns the rule which tile-parts of a tile are decoded.
 - `decode.nim` decodes the tiles of a request one after the other. It runs the stages of each, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
@@ -79,7 +84,9 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
    headers stand that are not in the packets.
 5. `channels.nim`: what each channel is and where it comes from.
 6. `layout.nim`: the region and reduction, checked against the size, and the tiles they touch.
-7. `pixels.nim`: how the channels lie in the caller's buffer.
+7. `pixels.nim`: the stored layout. For a display request, `displayoutput.nim` plans its byte layout
+   and reserves the stored buffer if conversion will need it. A limit that this layout passes is told
+   where one of the stored layout is.
 8. `tile.nim`, for each of these tiles, with `stop` asked between two of them: its settings, also that it has
    fewer levels than the request skips, what the output, the packets, their order and the coding passes refuse,
    and the memory it takes. Each stage counts its own memory; only the sum is made here. The largest tile has
@@ -91,7 +98,7 @@ A failure does not end the walk where a later stage can still tell something: `J
 the headers go. The status is the first failure, in the order of the list, with one exception. What a decode
 goes on behind is told only when nothing else is in the way: first the settings of one tile of several that
 cannot be right, wherever it stands, then cut data or a fault among the tile-parts. Each module exports the
-set of the features it refuses.
+set of the features it refuses. That a picture cannot be shown as RGB or RGBA is told last, behind these faults.
 
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 such tiles and tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
@@ -102,10 +109,13 @@ for each tile that the request touches, in raster order:
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
    `quant.nim` writes the samples to the block's place in the plane of its component.
 4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component.
-5. `output.nim` and `spacedoutput.nim`, with `channelrows.nim` and `colour.nim`: the pixels, into the caller's buffer.
+5. `output.nim` and `spacedoutput.nim`, with `channelrows.nim` and `colour.nim`: the pixels, into the
+   caller's buffer or the display conversion buffer.
+6. For conversion, `displayoutput.nim` reads the assembled rows after the tile loop, writes packed display
+   rows, and clears missing tile rectangles after conversion.
 
-Only the last step writes to that buffer, and nothing can fail after it began. For the first tile it sets the whole
-output to zero before it writes. So a stop or a limit leaves the buffer untouched, or whole with zeros for the
+The first tile sets the whole stored output to zero before it writes. The display conversion runs only
+when one or more tiles wrote pixels. So a stop or a limit leaves the buffer untouched, or whole with zeros for the
 tiles that were not reached; it ends the decode. A tile that is missing is passed over as cut. One whose
 settings cannot be right is passed over too, and the headers told it. A fault in the packets ends step 1, and the others go on
 with the blocks that were read. A block with a wrong segmentation symbol keeps the bit-planes above it, and the
@@ -113,8 +123,8 @@ tile goes on. The first fault of all tiles is the status, unless the headers tol
 of its own: each belongs to a stage.
 
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that pixel spacing
-with the same `layout.nim` and `pixels.nim`, so that both calls give one size, and compares the reduction with
-the levels itself.
+with the same `layout.nim`, and compares the reduction with the levels itself. It counts bytes using
+`pixels.nim` for stored output and `displayoutput.nim` for display output.
 
 ## Layers and import rules
 The library uses the standard library only, and no module reads a file or the clock: the caller hands in the

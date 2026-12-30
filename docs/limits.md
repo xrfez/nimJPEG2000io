@@ -6,12 +6,12 @@
 |---|---|
 | write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
 | decode every JPEG 2000 file: the [README](../README.md#what-is-refused) lists what is refused | Decode that file with another program, such as OpenJPEG's `opj_decompress`. If you make the files yourself, `opj_compress` without options writes one tile in LRCP order. |
-| convert colours (sYCC, a colour profile) to sRGB | Read `info.colourSpaces` and convert the samples yourself. |
+| show CMYK, Lab or an unsupported colour or opacity layout as RGB or RGBA (`j2fDisplayChannels`), or apply an ICC profile | Ask for `j2pStored`. Use `info.colourSpaces` and convert the samples with colour management when needed. |
 | blend a picture with opacity over a background | The opacity is a channel of its own: [blend it yourself](guide/decode.md#opacity). |
 | read from a file or a stream | Read the whole file into memory and give the bytes to the call. |
 | give you XML, UUID boxes or the resolution of a file | Read those boxes with another program. |
 | show a JPX file's later layers or codestreams | Only the first picture is decoded, when it is one whole codestream. |
-| keep the smallest value of a 38-bit sample in a single reversible 5/3 coefficient without a colour transform: Part 1 allows at most 37 magnitude bit-planes | The coefficient falls one short of the required magnitude. Reversible colour synthesis can reconstruct the smallest sample. |
+| keep the smallest value of a 38-bit sample in a single reversible 5/3 coefficient without a colour transform: Part 1 allows at most 37 magnitude bit-planes | Expect that sample to be one higher than in the source picture. If you make the file yourself, avoid the smallest value or use the reversible colour transform, which can keep it. |
 
 A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature. All names are those of
 [`J2kFeature`](api.md). `peekJ2k` tells it before you allocate anything.
@@ -38,11 +38,20 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
   need 88 bytes of position tables and heap per component and visited resolution, plus 8 bytes
   per component and visited resolution slot for the precinct state offsets when there are several layers.
   Setup and advancing the heap count toward `maxWork`.
+- **Change of packet order** (POC): a tile can give its packets in several volumes, each with an order of its
+  own and limits for layers, resolutions and components. A volume brings what those before it left out. Such a
+  tile is read to its end at every output size, with 2 more bytes for each precinct. Packets that a volume
+  passes over count toward `maxWork`. Packets that no volume holds are not in the file: the tile lacks their detail,
+  with the status `j2Ok`. When bytes of the tile are left behind the last volume, the status is `j2BadPacket`.
 - **SOP and EPH**: markers that a file can have before each packet and behind each packet header. They are read
   and checked, but a damaged tile is not taken up again at the next one: it ends at the fault.
 - **Code-block**: a rectangle of one band of the picture, coded on its own. A block has at most
   1,024 samples per side and 4,096 samples in all. Its data can be cut into many segments (TERMALL and
   BYPASS); every style of Part 1 is read.
+
+- **Region of interest** (RGN): a part of the picture whose detail comes first in the file, by the Maxshift
+  method. It is read, and where the region lies is not told. A block of it has up to 255 bit-planes more, and
+  each pass over them counts toward `maxWork`. This is not the `region` of the options.
 
 ## Statuses
 
@@ -77,7 +86,7 @@ codestream missing only EOC can still decode with `j2Ok` and `info.incomplete` f
 
 ## Common mistakes
 
-**Options changed after the buffer was made.** The size depends on `reduce` and `region`. Make the options
+**Options changed after the buffer was made.** The size depends on `reduce`, `region` and `pixels`. Make the options
 once and give the same value to both calls.
 
 ```nim fragment
@@ -134,7 +143,7 @@ if not picture.ok: echo "Only part of the picture: ", picture.describe
 
 The same holds before the decode: a peek of a cut file is not `ok`, and the decode can still give a picture.
 
-**Taking colours for converted.** The samples are those of the file. Three channels can be sYCC, not RGB.
+**Showing stored samples as RGB.** Three stored channels can be sYCC. Ask for `j2pRgb8` or `j2pRgba8` to convert them.
 
 ```nim fragment
 # wrong
@@ -186,7 +195,8 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
 - **The output buffer.** You allocate it, with the size from `outputSize`. `maxSamples` bounds it: a sample
   takes one byte through 8 bits, two through 16 bits, four through 32 bits, or eight through 38 bits.
 - **The memory of the decode.** `maxBytes` bounds what the library allocates, the lists in `info` included.
-  It does not count your input, your buffer, or what a kept `J2kDecoder` holds. How many bytes a sample
+  It counts the library's stored-pixel buffer when display conversion needs one. Your input, output
+  buffer and the memory a kept `J2kDecoder` holds between calls are separate. How many bytes a sample
   takes is told at [`J2kOptions.maxBytes`](api.md).
 - **Time.** Set a deadline with `stop`, for a peek as well as for a decode. It is asked again and again while
   the tiles of a picture are checked and while it is decoded;
@@ -196,7 +206,8 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   kept a decode busy for 23 seconds, and one of 0.9 MB with 65,025 tiles a peek for 37 seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
-times channels, after `reduce` and `region`, counted in pixels: a picture whose components are all spaced 2 by
+times the larger channel count of the stored and requested layouts, after `reduce` and `region`,
+counted in pixels: a picture whose components are all spaced 2 by
 2 has a quarter as many as its points. `maxWidth` and `maxHeight` bound the size the file claims in points
 (`info.image`), also when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a
 whole program.

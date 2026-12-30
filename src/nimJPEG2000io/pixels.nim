@@ -21,8 +21,9 @@ func depth(component: Component): int64 =
   ## Names the field as `ChannelSource` does.
   component.precision
 
-func sampleBytes(depth: int64): int64 =
-  # T.800 Table A.11 allows depths of 1 to 38 bits. Zero stands for any other depth.
+func sampleBytes*(depth: int64): int64 {.raises: [].} =
+  ## The bytes that a sample takes, or zero for a depth outside the 1 to 38 bits that T.800
+  ## Table A.11 allows.
   case depth
   of 1 .. 8: 1
   of 9 .. 16: 2

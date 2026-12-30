@@ -2,6 +2,9 @@
 
 import ./[jp2, types]
 
+const DisplayUnsupportedFeatures* = {j2fDisplayChannels}
+  ## What `planDisplay` refuses: colours or opacity that need more than this conversion.
+
 type
   DisplayForm* = enum
     ## Byte order and number of bytes per converted pixel.
@@ -114,7 +117,7 @@ proc planDisplay*(
   ## Plans conversion from the stored layout. Pass the original file bytes as `data`
   ## when `info` describes an ICC profile. Other pictures can use an empty view.
   ## RGB and grey profile values are used as stored. On failure, clears `plan` and
-  ## names an unsupported layout in `feature`.
+  ## names an unsupported layout in `feature`, one of `DisplayUnsupportedFeatures`.
   plan = DisplayPlan()
   feature = j2fDisplayChannels
   let count = colourCount(info, data)
@@ -177,6 +180,11 @@ proc planDisplay*(
       plan = made
       feature = j2fUnspecified
       result = j2Ok
+
+func directRgb*(plan: DisplayPlan): bool {.raises: [].} =
+  ## Whether the stored bytes already are the requested RGB, as nothing would change them. The
+  ## values of an RGB profile are taken as they are.
+  plan.kernel == dkRgb8
 
 func code(src: openArray[byte], pixel: int, s: DisplaySample): int64 {.inline.} =
   let at = pixel + s.offset
