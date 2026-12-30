@@ -110,9 +110,9 @@ Raises nothing.
 func outputSize(info: J2kInfo; options = J2kOptions()): int
 ```
 
-Returns the bytes that a decode with `options` writes: rows from top to bottom without padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored pixel. The peek may have used a different region, reduction, format, callback or resource limits. To size stored pixels from a successful RGB or RGBA peek, peek again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
+Returns the bytes that a decode with `options` writes: rows from top to bottom without padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored pixel. With `atLeast`, use the info from a peek with the same `atLeast` and `region`. To size stored pixels from a successful RGB or RGBA peek, peek again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
 
-Returns 0 when no pixels would come of it: the region or reduction is not valid for the picture or holds no pixel, a limit is negative, the picture passes `maxWidth`, `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives `j2LimitReached`), or the peek did not get as far as the channels. Whether the picture is decoded at all is not judged here: one that a peek refuses for a feature has a size too. Nor are tiles or components with fewer levels than `info.mainLevels`: a peek with the same options tells.
+Returns 0 when no pixels would come of it: the region or reduction is not valid for the picture or holds no pixel, a limit is negative, the picture passes `maxWidth`, `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives `j2LimitReached`), or the peek did not get as far as the channels. Even a refused picture can have a size. With explicit `reduce`, peek with the same options to check tiles or components with fewer levels than `info.mainLevels`.
 
 Raises nothing.
 
@@ -233,6 +233,10 @@ J2kOptions = object
                ## Zero keeps the full resolution. A negative value, or one above the bound, is an
                ## invalid request.
                ## In PCRL and CPRL order the decoder reads all packets of each requested tile at any reduction.
+  atLeast*: int ## Minimum length of the output's longer side, in pixels. Selects the smallest available
+                ## resolution that meets it. A smaller picture or region stays at full resolution, as does
+                ## any picture with a palette. Zero leaves the resolution to `reduce`. A negative value or
+                ## a positive value combined with nonzero `reduce` is an invalid request.
   region*: J2kRect ## Full-resolution rectangle relative to the image origin. All zero selects
                    ## the whole picture. One that reaches past the right or lower edge is clipped to the
                    ## image. A negative position, one outside the image, and a width or height that is
@@ -241,9 +245,9 @@ J2kOptions = object
                    ## It is given in points of the reference grid, whatever J2kInfo.pixelSpacing is. A region
                    ## narrower or lower than pixelSpacing times 2^reduce can lie between two output pixels and
                    ## hold none: the status is j2Ok and the output empty.
-  stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback; nil asks nothing. It is called on the calling thread. A peek and a
-                                              ## decode call it while they check the tiles of the request: between two tiles, once for
-                                              ## each 2^20 units of the work that `maxWork` bounds. A decode goes on to call it during
+  stop*: proc (): bool {.gcsafe, raises: [].} ## Optional callback on the calling thread. Nil asks nothing. During preview selection and
+                                              ## tile checks, a peek or a decode calls it between tiles after each 2^20 units of the work
+                                              ## that `maxWork` bounds. A decode goes on to call it during
                                               ## setup of any position order and while reading packets, at least once for each 2^20
                                               ## units or 65,536 packets. Then it calls before each code-block, each component's wavelet
                                               ## transform and writing the tile's pixels. Once it returns true the call ends with
@@ -442,9 +446,9 @@ J2kInfo = object
                          ## numbers, which can give wrong colours.
   output*: J2kRect ## Output rectangle of the request, in pixels. Its position is absolute on the output grid,
                    ## not relative to the image origin: that is the reference grid divided by pixelSpacing and
-                   ## by 2^reduce, each bound rounded up. All zero for a request that is not valid, also
-                   ## when only a tile shows it, by fewer levels than `reduce`. When something else refuses the
-                   ## picture, a reduction is judged by mainLevels alone.
+                   ## by 2 to the power of the reduction selected by `reduce` or `atLeast`, each bound rounded
+                   ## up. An invalid request gives all zero, including when a tile has fewer levels than an
+                   ## explicit `reduce`. If an earlier error prevents tile checks, `mainLevels` bounds `reduce`.
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order. RGB and RGBA have unsigned, 8-bit
                                          ## channels without repeats. Stored output and refused pictures describe the file's samples.
   pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.

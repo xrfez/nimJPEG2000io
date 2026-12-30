@@ -92,8 +92,8 @@ codestream missing only EOC can still decode with `j2Ok` and `info.incomplete` f
 
 ## Common mistakes
 
-**Options changed after the buffer was made.** The size depends on `reduce`, `region` and `pixels`. Make the options
-once and give the same value to both calls.
+**Options changed after the buffer was made.** The size depends on `atLeast`, `reduce`, `region` and `pixels`.
+With `atLeast`, pass `outputSize` the info from a peek with the same `atLeast` and `region`.
 
 ```nim fragment
 # wrong
@@ -131,6 +131,8 @@ let options = J2kOptions(reduce: min(8, peek.info.mainLevels.int))
 ```
 
 A tile or a component can have fewer levels than `mainLevels`. A peek with your options tells.
+Use `atLeast` to choose by size and let the decoder respect the available levels. A positive
+`atLeast` requires `reduce: 0`. A negative value for either option gives `j2InvalidRequest`.
 
 **0 as "no limit" or "nothing allowed".** A limit of 0 is the default limit, so a `J2kOptions()` has
 `DefaultMaxWidth`, `DefaultMaxHeight`, `DefaultMaxSamples`, `DefaultMaxBytes` and `DefaultMaxWork`
@@ -182,7 +184,8 @@ for channel in info.channels:
 **A reduced size of a picture with a palette.** Its colours can be wrong. The file stores numbers of palette
 entries, and the smaller sizes in it hold averages of those numbers, made by the program that wrote the file.
 The average of entries 2 and 8 is entry 5, which can be any colour. When `info.paletteEntries` is above 0,
-decode at full size and scale the colours down yourself.
+decode at full size and scale the colours down yourself. `atLeast` keeps any picture that uses
+a palette at full resolution, including a picture whose other channels store samples directly.
 
 ```nim fragment
 let peek = peekJ2k(bytes)
@@ -216,7 +219,7 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   kept a decode busy for 23 seconds, and one of 0.9 MB with 65,025 tiles a peek for 37 seconds.
 
 To set the limits, start from the largest picture your program needs. `maxSamples` is its width times height
-times the larger channel count of the stored and requested layouts, after `reduce` and `region`,
+times the larger channel count of the stored and requested layouts, after reduction and region selection,
 counted in pixels: a picture whose components are all spaced 2 by
 2 has a quarter as many as its points. `maxWidth` and `maxHeight` bound the size the file claims in points
 (`info.image`), also when you ask for a small view of it. [A file you do not trust](guide/untrusted.md) is a

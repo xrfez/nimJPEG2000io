@@ -1,41 +1,42 @@
 # A small preview, or a part of a large picture
 
-`reduce` halves the width and height that many times. `region` picks a rectangle, given in pixels of the
-full picture, from its top left corner; when `info.pixelSpacing` is above 1, in the points of `info.image`
-instead. Both work together, and neither needs the whole picture in memory.
-When `info.paletteEntries` is above 0, decode at full size and scale the colours yourself because
-`reduce` averages palette entry numbers.
-The comments show what the program prints when `photo.jp2` is `tests/fixtures/rgb53.jp2`.
+Set `atLeast` to the minimum length you want for the preview's longer side, in pixels.
 
 ```nim
 import nimJPEG2000io
 
-let data = readFile("photo.jp2")
-let peek = peekJ2k(data.toOpenArrayByte(0, data.high)) # the headers only
+var image: J2kImage
+let preview = readJ2kFile("photo.jp2", image, J2kOptions(pixels: j2pRgb8, atLeast: 256))
+if not preview.ok:
+  echo preview.describe
+```
 
-# Keep palette pictures at full size. Otherwise reduce while the next width is at least 16.
-var reduce = 0
-while peek.info.paletteEntries == 0 and reduce < int(peek.info.mainLevels) and
-    peekJ2k(data.toOpenArrayByte(0, data.high),
-      J2kOptions(reduce: reduce + 1)).info.output.width >= 16:
-  inc reduce
-let options = J2kOptions(reduce: reduce)
-var smallPixels = newSeq[byte](outputSize(peek.info, options))
-let small = decodeJ2k(data.toOpenArrayByte(0, data.high), smallPixels, options)
-if small.written == 0:
-  quit small.describe # no picture
-if not small.ok:
-  echo "Only part of the picture: ", small.describe
-echo small.info.output # (x: 0, y: 0, width: 16, height: 11)
+The decoder picks the smallest available resolution that meets the request. If the original
+is smaller, you get it at full size. A picture that uses a palette also stays at full size
+because its reduced resolutions average palette entry numbers. Read the chosen dimensions from
+`image.width` and `image.height` or from `preview.info.output`.
 
-# A part: 24 x 16 pixels from column 20, row 10, at half the size if there is no palette.
+Give the same options to `peekJ2kFile` to find the size without decoding. For a
+caller-owned buffer, pass the info from a peek with the same `atLeast` and `region`
+to `outputSize`.
+
+## An exact reduction or a region
+
+Set `reduce` when you want a specific number of halving steps. Set `region` to select a rectangle
+relative to the full picture's top left. Its units are the reference-grid points of `info.image`,
+which correspond to pixels when `info.pixelSpacing` is 1. With `atLeast`, the longer side is
+measured in pixels of the requested region.
+
+```nim
+import nimJPEG2000io
+
+var image: J2kImage
 let area = J2kRect(x: 20, y: 10, width: 24, height: 16)
-let partOptions = J2kOptions(region: area, reduce: (if peek.info.paletteEntries > 0: 0 else: 1))
-var partPixels = newSeq[byte](outputSize(peek.info, partOptions))
-let part = decodeJ2k(data.toOpenArrayByte(0, data.high), partPixels, partOptions)
-if part.written == 0:
-  quit part.describe
-echo part.info.output # (x: 10, y: 5, width: 12, height: 8)
+let part = readJ2kFile("photo.jp2", image, J2kOptions(region: area, reduce: 1))
+if part.written > 0:
+  echo part.info.output # (x: 10, y: 5, width: 12, height: 8) for rgb53.jp2
+if not part.ok:
+  echo part.describe
 ```
 
 ## What comes out
@@ -44,9 +45,9 @@ The buffer holds only what you asked for, laid out as in [Decode a picture](deco
 `info.output` says which rectangle it is, in pixels of the reduced picture. Sizes are rounded so that
 neighbouring regions fit together, so take them from `info.output` and do not compute them.
 
-`mainLevels` is how often the file lets you halve the picture: 5 for that file, so `reduce` 5 gives 2 by 2
-pixels. A file with 0 levels gives its full size only. For a smaller picture of such a file, scale it
-yourself.
+`mainLevels` is the upper bound on the number of halving steps. A tile or component needed by the
+request may have fewer levels, and `atLeast` stops at that bound. A file with 0 levels offers only
+full resolution.
 
 ## What it costs
 
@@ -60,7 +61,8 @@ Memory is sized for the largest usable tile needed by the region.
 
 ## What can go wrong
 
-- `reduce` is above `mainLevels`, or negative: `j2InvalidRequest`.
+- A negative `reduce` or one above the available levels gives `j2InvalidRequest`. That status also
+  applies to a negative `atLeast` or a positive `atLeast` combined with nonzero `reduce`.
 - The region starts outside the picture, has a negative number, or has only one of width and height 0:
   `j2InvalidRequest`. All four 0 is the whole picture. A region past the right or lower edge is cut to the
   picture.
