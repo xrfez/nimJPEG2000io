@@ -95,7 +95,6 @@ proc joinPieces(options, bytes: openArray[byte], request: var Request) =
 
 proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
   ## False when the options do not make a block.
-  var feature: J2kFeature
   let
     # Most blocks are small, so that more inputs run in the same time.
     large = (options[7] and 0x70) == 0x70
@@ -112,9 +111,8 @@ proc readRequest(options, bytes: openArray[byte], request: var Request): bool =
     planes = int(options[3] mod 40)
     shift = int(options[11])
   result =
-    initBlock(
-      width, height, SubBand(options[4] and 3), planes, request.spec, feature, shift
-    ) == j2Ok
+    initBlock(width, height, SubBand(options[4] and 3), planes, shift, request.spec) ==
+    j2Ok
   if result:
     # With a region of interest the empty planes can be many, and so can the passes. Without
     # one there are up to 127: also more than any block has planes for.

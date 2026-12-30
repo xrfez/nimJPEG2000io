@@ -153,17 +153,6 @@ proc initBlock*(
     )
     result = j2Ok
 
-proc initBlock*(
-    width, height: int64,
-    band: SubBand,
-    planes: int,
-    spec: var BlockSpec,
-    feature: var J2kFeature,
-    shift: int,
-): J2kStatus {.raises: [], deprecated: "give `shift` before `spec`, without `feature`".} =
-  ## The same with the parameters that tests/fuzz/fpasses.nim gives. `feature` stays as it is.
-  initBlock(width, height, band, planes, shift, spec)
-
 proc setZeroPlanes*(spec: var BlockSpec, count: int): J2kStatus {.raises: [].} =
   ## Records the empty bit-planes a packet header gives when it first includes the block.
   ## Returns `j2BadPacket` for more than the band and its region of interest have.

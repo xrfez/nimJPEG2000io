@@ -1,4 +1,4 @@
-## Fuzz the packets of a tile with libFuzzer. The first 16 bytes of the input choose, by byte:
+## Fuzz the packets of a tile with libFuzzer. The first 18 bytes of the input choose, by byte:
 ## 0 and 1 the width and height of the tile; 2 where it starts; 3 the number of components (the low
 ## two bits) and the order of the packets (the high three: LRCP for 0 to 3, then RLCP, RPCL, PCRL
 ## and CPRL); 4 the levels, the settings of single components and the reduction; 5 the block size;
@@ -7,7 +7,12 @@
 ## layers; 10 and 11 the request; 12 where the packets end; 13 and 14 the limits and the question
 ## that `stop` answers with true; 15 whether they are read twice (bit 0), in how many tile-parts
 ## they lie (bits 1 and 2), SOP markers (bits 3 and 4, both set) and EPH markers (bits 5 and 6,
-## both set). The rest are the length of each part but the last, a byte each, and the packets.
+## both set); 16 whether the tile changes its order (bits 6 and 7, both set) and in how many
+## volumes (bits 0 to 2, plus one), whether a component has a region of interest (bits 3 and 4,
+## both set) and which (bit 5: the last, else the first); 17 the shift of that region, at least 1.
+## The rest are the volumes (POC), four bytes each as `volumeOf` reads them, the length of each
+## part but the last, a byte each, and the packets. Seeds made before bytes 16 and 17 have two
+## zeros there, and so mean what they did.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
 ## each of four block styles: reset, causal, predictable termination and segmentation symbols. Four
@@ -20,7 +25,10 @@
 ## pictures in tests/fixtures, whole, in the order that each is named for. `style-bypass`,
 ## `style-termall`, `style-bypass-termall` and `sop-eph` hold whole packets of grey53bypass,
 ## grey53termall, grey53bypasstermall and grey53sopeph in tests/fixtures: those of the resolutions
-## that the request wants.
+## that the request wants. `volumes` holds the first tile-part of the first tile of rgb53poc2,
+## its RLCP volume given as two, one for each resolution. `region` holds all packets of
+## grey53roiwholecomponent, with the shift of its RGN.
+## What each named seed is named for is asserted at the start.
 ## From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
@@ -31,9 +39,11 @@
 ##   bin/fpackets -max_len=1024 -max_total_time=90 bin/corpus-fpackets tests/fuzz/seeds/fpackets
 
 import std/assertions
-import ../../src/nimJPEG2000io/[budget, coding, grid, layout, packets, segments, types]
+import
+  ../../src/nimJPEG2000io/
+    [budget, changes, coding, grid, layout, packets, segments, types]
 
-const Prefix = 16
+const Prefix = 18
 
 proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
 
@@ -141,45 +151,71 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     quant: quant,
   )
 
-proc initialize(
-    argc: ptr cint, argv: ptr ptr cstring
-): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
-  nimMain()
-  # The seeds do not show which order or marker a byte gives, so it is asked here.
-  doAssert orderOf(0) == progLrcp and orderOf(128) == progRlcp
-  doAssert orderOf(160) == progRpcl and orderOf(192) == progPcrl
-  doAssert orderOf(224) == progCprl
-  doAssert markersOf(0) == (false, false) and markersOf(0x18) == (true, false)
-  doAssert markersOf(0x60) == (false, true) and markersOf(0x78) == (true, true)
-  result = 0
+func volumeOf(code: openArray[byte]): OrderChange {.raises: [].} =
+  ## A volume as `readPoc` could give it, from four bytes: the order; where the resolutions start
+  ## (low three bits) and how many there are (high four, plus one); the same of the components,
+  ## with a start in the low two bits; and the layers. A tile has at most 8 resolutions and 4
+  ## components, so a volume can lie inside it, reach past it or stand outside.
+  let
+    resolution = code[1] and 7
+    component = uint16(code[2] and 3)
+  OrderChange(
+    progression: ProgressionOrder(code[0] mod 5),
+    firstResolution: resolution,
+    pastResolution: resolution + 1 + (code[1] shr 4),
+    firstComponent: component,
+    pastComponent: component + 1 + uint16(code[2] shr 4),
+    pastLayer: layersOf(code[3]),
+  )
 
-proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
+func volumeCount(data: openArray[byte]): int {.raises: [].} =
+  ## Those that byte 16 asks for, as far as the input has their bytes.
+  if (data[16] and 0xC0) == 0xC0:
+    result = min(1 + int(data[16] and 7), (data.len - Prefix) div 4)
+  else:
+    result = 0
+
+func stylesOf(data: openArray[byte]): CodingSet {.raises: [].} =
+  ## The headers of the tile: what the prefix says, and the volumes behind it.
+  let
+    levels = int(data[4] and 7)
+    last = uint16(data[3] and 3)
+  result = CodingSet(main: styleOf(data, levels))
+  if (data[4] and 0x20) != 0 and levels > 0:
+    # A COC: the last component has other levels than the rest.
+    result.main.codings =
+      @[ComponentCoding(id: last, coding: styleOf(data, levels - 1).cod.coding)]
+  if (data[4] and 0x10) != 0:
+    # A QCC: the last component has other guard bits and exponents. Its steps, one for each
+    # sub-band of the main levels, are enough with and without the COC.
+    let reversible = (data[8] and 1) != 0
+    result.main.quants = @[
+      ComponentQuant(id: last, quant: quantOf(data[7] xor data[3], levels, reversible))
+    ]
+  if (data[16] and 0x18) == 0x18:
+    let id = if (data[16] and 0x20) != 0: last else: 0'u16
+    result.main.regions = @[
+      ComponentRegion(
+        id: id, region: Region(kind: regionMaxshift, shift: max(data[17], 1))
+      )
+    ]
+  for i in 0 ..< data.volumeCount:
+    let at = Prefix + 4 * i
+    result.main.changes.add volumeOf(data.toOpenArray(at, at + 3))
+
+proc componentsOf(
+    options: openArray[byte], styles: CodingSet
+): seq[TileComponent] {.raises: [].} =
   ## The tile as the headers would give it. Empty when the plan refuses the request.
   let
     canvas = canvasOf(options)
-    levels = int(options[4] and 7)
     width = canvas.image.x1 - canvas.image.x0
     height = canvas.image.y1 - canvas.image.y0
   var
-    styles = CodingSet(main: styleOf(options, levels))
     request = J2kOptions(reduce: int(options[4] shr 6))
     budget: Budget
     plan: Plan
     feature: J2kFeature
-  let last = uint16(canvas.components.len - 1)
-  if (options[4] and 0x20) != 0 and levels > 0:
-    # A COC: the last component has other levels than the rest.
-    styles.main.codings =
-      @[ComponentCoding(id: last, coding: styleOf(options, levels - 1).cod.coding)]
-  if (options[4] and 0x10) != 0:
-    # A QCC: the last component has other guard bits and exponents. Its steps, one for each
-    # sub-band of the main levels, are enough with and without the COC.
-    let reversible = (options[8] and 1) != 0
-    styles.main.quants = @[
-      ComponentQuant(
-        id: last, quant: quantOf(options[7] xor options[3], levels, reversible)
-      )
-    ]
   if options[10] != 0:
     request.region = J2kRect(
       x: int64(options[10]) mod width,
@@ -199,16 +235,19 @@ proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
   if status != j2Ok:
     result.setLen(0)
 
-func partsOf(data: openArray[byte], count: int, past: int64): seq[Span] {.raises: [].} =
-  ## The tile-parts, side by side: a byte for the length of each but the last, which ends at
-  ## `past`. Where there are fewer bytes than lengths, one part.
+func partsOf(
+    data: openArray[byte], head, count: int, past: int64
+): seq[Span] {.raises: [].} =
+  ## The tile-parts, side by side behind the `head` bytes of prefix and volumes: a byte for the
+  ## length of each but the last, which ends at `past`. Where there are fewer bytes than lengths,
+  ## one part.
   result = @[]
-  var first = Prefix + int64(count)
+  var first = int64(head) + count
   if first > data.len:
-    result.add Span(offset: Prefix, len: past - Prefix)
+    result.add Span(offset: head, len: past - head)
   else:
     for i in 0 ..< count:
-      let length = min(int64(data[Prefix + i]), data.len - first)
+      let length = min(int64(data[head + i]), data.len - first)
       result.add Span(offset: first, len: length)
       first += length
     result.add Span(offset: first, len: past - first)
@@ -233,8 +272,7 @@ proc check(
       b = kept.bounds
     doAssert max(b.x0, window.x0) < min(b.x1, window.x1)
     doAssert max(b.y0, window.y0) < min(b.y1, window.y1)
-    doAssert kept.spec.passes in
-      1'i16 .. int16(maxPasses(kept.spec.planes - kept.spec.zeroPlanes))
+    doAssert kept.spec.passes in 1'i16 .. int16(maxPasses(kept.spec.codedPlanes))
     var past = spans[0].offset
     for part in blocks.spans.spans(kept.spec):
       doAssert part.len > 0 and part.offset >= past
@@ -250,6 +288,7 @@ proc checkInOnePart(
     data: openArray[byte],
     spans: openArray[Span],
     components: openArray[TileComponent],
+    changes: openArray[OrderChange],
     memory, work: int64,
     blocks: TileBlocks,
     past: PacketPlace,
@@ -267,7 +306,7 @@ proc checkInOnePart(
     joined = Span(offset: first, len: spans[^1].offset + spans[^1].len - first)
   doAssert initBudget(memory, work, 0, budget) == j2Ok
   doAssert readPackets(
-    data, [joined], components, nil, budget, scratch, whole, ended, feature
+    data, [joined], components, nil, budget, scratch, whole, ended, feature, changes
   ) == j2Ok
   doAssert ended.offset == past.offset and whole.list.len == blocks.list.len
   for i, kept in blocks.list:
@@ -282,18 +321,25 @@ proc checkInOnePart(
       inc at
     doAssert at == bytes.len
 
-proc fuzz(data: openArray[byte]) {.raises: [].} =
+type Outcome = object ## What the last reading of an input gave.
+  status: J2kStatus
+  bytes: int64 ## Those in blocks.
+
+proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
+  result = Outcome(status: j2InvalidRequest)
   if data.len >= Prefix:
     let
-      components = componentsOf(data.toOpenArray(0, Prefix - 1))
-      there = int64(data.len - Prefix)
+      styles = stylesOf(data)
+      components = componentsOf(data.toOpenArray(0, Prefix - 1), styles)
+      head = Prefix + 4 * data.volumeCount
+      there = int64(data.len - head)
       # Mostly the whole rest of the input, at times up to 8 bytes less or 7 more.
       past =
         if data[12] >= 0xF0:
           int64(data[12]) - 0xF8
         else:
           0
-      spans = data.partsOf(int(data[15] shr 1) and 3, Prefix + there + past)
+      spans = data.partsOf(head, int(data[15] shr 1) and 3, head + there + past)
       memory =
         if data[13] < 0x40:
           int64(data[13]) * 256
@@ -331,7 +377,16 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
         counted = 0'i64
       asked = 0
       let status = readPackets(
-        data, spans, components, stop, budget, scratch, blocks, past, feature
+        data,
+        spans,
+        components,
+        stop,
+        budget,
+        scratch,
+        blocks,
+        past,
+        feature,
+        styles.changesOf(0),
       )
       doAssert (status == j2Stopped) == (last > 0 and asked == last)
       doAssert last == 0 or asked <= last, "Asked again after it said true"
@@ -346,26 +401,95 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
           doAssert past.offset == first and blocks.list.len == count,
             "Read again as before"
         elif spans.len > 1:
-          checkInOnePart(data, spans, components, memory, work, blocks, past)
+          checkInOnePart(
+            data, spans, components, styles.changesOf(0), memory, work, blocks, past
+          )
         first = past.offset
         count = blocks.list.len
         # What is held is within the count and the spans, whatever was read before, and in a
         # style of several segments the lengths of a packet: past the first kilobyte up to 43
         # bytes for a header byte, as readPackets says.
-        doAssert packetMemory(components, counted, feature) == j2Ok
+        doAssert packetMemory(components, counted, feature, styles.changesOf(0)) == j2Ok
         var rest = memory - counted - blocks.spans.charged
         if components.len > 0 and severalSegments(components[0].style.coding.blockFlags):
           rest -= 1024 + 43 * there
         if rest > 0:
           doAssert budget.charge(costMemory, rest) == j2Ok
           doAssert budget.releaseMemory(rest) == j2Ok
+      result = Outcome(status: status)
+      for kept in blocks.list:
+        for part in blocks.spans.spans(kept.spec):
+          result.bytes += part.len
     doAssert scratch.release(budget) == j2Ok
     doAssert blocks.release(budget) == j2Ok
     doAssert budget.charge(costMemory, memory) == j2Ok, "All memory is given back"
+
+type Seed = object ## A kept seed and what it is named for.
+  name, bytes: string
+  flags: set[BlockFlag]
+  order: ProgressionOrder ## Of COD.
+  volumes: seq[tuple[order: ProgressionOrder, resolutions: Slice[int]]]
+  shift: int
+  sop, eph: bool
+
+template seed(file: string, fields: varargs[untyped]): Seed =
+  Seed(name: file, bytes: staticRead("seeds/fpackets/" & file), fields)
+
+const Seeds = [
+  seed("style-reset", flags: {flagReset}),
+  seed("style-causal", flags: {flagCausal}),
+  seed("style-pterm", flags: {flagPredictable}),
+  seed("style-segsym", flags: {flagSegmentation}),
+  seed("style-bypass", flags: {flagBypass}),
+  seed("style-termall", flags: {flagTerminateAll}),
+  seed("style-bypass-termall", flags: {flagBypass, flagTerminateAll}),
+  seed("rgb53rlcp", order: progRlcp),
+  seed("rgb53rpcl", order: progRpcl),
+  seed("rgb53pcrl", order: progPcrl),
+  seed("rgb53cprl", order: progCprl),
+  seed("sop-eph", sop: true, eph: true),
+  seed("volumes", volumes: @[(progRlcp, 0 .. 0), (progRlcp, 1 .. 1)]),
+  seed("region", shift: 12),
+]
+
+proc check(seed: Seed) {.raises: [].} =
+  ## A change to what a byte means must not leave a seed with another meaning than its name.
+  let
+    data = @(seed.bytes.toOpenArrayByte(0, seed.bytes.high))
+    styles = stylesOf(data)
+    components = componentsOf(data.toOpenArray(0, Prefix - 1), styles)
+  doAssert components.len > 0, seed.name
+  let style = components[0].style
+  doAssert style.coding.blockFlags == seed.flags, seed.name
+  doAssert style.packets.progression == seed.order, seed.name
+  doAssert (style.packets.sop, style.packets.eph) == (seed.sop, seed.eph), seed.name
+  doAssert int(style.region.shift) == seed.shift, seed.name
+  let changes = styles.changesOf(0)
+  doAssert changes.len == seed.volumes.len, seed.name
+  for i, (order, resolutions) in seed.volumes:
+    doAssert changes[i].progression == order, seed.name
+    doAssert int(changes[i].firstResolution) == resolutions.a, seed.name
+    doAssert int(changes[i].pastResolution) == resolutions.b + 1, seed.name
+  let outcome = fuzz(data)
+  doAssert outcome.status == j2Ok and outcome.bytes > 0, seed.name
+
+proc initialize(
+    argc: ptr cint, argv: ptr ptr cstring
+): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
+  nimMain()
+  # The seeds do not show which order or marker a byte gives, so it is asked here.
+  doAssert orderOf(0) == progLrcp and orderOf(128) == progRlcp
+  doAssert orderOf(160) == progRpcl and orderOf(192) == progPcrl
+  doAssert orderOf(224) == progCprl
+  doAssert markersOf(0) == (false, false) and markersOf(0x18) == (true, false)
+  doAssert markersOf(0x60) == (false, true) and markersOf(0x78) == (true, true)
+  for seed in Seeds:
+    check(seed)
+  result = 0
 
 proc testOneInput(
     data: ptr UncheckedArray[byte], size: csize_t
 ): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
   if size > 0 and size <= csize_t(high(int)):
-    fuzz(data.toOpenArray(0, int(size) - 1))
+    discard fuzz(data.toOpenArray(0, int(size) - 1))
   result = 0
