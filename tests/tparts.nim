@@ -26,7 +26,7 @@ import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
 
 const
-  PicturesRead = 149
+  PicturesRead = 153
     ## All of them. Those with a palette, channel definitions or opacity are told by the
     ## wrapper's boxes only.
 

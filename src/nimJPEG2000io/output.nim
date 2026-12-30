@@ -366,8 +366,7 @@ proc emit*[T: Sample](
   ## A component that no channel needs may have a plane of any sort. The first three are needed
   ## together when there is a transform.
   ##
-  ## All planes share one sample type, so one wavelet. Components of different wavelets come
-  ## with COC, which will change this signature.
+  ## All planes share one sample type. `carryOver` brings a component of the other wavelet into it.
   ##
   ## `transform` is that of the first component's `Style`. `image` is the whole picture in pixels
   ## and `output` the part of it that is wanted, `pixelSpacing` that of the canvas, and `format`

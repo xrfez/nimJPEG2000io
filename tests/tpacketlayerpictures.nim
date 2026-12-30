@@ -68,6 +68,16 @@ const Pictures = [
   ("grey53pptparts.j2k", 0),
   ("grey53pptsplit.j2k", 0),
   ("grey53pptsop.j2k", 0),
+  ("wave539753.j2k", 0),
+  ("wave539753.j2k", 1),
+  ("wave539753.j2k", 2),
+  ("wave975397sub.j2k", 0),
+  ("wave975397sub.j2k", 1),
+  ("wave975397sub.j2k", 2),
+  ("wave53mct97.j2k", 0),
+  ("wave53tilecoc.j2k", 0),
+  ("wave53tilecoc.j2k", 1),
+  ("wave53tilecoc.j2k", 2),
 ] ## Those of several layers and nothing else that is not built, at each reduction.
 
 proc testPicturesFound() =

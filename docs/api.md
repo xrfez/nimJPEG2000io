@@ -52,7 +52,7 @@ proc decodeJ2k(decoder: var J2kDecoder; data: openArray[byte];
 
 Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes, rows from top to bottom without padding, and in each pixel the channels as `J2kInfo.outputChannels` lists them. `options.pixels` selects stored samples, RGB, or straight RGBA. Display formats use one byte per channel. A longer `dst` is left as it is behind the picture, and a shorter one returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
 
-`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`. A tile whose packets were shortened within its own lengths gives what could be decoded, with `info.incomplete` set. The status still tells the first fault, if any.
+`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`. A tile with its packet headers in its packets that were shortened within its own lengths gives what could be decoded, with `info.incomplete` set. One whose headers stand apart gives `j2CutData` when data end before the last wanted packet. The status still tells the first fault, if any.
 
 Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear in stored output, and a black or transparent rectangle in RGB or RGBA. If no tile of the request can be read, `written` is 0 and `dst` is untouched.
 
@@ -148,7 +148,6 @@ Outcome of a JPEG 2000 operation.
 ```nim fragment
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
-  j2fCoc = "component-specific coding styles (COC)",
   j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)",
   j2fJpx = "the JPX file format",
   j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)",
@@ -280,9 +279,11 @@ J2kOptions = object
   maxBytes*: int64 ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
                    ## file calls. Zero means DefaultMaxBytes. A decode of bytes in memory into a `J2kImage`
                    ## counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
-                   ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
-                   ## output sample today (8 without a wavelet level), and up to 28 with the smallest
-                   ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
+                   ## A negative value is an invalid request. A large picture of one wavelet takes 16 to 19
+                   ## bytes for each output sample today (8 without a wavelet level), and up to 28 with the
+                   ## smallest code-blocks. A tile with both wavelets takes more: up to 8 more bytes for each
+                   ## sample of its largest component, as [limits](limits.md) says. At 19 the default ends at
+                   ## 56 million samples, before DefaultMaxSamples.
                    ## Of a picture in several tiles only the samples of the largest tile count.
                    ## Display conversion also counts a buffer for the stored pixels of the whole request.
                    ## A decode can reach the limit after a peek did not: the lists that grow with the packets

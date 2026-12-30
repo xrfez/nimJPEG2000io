@@ -13,8 +13,10 @@
   Peek describes the requested layout and names colour or opacity layouts that cannot be converted.
   Missing tiles display as black in RGB and transparent in RGBA.
 - Pictures whose packet headers stand apart from their packets decode, in the main header (PPM) or in those of
-  tile-parts (PPT). Data that end before the last packet of such a tile are `j2CutData`, not a shortened
+  tile-parts (PPT). Data that end before the last wanted packet of such a tile are `j2CutData`, not a shortened
   picture. `j2fPpm` and `j2fPpt` are gone from `J2kFeature`.
+- Pictures whose components have different wavelets in one tile (COC) decode: lossless 5/3 beside lossy 9/7,
+  each with its own levels and quantisation. `j2fCoc` is gone from `J2kFeature`.
 
 ## 0.2.0 - 2026-12-30
 

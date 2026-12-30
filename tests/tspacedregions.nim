@@ -48,7 +48,7 @@ proc spacedRegions() =
               inc compared
               if part.pixels.len == 0:
                 inc empty
-  doAssert compared == 16 * 3 * 3 * Reach * Reach, $compared
+  doAssert compared == 17 * 3 * 3 * Reach * Reach, $compared
   doAssert empty > 0, "No region between two pixels"
 
 proc main() =

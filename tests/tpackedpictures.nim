@@ -205,6 +205,30 @@ proc shortened() =
           doAssert plain.r.ok and plain.r.info.incomplete and plain.pixels == got.pixels,
             name
 
+proc shortenedBesideCut() =
+  ## Each tile is judged by where its own headers stand: one with its headers in its packets that
+  ## ends early makes the picture `incomplete`, and one with them apart makes it cut, whichever
+  ## comes first. In decode.nim: `isShortened` not asking where the headers stand left the
+  ## picture uncut, and `incomplete` set anew by each tile lost what the first one had told.
+  const Name = "rgb53sub2x2tiles.j2k"
+  let
+    plain = tiled(Name)
+    apart = taken(Name).inParts
+  func halved(part: TilePart): TilePart =
+    result = part
+    result.packets.setLen(part.packets.len div 2)
+
+  for (short, cut) in [(0, 1), (1, 0)]:
+    var picture = plain
+    doAssert picture.parts[short].tile == short and picture.parts[cut].tile == cut
+    picture.parts[short] = plain.parts[short].halved
+    picture.parts[cut] = apart.parts[cut].halved
+    let
+      got = picture.toBytes.decode
+      name = "shortened " & $short & ", cut " & $cut
+    doAssert got.r.status == j2CutData, name & ": " & got.r.describe
+    doAssert got.r.info.incomplete and got.pixels.len > 0, name
+
 proc withoutHeaders() =
   ## A tile for which the PPM counts no byte is cut, and the others are whole.
   var tiles = taken("rgb53sub2x2tiles.j2k")
@@ -251,5 +275,6 @@ everyPicture()
 seams()
 partsWithoutData()
 shortened()
+shortenedBesideCut()
 withoutHeaders()
 memory()

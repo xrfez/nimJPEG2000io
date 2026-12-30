@@ -30,8 +30,6 @@ type
   J2kFeature* = enum
     ## Feature named when a decoder cannot handle it.
     j2fUnspecified = "an unspecified JPEG 2000 feature"
-    # Functional and pointer marker segments (T.800 A.6 and A.7).
-    j2fCoc = "component-specific coding styles (COC)"
     # Extensions and other parts of JPEG 2000.
     j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)"
     j2fJpx = "the JPX file format"
@@ -133,9 +131,11 @@ type
       ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
       ## file calls. Zero means DefaultMaxBytes. A decode of bytes in memory into a `J2kImage`
       ## counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
-      ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
-      ## output sample today (8 without a wavelet level), and up to 28 with the smallest
-      ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
+      ## A negative value is an invalid request. A large picture of one wavelet takes 16 to 19
+      ## bytes for each output sample today (8 without a wavelet level), and up to 28 with the
+      ## smallest code-blocks. A tile with both wavelets takes more: up to 8 more bytes for each
+      ## sample of its largest component, as [limits](limits.md) says. At 19 the default ends at
+      ## 56 million samples, before DefaultMaxSamples.
       ## Of a picture in several tiles only the samples of the largest tile count.
       ## Display conversion also counts a buffer for the stored pixels of the whole request.
       ## A decode can reach the limit after a peek did not: the lists that grow with the packets

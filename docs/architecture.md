@@ -69,6 +69,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `palette.nim` turns a row of palette indices into a channel's samples, read where the palette lies in the caller's data, and tells whether a palette lies inside that data and a column inside its entries. Its rows are for `channelrows.nim`, and `output.nim` checks for both writers what the looking up does not.
 - `channelrows.nim` makes one row of one channel out of a tile's planes: transformed, level shifted, rounded and clipped to the depth and sign of its component, then as it stands or through the palette.
 - `spacedoutput.nim` writes a tile when a component has fewer samples than there are pixels: its rows go through `channelrows.nim` at their own width, and the stored bytes are repeated after that. At a seam between two samples the channels of a tile cover different pixels: then each is put in place by itself, and else their rows are packed.
+- `mixedplanes.nim` is for a tile whose components have both wavelets: it says in which sample type its pixels are written, carries the rebuilt samples of the others over into that type, and counts what this takes.
 - `output.nim` turns a tile's samples of 1 to 38 bits into bytes at their place in the caller's buffer. It says what it refuses and accepts, and writes the tiles whose components have a sample for every pixel.
 - `display.nim` turns stored pixels, as `output.nim` leaves them, into RGB or RGBA of 8 bits: a plan for the picture first, which says what cannot be shown so without colour management, then any number of pixels at a time.
 - `displayoutput.nim` plans and accounts for display output, converts the assembled rows, and clears the rectangles of missing or unreached tiles.
@@ -94,7 +95,6 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
    and the memory it takes. Each stage counts its own memory; only the sum is made here. The largest tile has
    to be within the limit. What the settings of a component refuse is told before a reduction above the levels
    of the main header and before what `pixels.nim` refuses, and then nothing else is asked.
-   Components of different wavelets are refused here, because `output.nim` takes one sample type.
 
 A failure does not end the walk where a later stage can still tell something: `J2kInfo` is filled as far as
 the headers go. The status is the first failure, in the order of the list, with one exception. What a decode
@@ -110,7 +110,9 @@ for each tile that the request touches, in raster order:
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
    `quant.nim` writes the samples to the block's place in the plane of its component.
-4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component.
+4. `synthesis.nim` with `lift53.nim` or `lift97.nim`: the inverse wavelet of each component. `output.nim` takes
+   one sample type. In a tile with both wavelets that is int64 under the reversible transform and float64
+   otherwise, and `mixedplanes.nim` carries each component of the other one over right behind its wavelet.
 5. `output.nim` and `spacedoutput.nim`, with `channelrows.nim` and `colour.nim`: the pixels, into the
    caller's buffer or the display conversion buffer.
 6. For conversion, `displayoutput.nim` reads the assembled rows after the tile loop, writes packed display

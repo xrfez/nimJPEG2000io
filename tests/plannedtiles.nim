@@ -1,6 +1,5 @@
 ## The pictures that the tests of a tile work on, opened from a reference file or made by hand,
-## with a request planned, and what `checkTiles` of tile.nim says of one. `counted` serves ttile.nim
-## alone, and stands here because that file is full.
+## with a request planned, and what `checkTiles` of tile.nim says of one.
 
 import std/[assertions, math]
 import
@@ -57,14 +56,13 @@ proc planned*(picture: var Picture, options: J2kOptions) =
     picture.channels.sources.add direct(picture.canvas.components, c)
   picture.layOutChannels
 
-proc opened*(file: string, options = J2kOptions()): Picture =
-  ## Opens the reference picture `file` and plans `options`.
-  ## Fails by assertion on a file whose headers are refused.
+proc opened*(data: seq[byte], options = J2kOptions()): Picture =
+  ## Opens a picture and plans `options`. Fails by assertion when its headers are refused.
   var
     budget = budgetOf()
     wrapper: Wrapper
     header: MainHeader
-  result = Picture(data: reference(file, 0).fileBytes)
+  result = Picture(data: data)
   doAssert unwrap(result.data, budget, wrapper) == j2Ok
   doAssert readMainHeader(
     result.data, wrapper.codestream, budget, result.canvas, result.styles, header
@@ -74,6 +72,10 @@ proc opened*(file: string, options = J2kOptions()): Picture =
     result.index,
   ) == j2Ok
   result.planned(options)
+
+proc opened*(file: string, options = J2kOptions()): Picture =
+  ## The same for the reference picture `file`.
+  opened(reference(file, 0).fileBytes, options)
 
 proc check*(
     picture: Picture, budget: var Budget, standing = j2Ok

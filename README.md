@@ -56,7 +56,7 @@ fourth byte of straight opacity or `j2pStored` for the file's samples and opacit
 - Samples of 1 to 38 bits, signed or unsigned, with mixed depths in one picture.
   [Sample storage](docs/guide/decode.md#what-comes-out) gives the byte widths and order.
 - The lossless 5/3 and the lossy 9/7 wavelet, with or without the component transform, and settings of single
-  components, as long as all have the same wavelet.
+  components (COC, QCC), among them a wavelet of their own.
 - Every code-block style of Part 1: BYPASS, RESET, TERMALL, vertically causal contexts, predictable
   termination and segmentation symbols, alone or together.
 - Regions of interest (RGN, the Maxshift method), of the whole picture, one component or one tile. They come out
@@ -72,7 +72,7 @@ The words for the parts of a file (tile, tile-part, quality layer, precinct, pac
 
 ## What is refused
 
-The decoder refuses mixed wavelets within a tile, Part 2 coding extensions, Motion JPEG 2000 (Part 3),
+The decoder refuses Part 2 coding extensions, Motion JPEG 2000 (Part 3),
 High-throughput JPEG 2000 (Part 15), and JPX files outside the first-picture subset above.
 
 `peekJ2k` names unsupported features it finds in the headers. See [limits and alternatives](docs/limits.md#what-it-cannot-do)

@@ -56,6 +56,10 @@ with the status `j2Ok`. If you must know that the bytes are whole, check a hash 
 - **Region of interest** (RGN): a part of the picture whose detail comes first in the file, by the Maxshift
   method. It is read, and where the region lies is not told. A block of it has up to 255 bit-planes more, and
   each pass over them counts toward `maxWork`. This is not the `region` of the options.
+- **Settings of single components** (COC, QCC): a component can have levels, a quantisation and a wavelet of its
+  own, in the whole picture or in one tile. Lossless components come out exactly, also beside lossy ones. A tile
+  with both wavelets needs up to 8 more bytes for each sample of its largest component and about 8,200 for each
+  component. The three components of a component transform must have one wavelet: anything else is `j2BadHeader`.
 
 ## Statuses
 
@@ -210,7 +214,9 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   such a decode counts `outputSize` bytes more. Outside the operation's budget are caller-supplied byte
   buffers, the storage that a `J2kImage` keeps from a larger picture and the memory that a kept
   `J2kDecoder` holds between calls.
-  See [`J2kOptions.maxBytes`](api.md).
+  See [`J2kOptions.maxBytes`](api.md). The 16 to 19 bytes a sample there, and 8 without a level,
+  are for one wavelet. A tile with both takes more: up to 8 more bytes for each sample of its
+  largest component, above.
 - **Time.** Set a deadline with `stop`, for a peek as well as for a decode. It is asked again and again while
   the tiles of a picture are checked and while it is decoded;
   [`J2kOptions.stop`](api.md) says when, and in which steps it is not. `maxWork` bounds the work as well, in

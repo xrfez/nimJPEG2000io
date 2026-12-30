@@ -221,6 +221,16 @@ grey53roi.j2k grey53roi.r2.raw 16 11 1 8 2 exact u8@1x1
 grey53roitile.j2k grey53roitile.r0.raw 61 43 1 8 0 exact u8@1x1
 rgb53roi.j2k rgb53roi.r0.raw 31 23 3 8 0 exact u8@1x1:u8@1x1:u8@1x1
 grey97roi.j2k grey97roi.r0.raw 61 43 1 8 0 lossy u8@1x1
+wave539753.j2k wave539753.r0.raw 31 22 3 16 0 lossy u8@1x1:s12@1x1:u5@1x1
+wave539753.j2k wave539753.r1.raw 16 11 3 16 1 lossy u8@1x1:s12@1x1:u5@1x1
+wave539753.j2k wave539753.r2.raw 8 6 3 16 2 lossy u8@1x1:s12@1x1:u5@1x1
+wave975397sub.j2k wave975397sub.r0.raw 31 22 3 16 0 lossy u8@1x1:s12@2x1:u5@2x2
+wave975397sub.j2k wave975397sub.r1.raw 16 11 3 16 1 lossy u8@1x1:s12@2x1:u5@2x2
+wave975397sub.j2k wave975397sub.r2.raw 8 6 3 16 2 lossy u8@1x1:s12@2x1:u5@2x2
+wave53mct97.j2k wave53mct97.r0.raw 31 22 4 16 0 lossy u8@1x1:u8@1x1:u8@1x1:u10@1x1
+wave53tilecoc.j2k wave53tilecoc.r0.raw 31 22 3 8 0 lossy u8@1x1:u8@1x1:u8@1x1
+wave53tilecoc.j2k wave53tilecoc.r1.raw 16 11 3 8 1 lossy u8@1x1:u8@1x1:u8@1x1
+wave53tilecoc.j2k wave53tilecoc.r2.raw 8 6 3 8 2 lossy u8@1x1:u8@1x1:u8@1x1
 pal53rgb.jp2 pal53rgb.r0.raw 17 13 3 8 0 exact u8@1x1:u8@1x1:u8@1x1 c1:c2:c3
 pal53grey.jp2 pal53grey.r0.raw 17 13 1 8 0 exact u8@1x1 c1
 pal53depths.jp2 pal53depths.r0.raw 17 13 3 16 0 exact u8@1x1:u12@1x1:u8@1x1 c1:c2:c3

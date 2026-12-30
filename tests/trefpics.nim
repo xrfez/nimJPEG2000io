@@ -13,7 +13,7 @@
 ## component in RGN, and without the RGN of the tile that has its own; with another file in the
 ## place of the one with two tile-parts a tile or with SOP beside its packed headers.
 ## Seen failing with the tile width of rgb53sub2x2tiles.j2k one more in a copy, which moves the
-## origin of the second tile by one.
+## origin of the second tile by one, and with the wavelet in the COC of wave539753.j2k changed.
 
 import std/[assertions, os, sequtils, sets, strutils]
 import codestreams
@@ -24,6 +24,7 @@ const
   J2kStart = [0xFF'u8, 0x4F, 0xFF, 0x51]
   # markers of T.800 Table A.2
   Cod = 0xFF52
+  Coc = 0xFF53
   Qcd = 0xFF5C
   Rgn = 0xFF5E
   Poc = 0xFF5F
@@ -200,6 +201,32 @@ block position_orders_with_offset_tiles:
     for i, part in found:
       doAssert (part.tile, part.part, part.parts) == (i div parts, i mod parts, parts),
         name
+
+block wavelets_of_single_components:
+  # T.800 A.6.1, A.6.2 and Table A.20: the levels and the wavelet, 1 for 5/3 and 0 for 9/7, stand
+  # in bytes 5 and 9 of COD and in bytes 2 and 6 of COC, behind the component and its style.
+  func settings(header: seq[Segment], components: int): seq[(int, int)] =
+    let cod = header.bodies(Cod)[0]
+    result = newSeqWith(components, (cod[5].int, cod[9].int))
+    for coc in header.bodies(Coc):
+      result[coc[0].int] = (coc[2].int, coc[6].int)
+
+  for (name, transform, want) in [
+    ("wave539753.j2k", 0, @[(2, 1), (3, 0), (2, 1)]),
+    ("wave975397sub.j2k", 0, @[(2, 0), (3, 1), (2, 0)]),
+    ("wave53mct97.j2k", 1, @[(2, 1), (2, 1), (2, 1), (3, 0)]),
+  ]:
+    let header = reference(name, 0).mainHeader
+    doAssert header.settings(want.len) == want, name
+    doAssert header.bodies(Cod)[0][4].int == transform, name
+  let
+    r = reference("wave53tilecoc.j2k", 0)
+    found = r.tileParts
+  doAssert r.mainHeader.settings(3) == @[(2, 1), (2, 1), (2, 1)]
+  doAssert found.mapIt(it.tile) == @[0, 1, 2, 3]
+  doAssert (r.mainHeader & found[0].header).settings(3) == @[(2, 1), (2, 0), (2, 1)]
+  doAssert found[1].header.len == 1 and found[3].header.len == 1, "only SOT"
+  doAssert found[2].header.settings(3) == @[(2, 0), (2, 0), (2, 0)]
 
 block mixed_depths_and_signs:
   for (name, spacings) in [

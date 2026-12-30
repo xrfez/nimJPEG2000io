@@ -20,7 +20,7 @@ import nimJPEG2000io/[coding, grid, layout, packets, segments, tables, types]
 import decoding, packetstreams, refpics
 
 const
-  PicturesRead = 149
+  PicturesRead = 153
     ## Among them are those of every code-block style, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
   SeveralTiles = {
@@ -63,6 +63,7 @@ const
     "grey53ppt.j2k": 4,
     "grey53pptparts.j2k": 4,
     "grey53pptsop.j2k": 4,
+    "wave53tilecoc.j2k": 4,
   } ## The tiles of each picture that is read and has more than one.
 
 func tilesToRead(file: string): int =
