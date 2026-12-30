@@ -37,7 +37,7 @@
 ## as 0; with the running files not counted; with no file run at all while memory is short; with
 ## a wrong NIM_DEV_MIN_GB passed over.
 
-import std/[algorithm, os, osproc, posix, sequtils, streams, strtabs, strutils, times]
+import std/[algorithm, os, osproc, posix, sequtils, strtabs, strutils, times]
 
 type
   Started = object
@@ -129,7 +129,9 @@ proc start(
   discard sigprocmask(SIG_SETMASK, before, stops)
 
 proc output(s: Started): string =
-  s.p.outputStream.readAll
+  # Not `readAll`: on Windows it ends at the first short read of a pipe.
+  for line in s.p.lines(keepNewLines = true):
+    result.add line
 
 proc pidIn(s: Started, name: string): int =
   ## The process id that a throwaway file writes to state/`name`, as soon as it is there.

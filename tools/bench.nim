@@ -9,7 +9,7 @@
 ## writes a PPM, the best of `Runs`; the two programs run in turn. Memory is the smallest
 ## `maxBytes` that the decode accepts: without the file and the caller's buffer.
 
-import std/[assertions, math, os, osproc, random, streams, strutils]
+import std/[assertions, math, os, osproc, random, strutils]
 import nimJPEG2000io
 
 const
@@ -110,8 +110,9 @@ proc size(file: string): string =
 proc run(program: string, args: openArray[string]) =
   let process =
     startProcess(program, args = args, options = {poUsePath, poStdErrToStdOut})
-  let output = process.outputStream.readAll()
-  doAssert process.waitForExit() == 0, program & ": " & output
+  # Not `readAll`: on Windows it ends at the first short read of a pipe.
+  let (lines, code) = process.readLines()
+  doAssert code == 0, program & ": " & lines.join("\n")
   process.close()
 
 proc userSeconds(program: string, args: openArray[string]): float =
