@@ -2,21 +2,25 @@
 ## 0 and 1 the width and height of the tile; 2 where it starts; 3 the number of components (the low
 ## two bits) and the order of the packets (the high three: LRCP for 0 to 3, then RLCP, RPCL, PCRL
 ## and CPRL); 4 the levels, the settings of single components and the reduction; 5 the block size;
-## 6 the precinct size; 7 the guard bits and exponents; 8 the wavelet and the block style; 9 the
-## number of layers and the packet style; 10 and 11 the request; 12 where the packets end; 13 and
-## 14 the limits and the question that `stop` answers with true; 15 whether they are read twice
-## and in how many tile-parts they lie. The rest are the length of each part but the last, a byte
-## each, and the packets.
+## 6 the precinct size; 7 the guard bits and exponents; 8 the wavelet (bit 0) and the block styles
+## (bits 1 to 6, in the order of T.800 Table A.19, none unless bit 7 is set); 9 the number of
+## layers; 10 and 11 the request; 12 where the packets end; 13 and 14 the limits and the question
+## that `stop` answers with true; 15 whether they are read twice (bit 0), in how many tile-parts
+## they lie (bits 1 and 2), SOP markers (bits 3 and 4, both set) and EPH markers (bits 5 and 6,
+## both set). The rest are the length of each part but the last, a byte each, and the packets.
 ## The seeds are packets of the picture rgb53bgr.jp2: as they are; cut small and packed again for
 ## several precincts, without and with settings of single components; and the last of these with
-## each block style that is read. Four more have several layers: `mixed53` and `rgb53layers` hold
-## the first 1008 bytes of the packets of these pictures in tests/fixtures; `three-layers` and
-## `twenty-layers` are small tiles whose packets bring no bytes, so all of them are headers.
-## `stopped` walks the trees of 32,768 blocks in each of 30 layers, until `stop` says true.
-## `parts-between` and `parts-inside` are `three-layers` in four parts, one of them empty, divided
-## between two packets and inside one. `rgb53rlcp`, `rgb53rpcl`, `rgb53pcrl` and `rgb53cprl` hold
-## all packets of the third tile (40 by 3) of these pictures in tests/fixtures, whole, in the order
-## that each is named for.
+## each of four block styles: reset, causal, predictable termination and segmentation symbols. Four
+## more have several layers: `mixed53` and `rgb53layers` hold the first 1008 bytes of the packets of
+## these pictures in tests/fixtures; `three-layers` and `twenty-layers` are small tiles whose
+## packets bring no bytes, so all of them are headers. `stopped` walks the trees of 32,768 blocks in
+## each of 30 layers, until `stop` says true. `parts-between` and `parts-inside` are `three-layers`
+## in four parts, one of them empty, divided between two packets and inside one. `rgb53rlcp`,
+## `rgb53rpcl`, `rgb53pcrl` and `rgb53cprl` hold all packets of the third tile (40 by 3) of these
+## pictures in tests/fixtures, whole, in the order that each is named for. `style-bypass`,
+## `style-termall`, `style-bypass-termall` and `sop-eph` hold whole packets of grey53bypass,
+## grey53termall, grey53bypasstermall and grey53sopeph in tests/fixtures: those of the resolutions
+## that the request wants.
 ## From an empty corpus hardly an input reaches a block.
 ##
 ## Build and run from the project root:
@@ -32,12 +36,6 @@ import ../../src/nimJPEG2000io/[budget, coding, grid, layout, packets, segments,
 const Prefix = 16
 
 proc nimMain() {.cdecl, importc: "NimMain", raises: [].}
-
-proc initialize(
-    argc: ptr cint, argv: ptr ptr cstring
-): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
-  nimMain()
-  result = 0
 
 func side(code: uint8): int64 =
   ## 1 to 128 samples, or a power of two up to 2^31.
@@ -84,10 +82,9 @@ func quantOf(code: uint8, levels: int, reversible: bool): Quantisation {.raises:
 
 func layersOf(code: uint8): uint16 {.raises: [].} =
   ## One layer for a quarter of the codes, up to 8 and up to 64 for the next two, and then more,
-  ## up to the most that a COD can tell. One layer too for 0xFD to 0xFF, the first two of which
-  ## choose another packet style.
+  ## up to the most that a COD can tell.
   case code
-  of 0x00 .. 0x3F, 0xFD .. 0xFF:
+  of 0x00 .. 0x3F:
     1
   of 0x40 .. 0x7F:
     1 + uint16(code and 7)
@@ -107,6 +104,10 @@ func orderOf(code: uint8): ProgressionOrder {.raises: [].} =
   of 7: progCprl
   else: progLrcp
 
+func markersOf(code: uint8): tuple[sop, eph: bool] {.raises: [].} =
+  ## Each marker comes with a quarter of the codes, both with one in sixteen.
+  ((code and 0x18) == 0x18, (code and 0x60) == 0x60)
+
 func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].} =
   let flags = options[8]
   var coding = CodingParams(
@@ -117,27 +118,40 @@ func styleOf(options: openArray[byte], levels: int): CodingHeader {.raises: [].}
     wavelet: if (flags and 1) != 0: wave53 else: wave97,
   )
   let quant = quantOf(options[7], levels, (flags and 1) != 0)
-  # The styles come only with bit 3 (value 8) set, so the rest of the inputs have none. Only bypass
-  # and TERMALL are refused, so only they stay rare, behind 0xF8. The other four styles are read.
-  let flag = BlockFlag((flags and 7) mod 6)
-  if (flags and 8) != 0 and (flag notin {flagBypass, flagTerminateAll} or flags >= 0xF8):
-    coding.blockFlags = {flag}
+  # Bit 7 turns the styles on, so that half the inputs keep one segment a block.
+  if (flags and 0x80) != 0:
+    for flag in BlockFlag:
+      if (flags and (2'u8 shl ord(flag))) != 0:
+        coding.blockFlags.incl flag
   for r in 0 .. levels:
     coding.precincts[r] = precinctOf(options[6], r, levels - r)
+  let (sop, eph) = markersOf(options[15])
   CodingHeader(
     hasCod: true,
     cod: Cod(
       packets: PacketStyle(
         layers: layersOf(options[9]),
         progression: orderOf(options[3]),
-        sop: options[9] == 0xFE,
-        eph: options[9] == 0xFD,
+        sop: sop,
+        eph: eph,
       ),
       coding: coding,
     ),
     hasQuant: true,
     quant: quant,
   )
+
+proc initialize(
+    argc: ptr cint, argv: ptr ptr cstring
+): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
+  nimMain()
+  # The seeds do not show which order or marker a byte gives, so it is asked here.
+  doAssert orderOf(0) == progLrcp and orderOf(128) == progRlcp
+  doAssert orderOf(160) == progRpcl and orderOf(192) == progPcrl
+  doAssert orderOf(224) == progCprl
+  doAssert markersOf(0) == (false, false) and markersOf(0x18) == (true, false)
+  doAssert markersOf(0x60) == (false, true) and markersOf(0x78) == (true, true)
+  result = 0
 
 proc componentsOf(options: openArray[byte]): seq[TileComponent] {.raises: [].} =
   ## The tile as the headers would give it. Empty when the plan refuses the request.
@@ -335,9 +349,13 @@ proc fuzz(data: openArray[byte]) {.raises: [].} =
           checkInOnePart(data, spans, components, memory, work, blocks, past)
         first = past.offset
         count = blocks.list.len
-        # What is held is within the count and the spans, whatever was read before.
+        # What is held is within the count and the spans, whatever was read before, and in a
+        # style of several segments the lengths of a packet: past the first kilobyte up to 43
+        # bytes for a header byte, as readPackets says.
         doAssert packetMemory(components, counted, feature) == j2Ok
-        let rest = memory - counted - blocks.spans.charged
+        var rest = memory - counted - blocks.spans.charged
+        if components.len > 0 and severalSegments(components[0].style.coding.blockFlags):
+          rest -= 1024 + 43 * there
         if rest > 0:
           doAssert budget.charge(costMemory, rest) == j2Ok
           doAssert budget.releaseMemory(rest) == j2Ok
