@@ -7,6 +7,8 @@
 - Samples of 17 to 32 bits decode as four little-endian bytes, and samples of 33 to 38 bits
   decode as eight. Signed samples are sign-extended and unsigned samples are zero-extended.
   `j2fSampleDepth` has been removed from `J2kFeature`.
+- A file that was made smaller by leaving detail out is no longer called cut. The picture is whole
+  but less sharp: the status is `j2Ok`, and `info.incomplete` is true.
 - Pictures with packets in CPRL order decode, including tiles split into parts by component.
   A reduced read consumes all packets of each requested tile. `j2fCprl` is gone from `J2kFeature`.
 - Pictures with packets in PCRL order decode. A reduced read consumes all packets of each requested

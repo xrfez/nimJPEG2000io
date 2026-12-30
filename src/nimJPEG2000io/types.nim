@@ -12,8 +12,8 @@ type
       ## tile. Such a tile is told before anything that is cut, missing or damaged.
     j2BadPacket ## A packet is present, but its header or body is not legal.
     j2CutData
-      ## The file ends before bytes a length or marker requires, a tile is missing, or a
-      ## tile or one of its tile-parts ends before its packets are complete.
+      ## The file ends before bytes a length or marker requires, a tile or an announced part is
+      ## missing, or packet data end early outside the case described by `J2kInfo.incomplete`.
     j2DamagedData
       ## Image data is long enough to read, but inconsistent, and not one bad packet: a
       ## code-block that ends its bit-planes with a check symbol has a wrong one.
@@ -267,8 +267,11 @@ type
     pixelStride*: int64
       ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
     incomplete*: bool
-      ## The codestream legally omits some encoded image contributions.
-      ## No call sets it yet: always false.
+      ## A tile being decoded ran out of packet bytes in its last part despite complete part
+      ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
+      ## overrun the last part can look the same as a shortened tile. A peek reads no packets,
+      ## so its false value says nothing about them. Each decode reports this anew, even with a
+      ## reused decoder, and leaves it false when it wrote no picture.
 
   J2kResult* = object ## Reports the outcome and the image information obtained.
     status*: J2kStatus

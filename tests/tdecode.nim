@@ -9,6 +9,8 @@
 ## `spacedThroughBoxes`, `leftOutComponents` and `manyChannels` fail. While tiles in several parts
 ## were refused, it counted 2 fewer. `severalParts` was seen to fail with the parts behind a
 ## damaged one read too, and with a cut packet passed over.
+## `severalParts` also fails if complete packets count as shortening, if a later unusable or
+## missing part is ignored, or if a cut in an earlier span counts as shortening.
 ## While several tiles were refused beside spaced channels, `referencePictures` counted 12 fewer.
 ## With the channels of a tile taken to cover the same pixels, it fails for rgb53sub2x2tiles, and so
 ## does `everySeam`; with the output taken for the whole picture where the first
@@ -85,22 +87,31 @@ func numbered(parts: openArray[string], count: int): seq[string] =
     result.add partSegment(i, count, packets)
 
 proc inOnePart(p: Parted, packets: string): Decoded =
-  p.file([partSegment(0, 1, packets)]).decode
+  let data = p.file([partSegment(0, 1, packets)])
+  decode(data.toOpenArray(0, data.high - 2))
 
 proc check(
-    p: Parted, parts: seq[string], status, peeked: J2kStatus, packets, what: string
+    p: Parted,
+    parts: seq[string],
+    status, peeked: J2kStatus,
+    packets, what: string,
+    incomplete = false,
 ) =
-  ## The tile-parts give the pixels of `packets` in one part, which are the whole picture only
-  ## after `j2Ok`.
+  ## The tile-parts give the pixels of `packets` in one part. Use the same decoder after a
+  ## complete decode, as well as a fresh one in `decode`.
+  var decoder: J2kDecoder
+  doAssert decoder.decode(fixture(p.name)).r.ok
   let
     data = p.file(parts)
-    got = data.decode
+    got = decoder.decode(data)
     peek = peekJ2k(data)
     name = p.name & ", " & what
   doAssert peek.status == peeked, name & ": " & peek.describe
   doAssert got.r.status == status, name & ": " & got.r.describe
+  doAssert got.r.info.incomplete == incomplete, name & ": wrong incomplete flag"
   doAssert got.pixels.len > 0 and got.pixels == p.inOnePart(packets).pixels, name
-  doAssert sameSamples(got.pixels, reference(p.name, 0)).same == (status == j2Ok), name
+  doAssert sameSamples(got.pixels, reference(p.name, 0)).same ==
+    (status == j2Ok and not incomplete), name
 
 proc soundParts(p: Parted) =
   let
@@ -123,7 +134,14 @@ proc lostParts(p: Parted) =
       before = p.parts[0 ..< i].join
       untold = p.parts[0 ..< i].numbered(0)
     p.check(sound[0 ..< i], j2CutData, j2CutData, before, $i & " parts are there")
-    p.check(untold, j2CutData, j2Ok, before, $i & " are there, and only packets tell")
+    p.check(
+      untold,
+      j2Ok,
+      j2Ok,
+      before,
+      $i & " are there, and only packets tell",
+      incomplete = true,
+    )
     var damaged = sound
     # A resync marker has no place in a header.
     damaged[i] = partSegment(i, count, p.parts[i], "\xFF\x91\x00\x04\x00\x00")
@@ -139,19 +157,30 @@ proc lostParts(p: Parted) =
   doAssert lost.r.status == j2BadHeader and lost.r.written == 0, lost.r.describe
 
 proc cutParts(p: Parted) =
-  ## The length in SOT is right, so only the packets tell that some are cut. The parts behind it
-  ## are not read.
+  ## A packet can run out of bytes in any part. Only the last part can be shortened.
   for i, packets in p.parts:
     let kept = packets[0 ..< packets.len div 2]
+    let last = i == p.parts.high
     var cut = p.parts
     cut[i] = kept
     p.check(
       cut.numbered(cut.len),
-      j2CutData,
+      (if last: j2Ok else: j2CutData),
       j2Ok,
       p.parts[0 ..< i].join & kept,
       "part " & $i & " cut",
+      incomplete = last,
     )
+  let withoutLast = p.parts[0 ..< p.parts.high]
+  let emptyLast = withoutLast & @["", "", ""]
+  p.check(
+    emptyLast.numbered(emptyLast.len),
+    j2Ok,
+    j2Ok,
+    withoutLast.join,
+    "empty final parts",
+    incomplete = true,
+  )
 
 proc severalParts() =
   ## One tile in several tile-parts, rearranged, cut and damaged in memory. What is decoded is
@@ -162,6 +191,43 @@ proc severalParts() =
     p.soundParts
     p.lostParts
     p.cutParts
+  let
+    lead = Example[0 ..< Example.find("\xFF\x90")]
+    parts =
+      partSegment(0, 3, LowPacket) & partSegment(1, 3, HighPacket[0 ..< 1]) &
+      partSegment(2, 3, "")
+    data = (lead & parts & "\xFF\xD9").toBytes
+  var decoder: J2kDecoder
+  doAssert decoder.decode(Example.toBytes).r.ok
+  let cut = decoder.decode(data)
+  doAssert cut.r.status == j2CutData and not cut.r.info.incomplete,
+    "cut in the first packet after a part boundary: " & cut.r.describe
+
+proc shortenedAmongFour() =
+  ## Every position of the shortened tile, including one outside a reduced region.
+  let picture = tiled("rgb53tiles.jp2")
+  var decoder: J2kDecoder
+  let whole = decoder.decode(picture.toBytes)
+  doAssert whole.tileCount == 4
+  for tile in 0 ..< whole.tileCount:
+    var short = picture
+    short.parts[tile].packets.setLen(short.parts[tile].packets.len div 2)
+    let
+      data = short.toBytes
+      got = decoder.decode(data)
+      cut = decoder.decode(data[0 ..< data.len - 2])
+    doAssert got.r.ok and got.r.info.incomplete,
+      "short tile " & $tile & ": " & got.r.describe
+    doAssert cut.r.status == j2CutData and not cut.r.info.incomplete
+    doAssert got.pixels == cut.pixels
+    for other in 0 ..< whole.tileCount:
+      doAssert (got.ofTile(other) == whole.ofTile(other)) == (other != tile)
+    short.parts[tile].packets.setLen(0)
+    let options =
+      J2kOptions(reduce: 1, region: J2kRect(x: 0, y: 0, width: 8, height: 8))
+    let region = decoder.decode(short.toBytes, options)
+    doAssert region.r.ok and region.r.info.incomplete == (tile == 0),
+      "reduced region, short tile " & $tile
 
 func isSpaced(r: Reference): bool =
   r.layout.anyIt(it.dx != 1 or it.dy != 1)
@@ -626,6 +692,7 @@ proc main*() =
   referencePictures()
   tilePacketOrder()
   severalParts()
+  shortenedAmongFour()
   jpxFiles()
   regions()
   everySeam()

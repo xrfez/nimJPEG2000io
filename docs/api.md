@@ -38,11 +38,11 @@ proc decodeJ2k(decoder: var J2kDecoder; data: openArray[byte];
 
 Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes, rows from top to bottom without padding, and in each pixel the channels as `J2kInfo.outputChannels` lists them. Samples keep the depth and sign of the file, and colours are not converted. A longer `dst` is left as it is behind the picture, and a shorter one returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
 
-`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`.
+`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`. A tile whose packets were shortened within its own lengths gives what could be decoded, with `info.incomplete` set. The status still tells the first fault, if any.
 
 Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear. If no tile of the request can be read, `written` is 0 and `dst` is untouched.
 
-`info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
+`info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: shortened tiles, faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
 
 `decoder` changes nothing but the time a call takes.
 
@@ -84,8 +84,8 @@ J2kStatus = enum
                 ## invalid settings is skipped, and its samples are zero if the decoder wrote another
                 ## tile. Such a tile is told before anything that is cut, missing or damaged.
   j2BadPacket,              ## A packet is present, but its header or body is not legal.
-  j2CutData, ## The file ends before bytes a length or marker requires, a tile is missing, or a
-              ## tile or one of its tile-parts ends before its packets are complete.
+  j2CutData, ## The file ends before bytes a length or marker requires, a tile or an announced part is
+              ## missing, or packet data end early outside the case described by `J2kInfo.incomplete`.
   j2DamagedData, ## Image data is long enough to read, but inconsistent, and not one bad packet: a
                   ## code-block that ends its bit-planes with a check symbol has a wrong one.
   j2UnsupportedFeature,     ## The headers name a feature this version does not decode.
@@ -387,8 +387,11 @@ J2kInfo = object
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order, with the depth and sign of the component
                                          ## or palette column it comes from. Told also for a picture that is refused.
   pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
-  incomplete*: bool ## The codestream legally omits some encoded image contributions.
-                    ## No call sets it yet: always false.
+  incomplete*: bool ## A tile being decoded ran out of packet bytes in its last part despite complete part
+                    ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
+                    ## overrun the last part can look the same as a shortened tile. A peek reads no packets,
+                    ## so its false value says nothing about them. Each decode reports this anew, even with a
+                    ## reused decoder, and leaves it false when it wrote no picture.
 ```
 
 Describes the source and the requested interleaved output.

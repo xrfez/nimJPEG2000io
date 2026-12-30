@@ -328,7 +328,10 @@ proc decode*(
   let r = result.r
   doAssert r == again.r, "another result for another buffer"
   doAssert result.pixels == again.pixels, "bytes that are older than the call"
-  doAssert r.info == peek.info
+  # The peek reads no packets.
+  var info = r.info
+  info.incomplete = false
+  doAssert info == peek.info
   if peek.status notin {j2Ok, j2CutData, j2BadHeader}:
     doAssert r == peek and r.written == 0, $r.status & " instead of " & $peek.status
   elif not peek.ok:

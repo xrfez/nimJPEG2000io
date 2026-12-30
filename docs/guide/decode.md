@@ -22,6 +22,8 @@ if picture.written == 0:
   quit picture.describe
 if not picture.ok:
   echo "Only part of the picture: ", picture.describe
+elif picture.info.incomplete:
+  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
 
 let info = picture.info
 echo info.output.width, " x ", info.output.height # 61 x 43
@@ -38,6 +40,10 @@ for channel in info.outputChannels:
 ```
 
 ## What comes out
+
+A program can make a file smaller by leaving detail out. That is no fault: `ok` is true, and
+`info.incomplete` is true too. The picture is whole, but less sharp, in all of it or in some places.
+A peek reads only headers and always reports `incomplete` false.
 
 `pixels` holds rows from top to bottom, and in each pixel the channels side by side, in the order of
 `info.outputChannels`: for the file above R, G and B. Each channel says its `offset` in a pixel, its `depth` in bits,

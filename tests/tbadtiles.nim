@@ -6,6 +6,8 @@
 ## `besideWhatIsCut`, `markerOfDamagedPart` and `randomFiles` were seen to fail with the first fault
 ## in raster order as the status, with the bad tiles told behind the faults of the tile-parts, and
 ## with the bad tiles not told at all.
+## `shorteningBesideHeaderFault` fails if the first fault's marker is used to tell whether
+## the walk reached EOC.
 
 import std/[assertions, random, sequtils, strutils]
 import nimJPEG2000io
@@ -159,6 +161,21 @@ proc markerOfDamagedPart() =
   let damaged = mosaic([tkPlain, tkPlain, tkPlain], 3).withHeader(2, BrokenQuant)
   discard damaged.toBytes.told(marker = 0xFF5C)
   discard damaged.withHeader(0, ShortQuant).toBytes.told
+
+proc shorteningBesideHeaderFault() =
+  ## A fault's marker can stay even when the walk reaches EOC.
+  let picture = mosaic([tkPlain, tkPlain, tkPlain], 3)
+  var short = picture
+  short.parts[0].packets.setLen 5
+  let damaged = short.withHeader(1, BrokenQuant)
+  var missing = short
+  missing.parts.delete(1)
+  var decoder: J2kDecoder
+  discard decoder.decode(picture.toBytes)
+  for (other, status) in [(damaged, j2BadHeader), (missing, j2CutData)]:
+    let got = decoder.decode(other.toBytes)
+    doAssert got.r.status == status and got.r.info.incomplete,
+      "short tile beside a header fault: " & got.r.describe
 
 proc badTransform() =
   var picture = mosaic([tkPlain, tkPlain], 2)
@@ -365,6 +382,7 @@ proc main*() =
   competingStatuses()
   besideWhatIsCut()
   markerOfDamagedPart()
+  shorteningBesideHeaderFault()
   badTransform()
   memoryOfSoundTiles()
   workAndStop()
