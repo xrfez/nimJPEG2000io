@@ -46,8 +46,8 @@ The buffer holds only what you asked for, laid out as in [Decode a picture](deco
 neighbouring regions fit together, so take them from `info.output` and do not compute them.
 
 `mainLevels` is the upper bound on the number of halving steps. A tile or component needed by the
-request may have fewer levels, and `atLeast` stops at that bound. A file with 0 levels offers only
-full resolution.
+request may have fewer levels, and `atLeast` takes only a reduction that all of them have. A file
+with 0 levels offers only full resolution.
 
 ## What it costs
 
@@ -68,5 +68,6 @@ Memory is sized for the largest usable tile needed by the region.
   picture.
 - A region narrower or lower than `info.pixelSpacing` times 2 to the power of `reduce` can hold no pixel:
   the status is `j2Ok`, and `outputSize` and `written` are 0. `pixelSpacing` is 1 unless every component of
-  the file is spaced wider.
+  the file is spaced wider. `atLeast` never takes a reduction that leaves no pixel, so a picture or region
+  that has pixels at full size keeps at least one.
 - The file claims a size past `maxWidth` or `maxHeight`: refused, however small the view.

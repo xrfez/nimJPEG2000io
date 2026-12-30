@@ -242,8 +242,12 @@ proc planPreview(made: var Prepared, options: J2kOptions, info: J2kInfo): J2kSta
       result = plan(made.canvas, exact, made.limits, candidate)
     if result != j2Ok:
       return
-    let size = candidate.output
-    if max(size.x1 - size.x0, size.y1 - size.y0) < options.atLeast:
+    let
+      size = candidate.output
+      width = size.x1 - size.x0
+      height = size.y1 - size.y0
+    # The longer side of a thin region can still be long enough when no pixel is left.
+    if max(width, height) < options.atLeast or min(width, height) == 0:
       break
     # Subsampled components may use a different set of tiles at each reduction.
     if candidate.tiles != checked:
@@ -252,9 +256,9 @@ proc planPreview(made: var Prepared, options: J2kOptions, info: J2kInfo): J2kSta
       if result != j2Ok:
         return
       checked = candidate.tiles
-    if reduce > levels:
-      break
-    made.plan = candidate
+    # A coarser reduction can miss the tile that refuses this one, so the search goes on.
+    if reduce <= levels:
+      made.plan = candidate
 
 proc planRequest(
     made: var Prepared,
@@ -637,9 +641,10 @@ func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
 func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
   ## Returns the bytes that a decode with `options` writes: rows from top to bottom without
   ## padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored
-  ## pixel. With `atLeast`, use the info from a peek with the same `atLeast` and `region`.
-  ## To size stored pixels from a successful RGB or RGBA peek, peek again with `j2pStored`.
-  ## This call returns 0 when the stored layout is unavailable.
+  ## pixel. Without `atLeast`, the peek may have used a different region, reduction, format,
+  ## callback or resource limits. With `atLeast`, use the info from a peek with the same
+  ## `atLeast` and `region`. To size stored pixels from a successful RGB or RGBA peek, peek
+  ## again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
   ##
   ## Returns 0 when no pixels would come of it: the region or reduction is not valid for the
   ## picture or holds no pixel, a limit is negative, the picture passes `maxWidth`,

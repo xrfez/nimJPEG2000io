@@ -110,7 +110,7 @@ Raises nothing.
 func outputSize(info: J2kInfo; options = J2kOptions()): int
 ```
 
-Returns the bytes that a decode with `options` writes: rows from top to bottom without padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored pixel. With `atLeast`, use the info from a peek with the same `atLeast` and `region`. To size stored pixels from a successful RGB or RGBA peek, peek again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
+Returns the bytes that a decode with `options` writes: rows from top to bottom without padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored pixel. Without `atLeast`, the peek may have used a different region, reduction, format, callback or resource limits. With `atLeast`, use the info from a peek with the same `atLeast` and `region`. To size stored pixels from a successful RGB or RGBA peek, peek again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
 
 Returns 0 when no pixels would come of it: the region or reduction is not valid for the picture or holds no pixel, a limit is negative, the picture passes `maxWidth`, `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives `j2LimitReached`), or the peek did not get as far as the channels. Even a refused picture can have a size. With explicit `reduce`, peek with the same options to check tiles or components with fewer levels than `info.mainLevels`.
 
@@ -235,8 +235,10 @@ J2kOptions = object
                ## In PCRL and CPRL order the decoder reads all packets of each requested tile at any reduction.
   atLeast*: int ## Minimum length of the output's longer side, in pixels. Selects the smallest available
                 ## resolution that meets it. A smaller picture or region stays at full resolution, as does
-                ## any picture with a palette. Zero leaves the resolution to `reduce`. A negative value or
-                ## a positive value combined with nonzero `reduce` is an invalid request.
+                ## any picture with a palette. A resolution at which a thin picture or region has
+                ## no pixel left is not taken, so one that has pixels at full resolution never comes out
+                ## empty. Zero leaves the resolution to `reduce`. A negative value or a positive value
+                ## combined with nonzero `reduce` is an invalid request.
   region*: J2kRect ## Full-resolution rectangle relative to the image origin. All zero selects
                    ## the whole picture. One that reaches past the right or lower edge is clipped to the
                    ## image. A negative position, one outside the image, and a width or height that is

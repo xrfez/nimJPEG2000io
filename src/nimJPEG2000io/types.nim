@@ -82,8 +82,10 @@ type
     atLeast*: int
       ## Minimum length of the output's longer side, in pixels. Selects the smallest available
       ## resolution that meets it. A smaller picture or region stays at full resolution, as does
-      ## any picture with a palette. Zero leaves the resolution to `reduce`. A negative value or
-      ## a positive value combined with nonzero `reduce` is an invalid request.
+      ## any picture with a palette. A resolution at which a thin picture or region has
+      ## no pixel left is not taken, so one that has pixels at full resolution never comes out
+      ## empty. Zero leaves the resolution to `reduce`. A negative value or a positive value
+      ## combined with nonzero `reduce` is an invalid request.
     region*: J2kRect
       ## Full-resolution rectangle relative to the image origin. All zero selects
       ## the whole picture. One that reaches past the right or lower edge is clipped to the
