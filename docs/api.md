@@ -149,8 +149,6 @@ Outcome of a JPEG 2000 operation.
 J2kFeature = enum
   j2fUnspecified = "an unspecified JPEG 2000 feature",
   j2fCoc = "component-specific coding styles (COC)",
-  j2fPpm = "packed packet headers in the main header (PPM)",
-  j2fPpt = "packed packet headers in a tile-part (PPT)",
   j2fHighThroughput = "High-throughput JPEG 2000 (Part 15)",
   j2fJpx = "the JPX file format",
   j2fPart2AnnexA = "extended marker segments (JPEG 2000 Part 2, Annex A)",
@@ -453,10 +451,11 @@ J2kInfo = object
   storedChannels*: int64 ## Number of channels the file's own pixels have, when `outputChannels` and `pixelStride`
                          ## describe RGB or RGBA in their place. Zero when these describe the file's own pixels.
   incomplete*: bool ## A tile being decoded ran out of packet bytes in its last part despite complete part
-                    ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
-                    ## overrun the last part can look the same as a shortened tile. A peek reads no packets,
-                    ## so its false value says nothing about them. Each decode reports this anew, even with a
-                    ## reused decoder, and leaves it false when it wrote no picture.
+                    ## lengths, all its announced parts and an EOC. A tile whose packet headers stand apart is
+                    ## not this case: data that end before its last wanted packet stay `j2CutData`. A damaged
+                    ## packet header that makes packets overrun the last part can look the same as a shortened
+                    ## tile. A peek reads no packets, so its false value says nothing about them. Each decode
+                    ## reports this anew, even with a reused decoder, and leaves it false when it wrote no picture.
 ```
 
 Describes the source and the requested interleaved output.

@@ -1,14 +1,13 @@
-## Checks the packets of the reference pictures: which are read to their end, which are refused and
-## by what name, and what a part of a picture or a cut one gives. The rest of packets.nim and
+## Checks the packets of the reference pictures: that all are read to their end and none is refused,
+## and what a part of a picture or a cut one gives. The rest of packets.nim and
 ## packetcounts.nim is checked in tpackets.nim.
 ## `testComponentSettings` was seen to fail with the QCC of the second component cut out of the
 ## file, and with the style of the first component resolved for each in layout.nim.
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
 ## that is read today refused in checkStyle, as those of several layers were; the markers
-## SOP or EPH refused there; RESET refused in segments.nim; PPM or PPT let through before the packets; a picture refused by
-## another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile of
-## a picture left out. A picture taken from the manifest was missed by the count, or by its name
+## SOP or EPH refused there; RESET refused in segments.nim; a picture refused by a name
+## outside the sets or by none (j2fUnspecified); the last tile of a picture left out. A picture taken from the manifest was missed by the count, or by its name
 ## when a table has it.
 ## With RLCP refused, four fewer pictures were read to the end of their tiles. Selecting
 ## the LRCP loop for an RLCP tile made rgb53rlcp.jp2 end with j2BadPacket.
@@ -21,7 +20,7 @@ import nimJPEG2000io/[coding, grid, layout, packets, segments, tables, types]
 import decoding, packetstreams, refpics
 
 const
-  PicturesRead = 144
+  PicturesRead = 149
     ## Among them are those of every code-block style, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
   SeveralTiles = {
@@ -60,12 +59,11 @@ const
     "grey53termallparts.j2k": 4,
     "grey53sopephtiles.j2k": 4,
     "grey53roitile.j2k": 4,
+    "grey53ppm.j2k": 4,
+    "grey53ppt.j2k": 4,
+    "grey53pptparts.j2k": 4,
+    "grey53pptsop.j2k": 4,
   } ## The tiles of each picture that is read and has more than one.
-  RefusedPictures = {
-    j2fPpt:
-      @["grey53ppt.j2k", "grey53pptsplit.j2k", "grey53pptparts.j2k", "grey53pptsop.j2k"],
-    j2fPpm: @["grey53ppm.j2k"],
-  } ## The pictures that are not read yet, by the feature that refuses them.
 
 func tilesToRead(file: string): int =
   result = 1
@@ -73,14 +71,8 @@ func tilesToRead(file: string): int =
     if name == file:
       result = tiles
 
-func refusals(file: string): set[J2kFeature] =
-  for (feature, files) in RefusedPictures:
-    if file in files:
-      result.incl feature
-
 proc testPictures() =
-  # Each tile ends with its last packet, so one wrong length anywhere misses the end. A
-  # picture that needs a feature not built yet is refused by the name of that feature.
+  # Each tile ends with its last packet, so one wrong length anywhere misses the end.
   const Refusable = PacketsUnsupportedFeatures + SegmentsUnsupportedFeatures
   var
     seen: seq[string]
@@ -105,16 +97,11 @@ proc testPictures() =
           doAssert got.past == last.offset + last.len, name & " to its end"
           doAssert got.inSpan == stream.spans.high, name & ", its last part"
           inc read
-      let known = r.file.refusals
-      doAssert features == known,
-        r.file & ": refused for " & $features & ", in the table for " & $known
-      let tiles = if known == {}: r.file.tilesToRead else: 0
+      doAssert features == {}, r.file & ": refused for " & $features
+      let tiles = r.file.tilesToRead
       doAssert read == tiles, r.file & ": " & $read & " tiles read, not " & $tiles
       if read > 0:
         inc pictures
-  for (_, files) in RefusedPictures:
-    for file in files:
-      doAssert file in seen, file & " is not in the manifest"
   for (file, _) in SeveralTiles:
     doAssert file in seen, file & " is not in the manifest"
   doAssert pictures == PicturesRead, $pictures & " pictures read, not " & $PicturesRead

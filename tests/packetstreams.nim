@@ -4,8 +4,8 @@
 import std/assertions
 import
   nimJPEG2000io/[
-    budget, changes, coding, grid, jp2, layout, markers, packets, parts, segments,
-    tables, types,
+    budget, changes, coding, grid, jp2, layout, markers, packed, packets, parts,
+    segments, tables, types,
   ]
 
 const Ample = 1'i64 shl 40
@@ -16,6 +16,7 @@ type
     data*: seq[byte]
     spans*: seq[Span] ## One for each tile-part.
     changes*: seq[OrderChange] ## Of the order of its packets.
+    headers*: seq[byte] ## Those that stand apart from their packets, joined.
 
   Opening* = object ## The tiles of a file, or the features that refuse it by name.
     tiles*: seq[Tile]
@@ -121,6 +122,9 @@ proc tilesOf*(file: openArray[byte], options = J2kOptions(), name = ""): Opening
         )
         for part in index.partsOf(tile.tile):
           stream.spans.add part.data
+        for i in styles.headersOf(tile.tile):
+          let own = styles.packed[i].span
+          stream.headers.add file[int(own.offset) ..< int(own.offset + own.len)]
         result.tiles.add stream
       if result.refused != {}:
         result.tiles = @[]
@@ -136,7 +140,7 @@ proc read*(tile: Tile, budget: var Budget): Outcome =
     past = PacketPlace(offset: -1)
   result.status = readPackets(
     tile.data, tile.spans, tile.components, nil, budget, scratch, result.blocks, past,
-    result.feature, tile.changes,
+    result.feature, tile.changes, tile.headers,
   )
   result.past = past.offset
   result.inSpan = past.span

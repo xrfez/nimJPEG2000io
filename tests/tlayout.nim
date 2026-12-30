@@ -824,14 +824,6 @@ proc testRefusals() =
   var changed = styled(coding(1, wavePart2))
   changed.main.changes = @[OrderChange()]
   checkRefused(oneTile(image), changed, j2fPart2AnnexA)
-  # Packet headers that stand apart come before the others: those in the main header are for every
-  # tile, the others for the tiles that have some.
-  changed.packed = @[PackedSpan(span: Span(len: 1))]
-  checkRefused(oneTile(image), changed, j2fPpt)
-  changed.ppm.numbers = {0'u8}
-  checkRefused(oneTile(image), changed, j2fPpm)
-  changed.packed = @[]
-  checkRefused(oneTile(image), changed, j2fPpm)
   var ofOneTile = styles
   ofOneTile.tiles =
     @[TileCoding(id: 1, header: CodingHeader(changes: @[OrderChange()]))]
@@ -843,18 +835,19 @@ proc testRefusals() =
     let got =
       wholeOf(tiles).tileComponent(tiles, ofOneTile, tile, 0, budget, tc, feature)
     doAssert got == j2Ok and tc.style.hasChanges == (tile == 1), "a change for one tile"
+  # Nor do packet headers that stand apart: the plan tells where, for the tiles that have some, or
+  # with a PPM for every tile.
   var apart = styles
   apart.packed = @[PackedSpan(id: 1, span: Span(len: 1))]
-  for tile in 0 .. 1:
-    var
-      budget = budgetOf(Unlimited)
-      tc: TileComponent
-      feature: J2kFeature
-    let got = wholeOf(tiles).tileComponent(tiles, apart, tile, 0, budget, tc, feature)
-    if tile == 0:
-      doAssert got == j2Ok, "another tile's packet headers"
-    else:
-      doAssert got == j2UnsupportedFeature and feature == j2fPpt
+  for places in [[headersInPackets, headersInParts], [headersInMain, headersInMain]]:
+    for tile, place in places:
+      var
+        budget = budgetOf(Unlimited)
+        tc: TileComponent
+        feature: J2kFeature
+      let got = wholeOf(tiles).tileComponent(tiles, apart, tile, 0, budget, tc, feature)
+      doAssert got == j2Ok and tc.style.headers == place, $place & ", tile " & $tile
+    apart.ppm.numbers = {0'u8}
 
 proc testRegionsOfInterest() =
   # A component with a shift gets its plan, with the shift in its style. No stage undoes a region

@@ -1,5 +1,5 @@
 ## Checks `peekJ2k` and `outputSize` on pictures: every reference picture against its manifest
-## line, with the table of those that are refused, and the levels, layers, colours, channels,
+## line, none of them refused, and the levels, layers, colours, channels,
 ## regions and spacings of them.
 ## Seen to fail with each of these taken out of the entry module alone: that a reduction above the
 ## levels leaves no output, and is not valid for a tile with more of them. Also with the tiles
@@ -18,15 +18,6 @@ import std/[assertions, math, sequtils, strutils, tables]
 import nimJPEG2000io
 import decoding except file, stream
 import peeking, refpics
-
-const Refused = {
-  # What stands in the way of each reference picture that cannot be decoded.
-  "grey53ppm": j2fPpm,
-  "grey53ppt": j2fPpt,
-  "grey53pptsplit": j2fPpt,
-  "grey53pptparts": j2fPpt,
-  "grey53pptsop": j2fPpt,
-}.toTable
 
 func has(name: string, parts: openArray[string]): bool =
   result = false
@@ -66,10 +57,6 @@ func colourOf(r: Reference): seq[J2kColourKind] =
     @[j2cGrey]
   else:
     @[j2cSrgb]
-
-func refusalOf(name: string): J2kFeature =
-  ## `j2fUnspecified` for a picture that can be decoded.
-  Refused.getOrDefault(name, j2fUnspecified)
 
 func sizComponents(file: seq[byte]): seq[J2kComponent] =
   ## The components as the SIZ of the codestream in `file` gives them (T.800 A.5.1), read here
@@ -150,7 +137,6 @@ proc referencePictures() =
     "pal53bgr.jp2": 8'i64,
     "jpx53palette.jpf": 48'i64,
   }.toTable
-  var unseen = Refused
   var whole = 0
   var decoder: J2kDecoder
   for r in references():
@@ -160,14 +146,8 @@ proc referencePictures() =
       data = r.fileBytes
       peek = peekJ2k(data, options)
       info = peek.info
-    let feature = name.refusalOf
-    doAssert peek.feature == feature, r.file & ": " & peek.describe
-    if feature == j2fUnspecified:
-      doAssert peek.ok, r.file & ": " & peek.describe
-      inc whole
-    else:
-      doAssert peek.status == j2UnsupportedFeature, r.file & ": " & peek.describe
-      unseen.del name
+    doAssert peek.ok, r.file & ": " & peek.describe
+    inc whole
     # The manifest gives the size on the reference grid.
     let spacing = if "all2x2" in name: 2 else: 1
     let width = ceilDiv(r.x + r.width, spacing) - ceilDiv(r.x, spacing)
@@ -195,7 +175,6 @@ proc referencePictures() =
     if not name.has(["sub", "all2x2", "mixed", "depths"]):
       # Those have other bytes in the manifest: planes of their own size, or 16 bits for all.
       doAssert size == r.byteLen, r.file
-  doAssert unseen.len == 0, "not in the manifest: " & $unseen
   doAssert whole > 60
 
 proc paletteHeaders() =

@@ -1,7 +1,7 @@
 ## Reads the packet headers that stand apart from their packets: those of all tile-parts in the
 ## PPM segments of the main header (T.800 A.7.4), or those of a tile in the PPT segments of its
-## tile-parts (A.7.5). No packet header is looked into and none is copied: what a tile gets is a
-## list of places in the file, in the order of its packets.
+## tile-parts (A.7.5). No packet header is looked into: what a tile gets is a list of places in the
+## file, in the order of its packets, and they are copied only to join them for the tile at hand.
 ##
 ## The bytes of a segment cost no work: what is done for each segment and each tile-part is paid
 ## for by the unit that its marker costs.
@@ -161,3 +161,33 @@ func headersOf*(styles: CodingSet, tile: uint16): Slice[int] {.raises: [].} =
     cmp(own.id, id)
 
   styles.packed.lowerBound(tile, byTile) ..< styles.packed.upperBound(tile, byTile)
+
+func joinedBytes*(styles: CodingSet, tile: uint16): int64 {.raises: [].} =
+  ## Counts the memory that `joinHeaders` charges for `tile`: that of its headers, and none for a
+  ## tile with fewer than two spans, which need no joining.
+  let own = styles.headersOf(tile)
+  result = 0
+  if own.len > 1:
+    for i in own:
+      result += styles.packed[i].span.len
+
+proc joinHeaders*(
+    data: openArray[byte],
+    styles: CodingSet,
+    tile: uint16,
+    budget: var Budget,
+    joined: var seq[byte],
+): J2kStatus {.raises: [].} =
+  ## Copies the packet headers of `tile` into `joined`, one span after the other, as one header can
+  ## lie in several. Empty for a tile without `joinedBytes`. `data` are the bytes that `styles`
+  ## were read from. No work is charged: the bytes are never more than those of the segments.
+  ## Returns `j2LimitReached` when the budget lacks the memory, and leaves `joined` as it was. The
+  ## caller gives `joined.len` bytes back when it drops them.
+  let count = styles.joinedBytes(tile)
+  result = budget.charge(costMemory, count)
+  if result == j2Ok:
+    joined = newSeqOfCap[byte](int(count))
+    if count > 0:
+      for i in styles.headersOf(tile):
+        let span = styles.packed[i].span
+        joined.add data.toOpenArray(int(span.offset), int(span.offset + span.len) - 1)

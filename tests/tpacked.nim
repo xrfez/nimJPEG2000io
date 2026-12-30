@@ -7,8 +7,10 @@
 ## which a series falls short, and what is left over. In parts.nim: the refusals of a PPT beside
 ## a PPM and behind packets, and the two exceptions to the second; the share of an unusable part
 ## taken but not kept; the spans of a part that finds no memory dropped; the tiles marked whose
-## spans are lost; each release. In coding.nim, markers.nim and layout.nim: where the headers
-## stand, the held charge, and the refusal of either place.
+## spans are lost; each release. In coding.nim and markers.nim: where the headers stand, and the
+## held charge. `joining` was seen to fail with a tile of two spans taken for one that needs
+## no joining, and with the charge left out. `limits` was seen to fail with `stylesLost` not asked
+## for in tile.nim.
 ## Seen to fail with the check that called a gap bad in `finish`, which read as `j2BadHeader`:
 ## PPM numbers 0 and 2 and 1 and 3 (`sparseNumbers`), PPT numbers 1 and 3 in one part
 ## (`partNumbers`), and PPT numbers that run on over two parts of a tile (`partNumbers`).
@@ -17,6 +19,7 @@ import std/[assertions, sequtils, strutils]
 import nimJPEG2000io/[budget, grid, layout, markers, packed, parts, types]
 import nimJPEG2000io/coding except Cod # The bytes of one are meant here.
 import partstreams, refpics
+from nimJPEG2000io/tile import usableParts
 from packetstreams import limitsOf
 
 const Soc = @[0xFF'u8, 0x4F]
@@ -104,8 +107,8 @@ proc sources(r: Opened, tiles: int): seq[seq[byte]] =
   for tile in 0 ..< tiles:
     result.add r.joined(tile)
 
-proc refusal(r: Opened, tile: int): J2kFeature =
-  ## The feature that a tile is refused for, `j2fUnspecified` when it is not.
+proc place(r: Opened, tile: int): HeaderPlace =
+  ## Where the packet headers of a tile stand, as its plan tells the reader of its packets.
   var
     budget: Budget
     plan: Plan
@@ -115,8 +118,8 @@ proc refusal(r: Opened, tile: int): J2kFeature =
   doAssert plan(r.canvas, J2kOptions(), limitsOf(), plan) == j2Ok
   let status =
     plan.tileComponent(r.canvas, r.styles, int64(tile), 0, budget, tc, feature)
-  doAssert status in {j2Ok, j2UnsupportedFeature}, $status
-  result = if status == j2Ok: j2fUnspecified else: feature
+  doAssert status == j2Ok, $status
+  result = tc.style.headers
 
 proc expect(r: Opened, main, walk: J2kStatus, marker: int, message: string) =
   doAssert r.main == main, message & ": main header " & $r.main
@@ -141,7 +144,7 @@ block numberOrder:
     doAssert r.sources(2) == TurnSources, $order & ": " & $r.sources(2)
     doAssert r.styles.ppm.segments.mapIt(int(it.id)) == @[0, 1, 2]
     for tile in 0 .. 1:
-      doAssert r.refusal(tile) == j2fPpm and r.index.decodable(uint16(tile))
+      doAssert r.place(tile) == headersInMain and r.index.decodable(uint16(tile))
 
 block sparseNumbers:
   # The numbers of PPM segments may leave some out, and start past zero. Each tile-part takes the
@@ -156,7 +159,8 @@ block sparseNumbers:
       doAssert r.sources(2) == TurnSources, message & ": " & $r.sources(2)
       doAssert r.styles.ppm.segments.mapIt(int(it.id)) == @numbers, message
       for tile in 0 .. 1:
-        doAssert r.refusal(tile) == j2fPpm and r.index.decodable(uint16(tile)), message
+        doAssert r.place(tile) == headersInMain and r.index.decodable(uint16(tile)),
+          message
 
 block seams:
   # One seam and two at every byte of the series: in each count, behind it, inside the bytes of
@@ -246,7 +250,7 @@ block shortSeries:
             wanted[if i == 1: 0 else: 1].add value
           inc at
       doAssert r.sources(2) == wanted, message & ": " & $r.sources(2)
-      doAssert r.refusal(0) == j2fPpm and r.refusal(1) == j2fPpm, message
+      doAssert r.place(0) == headersInMain and r.place(1) == headersInMain, message
       doAssert r.index.parts.len == 4 and r.index.parts.allIt(it.flags == {}), message
 
   # What is lacking of a count is no zero, whatever stands at the start of the file.
@@ -308,7 +312,7 @@ block damagedParts:
       doAssert r.sources(3) == wanted, message & ": " & $r.sources(3)
       for tile in 0 .. 2:
         doAssert r.index.decodable(uint16(tile)) == (tile != lost), message
-        doAssert r.refusal(tile) == j2fPpm, message
+        doAssert r.place(tile) == headersInMain, message
 
 block bothPlaces:
   # T.800 A.7.4: with a PPM there is no PPT, wherever it stands. The other tiles pay nothing.
@@ -332,8 +336,9 @@ block partHeaders:
   )
   r.expect(j2Ok, j2Ok, 0xFFD9, "PPT")
   doAssert r.sources(3) == @[@[8'u8], @[], @[1'u8, 2, 3, 4, 5, 6, 7]], $r.sources(3)
-  # Only the tiles that have one are refused.
-  doAssert (0 .. 2).mapIt(r.refusal(it)) == @[j2fPpt, j2fUnspecified, j2fPpt]
+  # Only the tiles that have one look there.
+  doAssert (0 .. 2).mapIt(r.place(it)) ==
+    @[headersInParts, headersInPackets, headersInParts]
   doAssert r.styles.tiles.len == 0, "a PPT taken for a setting"
   # The most numbers there are, the last one first.
   var many: seq[byte]
@@ -360,7 +365,7 @@ block partNumbers:
       let message = $numbers & " in the order " & $order
       r.expect(j2Ok, j2Ok, 0xFFD9, message)
       doAssert r.joined(0) == @[byte(10 + numbers[0]), byte(10 + numbers[1])], message
-      doAssert r.refusal(0) == j2fPpt, message
+      doAssert r.place(0) == headersInParts, message
 
 block badPartHeaders:
   for (header, marker) in {
@@ -386,7 +391,7 @@ block beforeThePackets:
   let late = open(1, @[], part(0, 0, 2, @[1'u8]) & part(0, 1, 2, header = own) & Eoc)
   late.expect(j2Ok, j2BadHeader, 0xFF61, "a PPT behind packets")
   # What is there of the tile has its headers in the packets.
-  doAssert late.index.tiles[0].usable == 1 and late.refusal(0) == j2fUnspecified
+  doAssert late.index.tiles[0].usable == 1 and late.place(0) == headersInPackets
   # A part without packets says nothing, and one can bring the headers of those behind it.
   for (first, second, third) in [
     (part(0, 0, 3), part(0, 1, 3, @[1'u8], own), part(0, 2, 3, @[1'u8])),
@@ -394,7 +399,7 @@ block beforeThePackets:
   ]:
     let r = open(1, @[], first & second & third & Eoc)
     r.expect(j2Ok, j2Ok, 0xFFD9, "headers before the packets")
-    doAssert r.joined(0) == @[5'u8] and r.refusal(0) == j2fPpt
+    doAssert r.joined(0) == @[5'u8] and r.place(0) == headersInParts
   let again =
     part(0, 0, 3, @[1'u8], own) & part(0, 1, 3, @[1'u8]) & part(0, 2, 3, @[1'u8], own)
   let r = open(1, @[], again & Eoc)
@@ -457,7 +462,7 @@ block manyParts:
     doAssert r.styles.packed.len >= size * Count and
       r.styles.packed.len <= size * (Count + segments)
     for tile in [0, 1, Count div 2, Count - 1]:
-      doAssert r.joined(tile).len == size and r.refusal(tile) == j2fPpm
+      doAssert r.joined(tile).len == size and r.place(tile) == headersInMain
     # The room for the spans at least doubles, so that it is less than twice what they take.
     let memory = r.memory - bare.memory
     let least =
@@ -489,7 +494,7 @@ block limits:
         ppm(0, @[share(own[2]), share(@[1'u8, 2]), share(own[0]), u32(1)].concat),
       part(2, 0, 1) & part(1, 0, 2) & part(0, 0, 1) & part(1, 1, 2) & Eoc,
     )
-  for (full, feature) in [(apart, j2fPpt), (whole, j2fPpm)]:
+  for (full, place) in [(apart, headersInParts), (whole, headersInMain)]:
     doAssert full.walk == j2Ok, $full.walk
     let sources = full.sources(3)
     var stylesLost = 0
@@ -501,13 +506,15 @@ block limits:
           message & ": headers of a tile without a part"
       for tile in r.index.tiles:
         stylesLost += ord(tile.stylesLost)
+        doAssert not tile.stylesLost or r.index.usableParts(int64(tile.tile)) == 0,
+          message & ": decoded without its headers"
         if r.index.decodable(tile.tile):
           let got = r.joined(int(tile.tile))
           let all = sources[int(tile.tile)]
           let parts = if tile.tile == 1: 2 else: 1
           doAssert got.len > 0 and got == all[0 ..< got.len], message
           doAssert int(tile.count) < parts or got == all, message
-          doAssert r.refusal(int(tile.tile)) == feature, message
+          doAssert r.place(int(tile.tile)) == place, message
 
     for work in 0 ..< full.work:
       let r = open(full.data, Span(len: full.data.len), work = work)
@@ -523,6 +530,31 @@ block limits:
       enough += 8
     doAssert enough in full.memory .. 2 * full.memory
     doAssert stylesLost > 0, "sorting always had its room"
+
+block joining:
+  # The headers of a tile in one piece, charged by their size. One span is left where it is.
+  let r = open(
+    4,
+    @[],
+    part(3, 0, 1, header = ppt(0, @[6'u8]) & ppt(1, @[7'u8])) &
+      part(0, 0, 2, @[1'u8], ppt(1, @[3'u8]) & ppt(0, @[1'u8, 2])) &
+      part(1, 0, 1, header = ppt(0, @[9'u8, 9])) & part(2, 0, 1, @[1'u8]) &
+      part(0, 1, 2, @[1'u8], ppt(0, @[4'u8, 5])) & Eoc,
+  )
+  for tile, wanted in [@[1'u8, 2, 3, 4, 5], @[], @[], @[6'u8, 7]]:
+    var
+      budget: Budget
+      headers = @[7'u8]
+    doAssert r.styles.joinedBytes(uint16(tile)) == wanted.len
+    doAssert initBudget(wanted.len, 0, 0, budget) == j2Ok
+    doAssert joinHeaders(r.data, r.styles, uint16(tile), budget, headers) == j2Ok
+    doAssert headers == wanted and budget.left(costMemory, 100) == 0, $headers
+    if wanted.len > 0:
+      doAssert initBudget(wanted.len - 1, 0, 0, budget) == j2Ok
+      headers = @[7'u8]
+      doAssert joinHeaders(r.data, r.styles, uint16(tile), budget, headers) ==
+        j2LimitReached
+      doAssert headers == @[7'u8], "changed without the memory"
 
 block heldCharge:
   # A series that was not given back is not written over.
@@ -576,7 +608,7 @@ block unchanged:
     sizeof(Component) + 2 * (sizeof(Part) + sizeof(TileParts)) + sizeof(TileCoding)
   doAssert (sizeof(Part), sizeof(TileParts), sizeof(TileCoding)) == (40, 24, 608)
   doAssert sizeof(TileComponent) == 5664
-  doAssert r.styles.headersOf(0).len == 0 and r.refusal(0) == j2fUnspecified
+  doAssert r.styles.headersOf(0).len == 0 and r.place(0) == headersInPackets
 
 block pictures:
   # The packet headers of each tile, cut out of the same pictures without PPM and PPT: those that
@@ -617,5 +649,5 @@ block pictures:
     for tile, headers in wanted:
       let message = file & ", tile " & $tile
       doAssert r.joined(tile).mapIt(toHex(it)).join == headers, message
-      let feature = if file == "grey53ppm.j2k": j2fPpm else: j2fPpt
-      doAssert r.refusal(tile) == feature, message & ": " & $r.refusal(tile)
+      let place = if file == "grey53ppm.j2k": headersInMain else: headersInParts
+      doAssert r.place(tile) == place, message & ": " & $r.place(tile)

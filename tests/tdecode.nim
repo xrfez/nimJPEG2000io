@@ -233,10 +233,10 @@ func isSpaced(r: Reference): bool =
   r.layout.anyIt(it.dx != 1 or it.dy != 1)
 
 proc referencePictures() =
-  ## Every line of the manifest: the samples, or the refusal of a peek and nothing written. Of a
+  ## Every line of the manifest, none of them refused by a peek: the samples. Of a
   ## picture with spaced channels, the samples at their own pixels, which every other pixel
   ## repeats.
-  var decoded, refused, spaced = 0
+  var decoded, spaced = 0
   var decoder: J2kDecoder
   for r in references():
     let
@@ -244,25 +244,19 @@ proc referencePictures() =
       data = r.fileBytes
       peek = peekJ2k(data, options)
       got = decoder.decode(data, options)
-    if peek.ok:
-      doAssert got.r.ok, r.file & ": " & got.r.describe
-      var samples: seq[byte]
-      if r.isSpaced:
-        doAssert got.repeatsItsSamples, r.file & " at " & $r.reduction
-        samples = got.storedSamples(r.bits)
-        inc spaced
-      else:
-        samples = got.inBits(r.bits)
-      let verdict = sameSamples(samples, r)
-      doAssert verdict.same, verdict.why
-      inc decoded
+    doAssert peek.ok, r.file & ": " & peek.describe
+    doAssert got.r.ok, r.file & ": " & got.r.describe
+    var samples: seq[byte]
+    if r.isSpaced:
+      doAssert got.repeatsItsSamples, r.file & " at " & $r.reduction
+      samples = got.storedSamples(r.bits)
+      inc spaced
     else:
-      doAssert r.file notin OrderedPictures and r.file notin CprlPictures,
-        r.file & ": " & peek.describe
-      doAssert got.r == peek and got.pixels.len == 0, r.file
-      inc refused
-  doAssert decoded == 225, $decoded
-  doAssert refused == 5, $refused
+      samples = got.inBits(r.bits)
+    let verdict = sameSamples(samples, r)
+    doAssert verdict.same, verdict.why
+    inc decoded
+  doAssert decoded == 230, $decoded
   doAssert spaced == 48, $spaced
 
 proc jpxFiles() =
@@ -341,7 +335,7 @@ proc regions() =
               if part.pixels.len == 0:
                 inc empty
   doAssert cprlCompared == CprlPictures.len * 3 * 20, $cprlCompared
-  doAssert compared == 4260 + 9 * 2 * 20 + 9 * 2 * 20 + OrderedPictures.len * 3 * 20,
+  doAssert compared == 4460 + 9 * 2 * 20 + 9 * 2 * 20 + OrderedPictures.len * 3 * 20,
     $compared
   doAssert empty in 1 .. compared div 10, $empty
 

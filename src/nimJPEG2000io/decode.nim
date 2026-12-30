@@ -4,8 +4,8 @@
 
 import
   ./[
-    budget, changes, channels, coding, grid, layout, output, packets, parts, passes,
-    pixels, quant, segments, synthesis, tables, tile, types,
+    budget, changes, channels, coding, grid, layout, output, packed, packets, parts,
+    passes, pixels, quant, segments, synthesis, tables, tile, types,
   ]
 
 export StopAsked
@@ -228,6 +228,60 @@ proc write[T: Sample](
       feature,
     )
 
+func isShortened(
+    index: PartIndex,
+    tile: int64,
+    spans: openArray[Span],
+    past: PacketPlace,
+    headers: HeaderPlace,
+): bool =
+  ## Whether the packets of a tile that end early do so as T.800 B.11 allows, which lets the last
+  ## part of a tile omit packet bytes. EOC rules out `partCut`. A tile whose packet headers stand
+  ## apart is not this case: data that end before its last wanted packet are cut, whatever those
+  ## headers still hold.
+  let found = index.tiles[index.find(uint16(tile))]
+  result =
+    headers == headersInPackets and index.hasEoc and spans.len == int(found.count) and
+    found.announced <= found.count and endsInLastSpan(spans, past)
+
+proc readTile(
+    work: var Workspace,
+    data: openArray[byte],
+    styles: CodingSet,
+    tile: int64,
+    spans: openArray[Span],
+    stop: StopAsked,
+    budget: var Budget,
+    past: var PacketPlace,
+    feature: var J2kFeature,
+): J2kStatus =
+  ## Reads the packets in `spans`, with the headers where they stand.
+  template read(headers: openArray[byte]): J2kStatus =
+    readPackets(
+      data,
+      spans,
+      work.components,
+      stop,
+      budget,
+      work.packets,
+      work.blocks,
+      past,
+      feature,
+      styles.changesOf(uint16(tile)),
+      headers,
+    )
+
+  let apart = styles.headersOf(uint16(tile))
+  if apart.len == 1:
+    let span = styles.packed[apart.a].span
+    result = read(data.toOpenArray(int(span.offset), int(span.offset + span.len) - 1))
+  else:
+    var joined: seq[byte] = @[]
+    result = data.joinHeaders(styles, uint16(tile), budget, joined)
+    if result == j2Ok:
+      result = read(joined)
+      discard budget.releaseMemory(joined.len) # Charged just above.
+
 proc decodeTile(
     work: var Workspace,
     data: openArray[byte],
@@ -259,25 +313,14 @@ proc decodeTile(
         past: PacketPlace
       result = work.start(canvas, styles, plan, tile, budget, feature)
       if result == j2Ok:
-        var step = readPackets(
-          data,
-          packets.toOpenArray(0, parts - 1),
-          work.components,
-          stop,
-          budget,
-          work.packets,
-          work.blocks,
-          past,
-          feature,
-          styles.changesOf(uint16(tile)),
-        )
-        if step == j2CutData and index.hasEoc:
-          # T.800 B.11 allows a tile's last part to omit packet bytes. EOC rules out partCut.
-          let found = index.tiles[index.find(uint16(tile))]
-          if parts == int(found.count) and found.announced <= found.count and
-              endsInLastSpan(packets.toOpenArray(0, parts - 1), past):
-            incomplete = true
-            step = j2Ok
+        template spans(): openArray[Span] =
+          packets.toOpenArray(0, parts - 1)
+
+        var step = work.readTile(data, styles, tile, spans, stop, budget, past, feature)
+        if step == j2CutData and
+            index.isShortened(tile, spans, past, work.components[0].style.headers):
+          incomplete = true
+          step = j2Ok
         result = fault.goOn(step)
       if result == j2Ok:
         # `checkTiles` refuses components of different wavelets.
@@ -330,6 +373,7 @@ proc decodeTiles*(
   ## coefficients, and one whose bytes end early or are damaged has what `decodeBlock` says. Any
   ## failure outside `TileFaults` ends the decode at once and is returned in place of a fault.
   ## `incomplete` is set if packets in a tile end early at a boundary allowed by T.800 B.11.
+  ## A tile whose packet headers stand apart is not this case.
   ## `last` is the last tile that was finished, one without `usableParts` included, or -1 when
   ## none was. No tile behind it was written.
   ##

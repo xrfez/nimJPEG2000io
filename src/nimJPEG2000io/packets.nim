@@ -7,11 +7,11 @@
 import std/bitops
 import
   ./[
-    budget, coding, grid, layout, order, packetbits, packetcounts, packetmarkers,
+    budget, coding, grid, layout, order, packetbits, packetcounts, packetsource,
     packetwalk, segments, source, types,
   ]
 
-export PacketsUnsupportedFeatures, TileBlock, packetMemory
+export PacketsUnsupportedFeatures, PacketPlace, TileBlock, packetMemory
 
 const
   FirstLengthBits = 3 # T.800 B.10.7.1.
@@ -48,6 +48,7 @@ type
       ## Those of the packet at hand, in the order its header gives them, for a style of
       ## `severalSegments`. The others need none but `BlockState.length`, so it stays empty.
     lengthCount: int ## The entries of `lengths` in use.
+    hasBody: bool ## The packet at hand has a byte for some block, by its header.
     questions: Questions ## Without a callback between two calls of `readPackets`.
 
   PacketScratch* = object
@@ -63,10 +64,6 @@ type
     precinct: PrecinctState ## The precinct at hand of a tile with one layer.
     precincts: seq[PrecinctState] ## Of a tile with several layers, as `placeOf` tells.
     hand: Hand
-
-  PacketPlace* = object ## A place between two packets of a tile.
-    span*: int ## Which of the spans that hold the packets, from zero.
-    offset*: int64 ## The byte in the data, inside that span or at its end.
 
 func holds(budget: Budget, bytes: int64): J2kStatus =
   ## Refuses a budget that has less than `bytes` charged, so cannot be the one they were
@@ -245,6 +242,7 @@ proc readLength(
       if several:
         hand.lengths[hand.lengthCount] = int64(value)
         inc hand.lengthCount
+    hand.hasBody = hand.hasBody or entry.length > 0
 
 proc readBlock(
     bits: var Bits,
@@ -351,6 +349,7 @@ proc readBlocks(
   ## precinct.
   result = j2Ok
   hand.lengthCount = 0
+  hand.hasBody = false
   if layer == 0:
     # No packet of the precinct came before, so the state may still be that of another one.
     result = precinct.start(shape, budget)
@@ -499,8 +498,7 @@ proc readBody(
             return
 
 proc readPacket(
-    data: openArray[byte],
-    span: Span,
+    data, headers: openArray[byte],
     tc: TileComponent,
     key: PacketKey,
     number: int64,
@@ -508,42 +506,35 @@ proc readPacket(
     precinct: var PrecinctState,
     hand: var Hand,
     blocks: var TileBlocks,
-    past: var int64,
+    source: var PacketSource,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Reads the packet at the start of `span`, the one with this `number` in the tile, and gives
-  ## the offset after it in `past`.
+  ## Reads the next packet of `source`, the one with this `number` in the tile.
+  let markers = tc.style.packets
   var
-    cursor: Cursor
     bits: Bits
     shape: PrecinctShape
     filled = false
-    body = 0'i64
-  result = initCursor(data, span.offset, span.len, cursor)
-  if result == j2Ok and tc.style.packets.sop:
-    result = cursor.skipSop(data, number)
+    past = 0'i64 # The byte behind the header.
+  result = source.startHeader(data, headers, markers.sop, number, bits)
   if result == j2Ok:
-    result = initBits(data, Span(offset: cursor.position, len: cursor.remaining), bits)
-  if result == j2Ok:
-    result = bits.bit(data, budget, filled) # T.800 B.10.3.
+    result = bits.bit(headers, budget, filled) # T.800 B.10.3.
   if result == j2Ok and filled:
     result = tc.measure(int(key.resolution), key.precinct, shape, feature)
     if result == j2Ok:
       result = precinct.readBlocks(
-        shape, bits, data, tc.style, int(key.layer), hand, budget, feature
+        shape, bits, headers, tc.style, int(key.layer), hand, budget, feature
       )
   if result == j2Ok:
-    result = bits.finish(data, budget, body)
+    result = bits.finish(headers, budget, past)
   if result == j2Ok:
-    result = initCursor(data, body, span.offset + span.len - body, cursor)
-  if result == j2Ok and tc.style.packets.eph:
-    result = cursor.skipEph(data)
+    result = source.endHeader(headers, past, markers.eph)
+  if result == j2Ok and markers.sop and tc.style.headers != headersInPackets:
+    result = source.startBody(data, number, not (filled and hand.hasBody))
   if result == j2Ok and filled:
     result = precinct.readBody(
-      shape, cursor, key, tc.style.coding.blockFlags, hand, budget, blocks
+      shape, source.body, key, tc.style.coding.blockFlags, hand, budget, blocks
     )
-  if result == j2Ok:
-    past = cursor.position
 
 func stateOf(
     scratch: var PacketScratch, walk: Walk, key: PacketKey
@@ -554,16 +545,8 @@ func stateOf(
   else:
     result = scratch.precinct
 
-func moveOn(spans: openArray[Span], place: var PacketPlace, limit: var int64) =
-  ## Leaves a span that is used up for the next one that has bytes, or for the last one, and
-  ## gives the end of it in `limit` (T.800 B.11: a packet lies in one tile-part).
-  while place.offset == limit and place.span < spans.high:
-    inc place.span
-    place.offset = spans[place.span].offset
-    limit = place.offset + spans[place.span].len
-
 proc walkPackets(
-    data: openArray[byte],
+    data, headers: openArray[byte],
     spans: openArray[Span],
     components: openArray[TileComponent],
     changes: openArray[OrderChange],
@@ -576,8 +559,7 @@ proc walkPackets(
   ## Reads one packet after the other. A question that is due, by work or by the packets read,
   ## is asked between two of them.
   var
-    place = PacketPlace(span: -1) # Of the next packet, at first behind no span at all.
-    limit = 0'i64 # Where the span of `place` ends.
+    source = initSource(headers, components[0].style.headers != headersInPackets)
     walk: Walk
     key: PacketKey
     done = false
@@ -586,10 +568,10 @@ proc walkPackets(
   while result == j2Ok and not done:
     result = walk.next(budget, scratch.hand.questions, key, done)
     if result == j2Ok and not done:
-      spans.moveOn(place, limit)
+      source.moveOn(data, spans)
       result = readPacket(
         data,
-        Span(offset: place.offset, len: limit - place.offset),
+        headers,
         components[int(key.component)],
         key,
         packets,
@@ -597,18 +579,18 @@ proc walkPackets(
         scratch.stateOf(walk, key),
         scratch.hand,
         blocks,
-        place.offset,
+        source,
         feature,
       )
       if result == j2Ok:
-        past = place
+        past = source.place
         inc packets
         result = scratch.hand.questions.askWhenDue(
           budget, anyway = packets mod PacketsPerQuestion == 0
         )
   if result == j2Ok and walk.lacksPackets:
-    spans.moveOn(place, limit)
-    if place.offset < limit:
+    source.moveOn(data, spans)
+    if not source.isUsedUp:
       result = j2BadPacket # Of an order that the headers do not tell.
 
 func charged(blocks: TileBlocks): int64 =
@@ -690,11 +672,14 @@ proc readPackets*(
     past: var PacketPlace,
     feature: var J2kFeature,
     changes: openArray[OrderChange] = [],
+    headers: openArray[byte] = [],
 ): J2kStatus {.raises: [].} =
   ## Reads the packets of a tile and fills `blocks` anew. `components` are all of the tile, in
   ## codestream order. `spans` hold the packets with their headers: what follows the SOD marker
   ## in each tile-part of the tile, in the order of the parts. Some may be empty. Parts divide
   ## between two packets (T.800 B.11), so each packet has to end in the span it starts in.
+  ## Where `Style.headers` says that the headers stand apart, `spans` hold the bodies alone and
+  ## `headers`, looked at only then, all headers of the tile joined.
   ##
   ## A block gets what each layer brings of it, joined by `join`: a span a layer, or in a style of
   ## `severalSegments` one for each piece of a segment that has bytes.
@@ -711,7 +696,8 @@ proc readPackets*(
   ## `past` is the place after the last packet that was read as a whole, in the span of that
   ## packet, and the start of the first span when there is none. An SOP behind it is no part of
   ## it, nor are packets left unread. The bytes from `past` on are not looked at after a
-  ## success, so data that ends there or later is `j2Ok`, whether or not the file was cut.
+  ## success, so data that ends there or later is `j2Ok`, whether or not the file was cut. The same
+  ## goes for headers that stand apart and are left over.
   ##
   ## Charges, before the first packet, the list of blocks and the tables and any heap of the order;
   ## trees and states as they are built; and, as they come, the spans and, in a style of
@@ -746,7 +732,8 @@ proc readPackets*(
   ##   none, before the last packet to be read. A block whose bytes are cut is kept with the bytes
   ##   that are there, without the passes of the segments behind them, and so are the blocks
   ##   before it in the packet. Also for a span that is not all inside `data`, before any packet
-  ##   is read;
+  ##   is read. Where the headers stand apart, also when these end before the last packet to be
+  ##   read, whatever data are left.
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has with its region of interest. Also for an
   ##   Lblock above 48, a bound of this module: T.800 sets none (B.10.7.1). And for an SOP whose
@@ -779,8 +766,16 @@ proc readPackets*(
   if result == j2Ok:
     result = budget.charge(costMemory, counts.table)
     if result == j2Ok:
-      result = walkPackets(
-        data, spans, components, changes, budget, scratch, blocks, past, feature
-      )
+      template walk(headers: openArray[byte]): J2kStatus =
+        walkPackets(
+          data, headers, spans, components, changes, budget, scratch, blocks, past,
+          feature,
+        )
+
+      result =
+        if components[0].style.headers == headersInPackets:
+          walk(data)
+        else:
+          walk(headers)
       discard budget.releaseMemory(counts.table) # Charged just above.
   scratch.hand.questions = Questions() # The callback is not kept beyond the call.
