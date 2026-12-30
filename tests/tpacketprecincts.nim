@@ -11,7 +11,7 @@
 ## or counted as a tree.
 ## The pictures: each of these was done by hand and failed with the name of the file: a second
 ## precinct refused or a picture left out of either table.
-## The named refusal failed with the SOP check taken out of packetcounts.nim.
+## The named refusal failed with the question to `split` taken out of packetcounts.nim.
 ## Assigning `@[]` to the refused component list in `firstTile` leaked 5,640 bytes under ASan.
 
 import std/[assertions, sequtils, strutils]
@@ -395,7 +395,7 @@ proc testPictures() =
           past,
           feature,
         ) == j2CutData, r.file
-        components[0].style.packets.sop = true
+        components[0].style.coding.blockCoder = blockHt
         doAssert readPackets(
           [],
           [Span()],
@@ -406,7 +406,8 @@ proc testPictures() =
           reader.blocks,
           past,
           feature,
-        ) == j2UnsupportedFeature and feature == j2fSop, r.file & " with SOP"
+        ) == j2UnsupportedFeature and feature == j2fHighThroughput,
+          r.file & " with HT blocks"
   for picture in PicturesRead:
     doAssert picture.file in found,
       picture.file & " is not found to have several precincts"

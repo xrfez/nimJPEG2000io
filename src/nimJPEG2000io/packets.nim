@@ -7,8 +7,8 @@
 import std/bitops
 import
   ./[
-    budget, coding, grid, layout, order, packetbits, packetcounts, packetwalk, segments,
-    source, types,
+    budget, coding, grid, layout, order, packetbits, packetcounts, packetmarkers,
+    packetwalk, segments, source, types,
   ]
 
 export PacketsUnsupportedFeatures, TileBlock, packetMemory
@@ -510,6 +510,7 @@ proc readPacket(
     span: Span,
     tc: TileComponent,
     key: PacketKey,
+    number: int64,
     budget: var Budget,
     precinct: var PrecinctState,
     hand: var Hand,
@@ -517,13 +518,19 @@ proc readPacket(
     past: var int64,
     feature: var J2kFeature,
 ): J2kStatus =
-  ## Reads the packet at the start of `span`, and gives the offset after it in `past`.
+  ## Reads the packet at the start of `span`, the one with this `number` in the tile, and gives
+  ## the offset after it in `past`.
   var
+    cursor: Cursor
     bits: Bits
     shape: PrecinctShape
     filled = false
     body = 0'i64
-  result = initBits(data, span, bits)
+  result = initCursor(data, span.offset, span.len, cursor)
+  if result == j2Ok and tc.style.packets.sop:
+    result = cursor.skipSop(data, number)
+  if result == j2Ok:
+    result = initBits(data, Span(offset: cursor.position, len: cursor.remaining), bits)
   if result == j2Ok:
     result = bits.bit(data, budget, filled) # T.800 B.10.3.
   if result == j2Ok and filled:
@@ -535,14 +542,15 @@ proc readPacket(
   if result == j2Ok:
     result = bits.finish(data, budget, body)
   if result == j2Ok:
-    var cursor: Cursor
     result = initCursor(data, body, span.offset + span.len - body, cursor)
-    if result == j2Ok and filled:
-      result = precinct.readBody(
-        shape, cursor, key, tc.style.coding.blockFlags, hand, budget, blocks, feature
-      )
-    if result == j2Ok:
-      past = cursor.position
+  if result == j2Ok and tc.style.packets.eph:
+    result = cursor.skipEph(data)
+  if result == j2Ok and filled:
+    result = precinct.readBody(
+      shape, cursor, key, tc.style.coding.blockFlags, hand, budget, blocks, feature
+    )
+  if result == j2Ok:
+    past = cursor.position
 
 func stateOf(
     scratch: var PacketScratch, walk: Walk, key: PacketKey, components: int
@@ -580,7 +588,7 @@ proc walkPackets(
     walk: Walk
     key: PacketKey
     done = false
-    packets = 0'i64
+    packets = 0'i64 # Those read, so the number of the next one.
   result = startWalk(components, budget, scratch.hand.questions, walk)
   while result == j2Ok and not done:
     result = walk.next(budget, key, done)
@@ -593,6 +601,7 @@ proc walkPackets(
         rest,
         components[int(key.component)],
         key,
+        packets,
         budget,
         scratch.stateOf(walk, key, components.len),
         scratch.hand,
@@ -706,10 +715,10 @@ proc readPackets*(
   ## work, fewer packets and fewer pieces asks nothing, nor does the precinct count before setup.
   ##
   ## `past` is the place after the last packet that was read as a whole, in the span of that
-  ## packet, and the start of the first span when there is none. It is not the end of the tile
-  ## when packets were left unread: the lengths of the tile-parts give that. The bytes from
-  ## `past` on are not looked at after a success, so data that ends there or later is `j2Ok`,
-  ## whether or not the file was cut.
+  ## packet, and the start of the first span when there is none. An SOP behind it is no part of
+  ## it. It is not the end of the tile when packets were left unread: the lengths of the
+  ## tile-parts give that. The bytes from `past` on are not looked at after a success, so data
+  ## that ends there or later is `j2Ok`, whether or not the file was cut.
   ##
   ## Charges, before the first packet, the list of blocks and the tables and any heap of the order;
   ## trees and states as they are built; and, as they come, the spans and, in a style of
@@ -722,9 +731,9 @@ proc readPackets*(
   ## and storage only when a packet includes one of its blocks: then for each block and tree node
   ## once, and for each step in a tag tree.
   ##
-  ## A packet takes at least a byte, and an empty one 2 units of work. Where the data end the
-  ## walk does too, so 65,535 layers of empty packets cost what their bytes do, and a header that
-  ## claims them without the bytes costs nothing more.
+  ## A packet takes at least a byte, and an empty one 2 units of work. The markers SOP and EPH
+  ## beside it cost none. Where the data end the walk does too, so 65,535 layers of empty packets
+  ## cost what their bytes do, and a header that claims them without the bytes costs nothing more.
   ##
   ## Give a `budget` with limits on memory and work that you can afford when you do not trust
   ## the file: the size of the data bounds neither. One header byte can say that a packet
@@ -739,14 +748,16 @@ proc readPackets*(
   ## moves.
   ##
   ## On failure `blocks` keeps what the packets before the failure brought. Returns
-  ## - `j2CutData` when a span ends inside a packet, also when more spans follow, as nobody knows
-  ##   which packet the next one starts with, and when the spans end, or there is none, before
-  ##   the last packet to be read. A block whose bytes are cut is kept with the bytes that are
-  ##   there, without the passes of the segments behind them, and so are the blocks before it in
-  ##   the packet. Also for a span that is not all inside `data`, before any packet is read;
+  ## - `j2CutData` when a span ends inside a packet or a marker, also when more spans follow, as
+  ##   nobody knows which packet the next one starts with, and when the spans end, or there is
+  ##   none, before the last packet to be read. A block whose bytes are cut is kept with the bytes
+  ##   that are there, without the passes of the segments behind them, and so are the blocks
+  ##   before it in the packet. Also for a span that is not all inside `data`, before any packet
+  ##   is read;
   ## - `j2BadPacket` for a header that cannot be: a bit after an FF byte that is not zero, more
   ##   empty bit-planes or passes than the band has. Also for an Lblock above 48, a bound of
-  ##   this module: T.800 sets none (B.10.7.1). Nothing of that packet is kept;
+  ##   this module: T.800 sets none (B.10.7.1). And for an SOP whose length or counter is not
+  ##   that of the packet, or an EPH that is missing. Nothing of that packet is kept;
   ## - `j2UnsupportedFeature`, before any packet is read, as `packetMemory` does, named in `feature`;
   ## - `j2LimitReached` when the budget lacks the memory or the work;
   ## - `j2Stopped` when `stop` said true, including setup of any position order. A stop in a

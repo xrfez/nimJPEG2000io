@@ -4,6 +4,8 @@
 
 - Pictures with the code-block styles BYPASS and TERMALL decode, alone or with the other styles.
   `j2fBypass` and `j2fTermAll` are gone from `J2kFeature`.
+- Pictures with SOP and EPH markers between their packets decode. A marker that is wrong, or an EPH that is
+  missing, ends its tile with `j2BadPacket`. `j2fSop` and `j2fEph` are gone from `J2kFeature`.
 - Samples of 17 to 32 bits decode as four little-endian bytes, and samples of 33 to 38 bits
   decode as eight. Signed samples are sign-extended and unsigned samples are zero-extended.
   `j2fSampleDepth` has been removed from `J2kFeature`.

@@ -103,7 +103,7 @@ proc prefixes() =
     "rgb97raw.j2k": j2fUnspecified,
     "greyalpha53.jp2": j2fUnspecified,
     "pal53bgr.jp2": j2fUnspecified,
-    "grey53sop.j2k": j2fSop,
+    "grey53ppt.j2k": j2fPpt,
   }:
     let data = reference(name, 0).fileBytes
     var before = J2kInfo().told

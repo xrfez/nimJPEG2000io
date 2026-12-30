@@ -5,8 +5,8 @@
 ## file, and with the style of the first component resolved for each in layout.nim.
 ##
 ## The pictures: each of these was done by hand and failed with the name of the file: a picture
-## that is read today refused in checkStyle, as those of several layers were; SOP or EPH let
-## through there; RESET refused in segments.nim; POC, RGN, PPM or PPT let through before the packets; a picture refused by
+## that is read today refused in checkStyle, as those of several layers were; the markers
+## SOP or EPH refused there; RESET refused in segments.nim; POC, RGN, PPM or PPT let through before the packets; a picture refused by
 ## another feature, or by a name outside the sets or by none (j2fUnspecified); the last tile of
 ## a picture left out. A picture taken from the manifest was missed by the count, or by its name
 ## when a table has it.
@@ -21,7 +21,7 @@ import nimJPEG2000io/[coding, grid, layout, packets, segments, tables, types]
 import decoding, packetstreams, refpics
 
 const
-  PicturesRead = 132
+  PicturesRead = 136
     ## Among them are those of every code-block style, and those with a palette, channel definitions or opacity, which
     ## only the wrapper's boxes tell.
   SeveralTiles = {
@@ -57,11 +57,10 @@ const
     "rgb97all2x2tiles.j2k": 9,
     "grey53bypasstiles.j2k": 4,
     "grey53termallparts.j2k": 4,
+    "grey53sopephtiles.j2k": 4,
   } ## The tiles of each picture that is read and has more than one.
   RefusedPictures = {
     j2fPoc: @["rgb53poc2.j2k", "rgb53poc3.j2k", "rgb53pocmain.j2k"],
-    j2fSop: @["grey53sop.j2k", "grey53sopeph.j2k", "grey53sopephtiles.j2k"],
-    j2fEph: @["grey53eph.j2k"],
     j2fPpt:
       @["grey53ppt.j2k", "grey53pptsplit.j2k", "grey53pptparts.j2k", "grey53pptsop.j2k"],
     j2fPpm: @["grey53ppm.j2k"],

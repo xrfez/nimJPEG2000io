@@ -43,6 +43,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   precinct state for a tile with several layers. An LRCP walk can stop early in its last layer.
   RLCP and RPCL walks end after all layers of the highest wanted resolution. PCRL and CPRL walk
   every resolution in the tile at every output size.
+- `packetmarkers.nim` steps over the markers among the packets, SOP before one and EPH behind its header, and
+  checks that they are those of the packet at hand.
 - `packets.nim` reads packets in the walk's order and keeps a span for each layer that brings bytes for a
   needed code-block, or for each piece of a codeword segment where the style ends segments inside a block
   (TERMALL, BYPASS). The lengths of those pieces wait in one list from a packet's header to its body. It takes
@@ -94,8 +96,8 @@ set of the features it refuses.
 `decodeJ2k` starts with the same steps, so it refuses what a peek refuses. When nothing is in the way, or only
 such tiles and tile-parts, it checks the size of the caller's buffer, and `decode.nim` runs these
 for each tile that the request touches, in raster order:
-1. `packets.nim` with `packetwalk.nim` and `packetbits.nim`: which code-blocks the request needs, and where their
-   bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
+1. `packets.nim` with `packetwalk.nim`, `packetbits.nim` and `packetmarkers.nim`: which code-blocks the request
+   needs, and where their bytes lie. `stop` is asked on the way, once for each 2^20 units of work and each 65,536 packets.
 2. `synthesis.nim`: the planes of every component, all coefficients zero.
 3. For each block, in the order of the packets: `segments.nim` joins its bytes, `passes.nim` decodes them,
    `quant.nim` writes the samples to the block's place in the plane of its component.
