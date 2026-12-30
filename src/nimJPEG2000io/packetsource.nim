@@ -85,10 +85,14 @@ proc startBody*(
   ## terms of `skipSop`. A packet may lack its SOP (T.800 A.8.1), and one whose body `isEmpty`
   ## then leaves a whole marker that is not its own for the packets behind it. A marker that the
   ## end of the span cuts belongs to nobody whole, so that stays `j2CutData`. An FF alone at the
-  ## end is what `skipSop` leaves, unread, for whoever comes next.
+  ## end is cut data too, before an empty body as before a filled one: no bytes of a block end in
+  ## FF (T.800 B.10.7), so it is the first byte of a marker or of a longer body.
   var ahead = source.body
-  result = ahead.skipSop(data, packet)
-  if result == j2Ok:
-    source.body = ahead
-  elif isEmpty and result == j2BadPacket:
-    result = j2Ok
+  if ahead.remaining == 1 and data[int(ahead.position)] == 0xFF:
+    result = j2CutData
+  else:
+    result = ahead.skipSop(data, packet)
+    if result == j2Ok:
+      source.body = ahead
+    elif isEmpty and result == j2BadPacket:
+      result = j2Ok

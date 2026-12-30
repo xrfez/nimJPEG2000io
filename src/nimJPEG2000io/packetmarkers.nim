@@ -32,6 +32,8 @@ proc skipSop*(
   result = j2Ok
   # No header starts with these bytes: a zero bit follows its FF (T.800 B.10.1). That is also why
   # an FF with nothing behind it can be left to the header, which is cut there as the marker is.
+  # Before a body whose header stands apart, where T.800 B.10.7 rules out a lone FF, `startBody`
+  # has refused it before it asks here.
   if ahead.readU16(data, marker) == j2Ok:
     if marker == MarkerSop:
       cursor = ahead
