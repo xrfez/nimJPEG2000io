@@ -19,10 +19,9 @@
 ## seeds/fcalls are what none of the reference pictures is: one with a colour profile, a JPX
 ## file that is refused for a box behind its codestream, with another height in its ihdr box than
 ## in SIZ, and `comment-overrun`, a JP2 file of four tiles whose main header has bytes behind its
-## comment that are no marker. `rgb-pixels` already holds its 24 option bytes, with bits 1 and 2 of
-## byte 20 set, and a one-pixel greyscale picture behind them: copy it as it is. So does
-## `components-rgb-pixels` (byte 20 = 6, a palette picture behind it): every seed whose name ends
-## in `rgb-pixels` is copied as it is.
+## comment that are no marker. Every seed whose name ends in `rgb-pixels` already holds its 24
+## option bytes: copy it as it is. `rgb-pixels` has byte 20 = 2 (RGB) and a one-pixel greyscale
+## picture behind them, `components-rgb-pixels` byte 20 = 6 (components) and a palette picture.
 
 import nimJPEG2000io
 
