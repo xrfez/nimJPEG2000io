@@ -1,6 +1,7 @@
 # nim r thumbnail.nim photo.jp2
 ## Writes the smallest available RGB preview with a longer side of at least 256 pixels.
-## A smaller source is written at full size.
+## Smaller sources and pictures with a palette stay at full size.
+## Writes thumbnail.ppm in the current directory, overwriting any existing file.
 
 import std/cmdline
 import nimJPEG2000io

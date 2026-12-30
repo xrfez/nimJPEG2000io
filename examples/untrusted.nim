@@ -1,5 +1,6 @@
 # nim r untrusted.nim photo.jp2
 ## Decodes a file nobody trusts, with a size limit and a deadline, and says what it lacks.
+## A step that has begun is finished, so the call can end a little after the deadline.
 
 import std/[cmdline, monotimes, times]
 import nimJPEG2000io

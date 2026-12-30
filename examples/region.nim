@@ -1,5 +1,6 @@
 # nim r region.nim photo.jp2
 ## Decodes a 24 by 16 RGB region starting at (20, 10) relative to the image origin.
+## The area must start inside the picture and is clipped at its edge.
 
 import std/cmdline
 import nimJPEG2000io
