@@ -1,5 +1,6 @@
 ## Without source.nim the import fails. Removing the bounds guards lets a read,
 ## skip, or sub-span cross its bounds or lets an invalid offset through.
+## The span copies were seen to fail with each of the three bounds in `holds` removed.
 
 import std/assertions
 import nimJPEG2000io/[source, types]
@@ -172,3 +173,31 @@ proc main*() =
 
 when isMainModule:
   main()
+
+block spanCopies:
+  let
+    data = [byte 97, 98, 99, 100] # abcd
+    other = [byte 120, 121] # xy
+  template check(at, count: int64, want: string) =
+    let span = J2kSpan(offset: at, len: count)
+    doAssert data.text(span) == want, $span
+    doAssert data.bytes(span) == cast[seq[byte]](want), $span
+
+  check(0, 4, "abcd")
+  check(0, 1, "a")
+  check(3, 1, "d")
+  check(0, 0, "")
+  check(4, 0, "")
+  check(0, 5, "")
+  check(4, 1, "")
+  check(5, 0, "")
+  check(-1, 1, "")
+  check(1, -1, "")
+  check(1, high(int64), "")
+  check(high(int64), 1, "")
+  check(low(int64), 1, "")
+  # A span of a longer file.
+  let far = J2kSpan(offset: 2, len: 2)
+  doAssert data.text(far) == "cd" and other.text(far) == "" and other.bytes(far).len == 0
+  var none: seq[byte]
+  doAssert none.bytes(J2kSpan()).len == 0 and none.text(J2kSpan()) == ""

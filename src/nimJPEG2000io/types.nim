@@ -140,8 +140,8 @@ type
       ## A negative value is an invalid request. Judged as maxWidth is.
     maxBytes*: int64
       ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
-      ## file calls. Zero means DefaultMaxBytes. A decode of bytes in memory into a `J2kImage`
-      ## counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
+      ## file calls; for `readJ2kBytes`, the file size alone. Zero means DefaultMaxBytes.
+      ## A decode of bytes in memory into a `J2kImage` counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
       ## A negative value is an invalid request. A large picture of one wavelet takes 16 to 19
       ## bytes for each output sample today (8 without a wavelet level), and up to 28 with the
       ## smallest code-blocks. A tile with both wavelets takes more: up to 8 more bytes for each
@@ -214,7 +214,8 @@ type
     iccProfile*: J2kSpan
       ## Where the embedded profile stands in the input bytes, including for a file call.
       ## `offset` is from their first byte and `len` is the number of bytes, wholly within the
-      ## input. Read the span from the same input to get the profile. Zero length for another kind.
+      ## input. `bytes` copies the profile from the same input; for a path, `readJ2kBytes` reads
+      ## that input. Zero length for another kind.
     lab*: J2kLab
       ## CIELab parameters for the stored channels, also in component output. Zero for
       ## other colours or when channel definitions could not be read.

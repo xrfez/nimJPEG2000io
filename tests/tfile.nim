@@ -8,6 +8,8 @@
 ## The named colour checks fail without the EnumCS mappings or summary names, or if CMYK
 ## and CIELab are treated as RGB during display planning.
 ## The CIELab file and decoder checks fail when the EP values are left out of the result.
+## The `readJ2kBytes` checks were seen to fail with `data = @[]`, the limit check, the
+## regular-file check or the size recheck removed.
 
 import std/[algorithm, assertions, os, strutils, tempfiles]
 when defined(posix):
@@ -15,7 +17,7 @@ when defined(posix):
 import nimJPEG2000io
 from decoding import be, box
 from peeking import Signature, least, leastMemory
-import nimJPEG2000io as fileInternals {.all.}
+import nimJPEG2000io/files as fileInternals {.all.}
 
 const Fixtures = currentSourcePath().parentDir / "fixtures"
 
@@ -219,10 +221,23 @@ proc fileErrors(folder: string, image: var J2kImage) =
   doAssert got == want.r and got.status == j2CutData and got.written > 0,
     "cut picture was lost"
   checkImage(image, got, want.pixels, "cut picture")
+  var read: seq[byte]
+  doAssert readJ2kBytes(cut, read) == j2Ok and data.startsWith(cast[string](read)) and
+    read.len == short.len, "a cut file was not read whole"
   writeFile(cut, "")
   doAssert peekJ2kFile(cut) == peekJ2k([]), "empty file peek differs from empty bytes"
   doAssert readJ2kFile(cut, image) == precise([]).r and image == J2kImage(),
     "empty file decode differs from empty bytes"
+  doAssert readJ2kBytes(cut, read) == j2Ok and read.len == 0, "empty file was not read"
+  for options in [J2kOptions(maxBytes: -1), J2kOptions(maxWork: -1)]:
+    read = @[1'u8]
+    doAssert readJ2kBytes(good, read, options) == j2InvalidRequest and read.len == 0,
+      "a negative limit read the file"
+  when defined(linux):
+    # A file of /proc says that it is empty and then gives bytes, as one that grew.
+    read = @[1'u8]
+    doAssert readJ2kBytes("/proc/self/status", read) == j2IoFailed and read.len == 0,
+      "a file that changed size was read"
 
   var bad = @[folder / "missing.jp2", folder, good & '\0' & ".jp2"]
   when defined(posix):
@@ -248,6 +263,9 @@ proc fileErrors(folder: string, image: var J2kImage) =
     doAssert peekJ2kFile(huge).status == j2LimitReached,
       "sparse file exceeded the budget before reading"
     doAssert readJ2kFile(huge, image).status == j2LimitReached and image == J2kImage()
+    var kept = @[1'u8]
+    doAssert readJ2kBytes(huge, kept) == j2LimitReached and kept.len == 0,
+      "a failed read left bytes"
   for path in bad:
     doAssert readJ2kFile(good, image).ok
     let peek = peekJ2kFile(path)
@@ -256,32 +274,39 @@ proc fileErrors(folder: string, image: var J2kImage) =
     doAssert file == peek and image == J2kImage(),
       path & ": file decode left a stale image"
     doAssert file.describe == "The image data could not be read."
+    var kept = @[1'u8]
+    doAssert readJ2kBytes(path, kept) == j2IoFailed and kept.len == 0,
+      path & ": a failed read left bytes"
 
 proc changedFile(folder: string) =
   # Give the reader a stale size snapshot without relying on when another process writes.
   let path = folder / "changed.jp2"
   writeFile(path, "abcd")
-  var data = "previous"
-  doAssert fileInternals.loadFile(path, J2kOptions(maxBytes: 3), data) == j2LimitReached and
-    data == "previous", "over-budget file reached the read"
+  let previous = @[byte 1, 2, 3]
+  var data = previous
+  doAssert fileInternals.readJ2kBytes(path, data, J2kOptions(maxBytes: 3)) ==
+    j2LimitReached and data.len == 0, "over-budget file reached the read"
+  doAssert readJ2kBytes(path, data, J2kOptions(maxBytes: 4)) == j2Ok and data.len == 4,
+    "a file at the limit was refused"
+  data = previous
   for size in [3, 5]:
     let file = open(path)
     defer:
       close(file)
-    doAssert fileInternals.readSized(file, size, data) == j2IoFailed and
-      data == "previous", "file size changed from " & $size & " to 4"
+    doAssert fileInternals.readSized(file, size, data) == j2IoFailed and data == previous,
+      "file size changed from " & $size & " to 4"
   block:
     let file = open(path)
     defer:
       close(file)
     file.setFilePos(1)
-    doAssert fileInternals.readSized(file, 4, data) == j2IoFailed and data == "previous",
+    doAssert fileInternals.readSized(file, 4, data) == j2IoFailed and data == previous,
       "a short read passed the size recheck"
   block:
     let file = open(path, fmWrite)
     defer:
       close(file)
-    doAssert fileInternals.readSized(file, 1, data) == j2IoFailed and data == "previous",
+    doAssert fileInternals.readSized(file, 1, data) == j2IoFailed and data == previous,
       "read error escaped"
   when defined(linux):
     for (expected, size, message) in [
@@ -297,7 +322,25 @@ proc changedFile(folder: string) =
       doAssert fd >= 0 and ftruncate(fd, Off(size)) == 0
       discard posix.close(fd)
       doAssert fileInternals.readSized(cached, expected, data) == j2IoFailed and
-        data == "previous", message
+        data == previous, message
+
+proc savedProfile() =
+  ## The bytes of a path, decoded, and the profile that the result names in them.
+  const Profiled =
+    currentSourcePath().parentDir / "fuzz" / "seeds" / "fcalls" / "grey53profile.jp2"
+  var
+    data: seq[byte]
+    image: J2kImage
+  doAssert readJ2kBytes(Profiled, data) == j2Ok and
+    cast[string](data) == readFile(Profiled)
+  let picture = decodeJ2k(data, image)
+  doAssert picture.ok, picture.describe
+  let
+    span = picture.info.colourSpaces[0].iccProfile
+    profile = data.bytes(span)
+  # An ICC profile starts with its own size and has "acsp" at byte 36.
+  doAssert profile.len == 132 and profile[0 .. 3] == @[0'u8, 0, 0, 132] and
+    data.text(J2kSpan(offset: span.offset + 36, len: 4)) == "acsp"
 
 proc stop(image: var J2kImage) =
   let path = Fixtures / "rgb53tiles.jp2"
@@ -499,6 +542,7 @@ proc main*() =
   summaries()
   displaySummaries()
   namedColours(folder, image)
+  savedProfile()
 
 when isMainModule:
   main()

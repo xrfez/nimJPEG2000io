@@ -3,7 +3,8 @@
 How the code is laid out and why. Keep it true: change it in the same commit as the code.
 
 ## Modules
-- `src/nimJPEG2000io.nim` owns the public calls, reads files, and runs the stages below in order.
+- `src/nimJPEG2000io.nim` owns the public calls and runs the stages below in order.
+- `files.nim` opens a regular file and reads it whole, within the byte limit: a path and options in, the bytes and a status out.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
 - `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C). It restores the interval with a counted shift and refills the code register at byte boundaries.
@@ -12,7 +13,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
   messages, plus byte spans.
 - `budget.nim` checks count arithmetic, enforces limits on live bytes, work, and output samples, and asks the
   caller's `stop` in step with the work.
-- `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes.
+- `source.nim` reads big-endian integers and takes sub-spans within caller-owned bytes, and copies what a `J2kSpan` names, as bytes or text.
 - `packetbits.nim` reads stuffed packet headers and retains precinct tag trees across packets.
 - `boxes.nim` walks the boxes of a JP2 file or of a parent box, and tells a cut box from a bad one.
 - `jp2.nim` finds the codestream in a bare stream, a JP2 file or a JPX file with a plain first picture, records what the header boxes say, those of the first layer and codestream in place of the JP2 header box's, tells when the file ends too early, and walks their colours, with the numbers of a CIELab one, without a list. It reads the ICC data colour space signature for channel definitions and display planning.
@@ -135,10 +136,10 @@ with the same `layout.nim`, and compares the reduction with the levels itself. I
 `pixels.nim` for stored and component output and `displayoutput.nim` for display output.
 
 ## Layers and import rules
-The library uses the standard library only. The entry module `src/nimJPEG2000io.nim` reads files
-and passes their bytes to the same stages used for in-memory input. The shared budget counts file
+The library uses the standard library only. `files.nim` alone opens files. The entry module
+`src/nimJPEG2000io.nim` passes their bytes to the same stages used for in-memory input. The shared budget counts file
 bytes before parsing, and the output bytes of a `J2kImage` or a file peek before checking tile memory.
-Modules under `src/nimJPEG2000io/` work on bytes in memory. Imports are acyclic, with `types.nim`
+The other modules under `src/nimJPEG2000io/` work on bytes in memory. Imports are acyclic, with `types.nim`
 at the bottom.
 
 ## Threads and data ownership

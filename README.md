@@ -56,6 +56,9 @@ exit with an error when there are no pixels to use.
 Peek and decode results include [capture and display density](docs/guide/decode.md#size-on-paper)
 when the file specifies it.
 
+`readJ2kBytes` gives you the bytes of a file, and `bytes` and `text` copy what a span such as a
+colour profile names in them: [save a colour profile](docs/guide/decode.md#save-a-colour-profile).
+
 ## What is decoded
 
 - JP2 files, bare codestreams, and JPX files whose first picture is one whole codestream with headers of

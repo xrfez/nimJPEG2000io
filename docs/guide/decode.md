@@ -141,6 +141,34 @@ When the result has an empty `info.outputChannels` list, `info.pixelStride` is z
 
 `info.colourSpaces` says what the channels mean. It is empty for a bare codestream. For an ICC profile
 (`j2cIcc`), `iccProfile.offset` and `iccProfile.len` say where the profile stands in the bytes you gave.
+[Save the profile](#save-a-colour-profile) shows how to copy it, also when you have a path.
+
+## Save a colour profile
+
+A span such as `iccProfile` names a place in the file. `readJ2kBytes` reads a file whole,
+`decodeJ2k` takes those bytes, and `data.bytes(span)` copies the place out of them. `data.text(span)`
+gives it as a string. Both give nothing for a span that does not lie within `data`.
+
+The comment shows what the program prints for a file with a profile of 132 bytes.
+
+```nim
+import nimJPEG2000io
+
+var data: seq[byte]
+let status = readJ2kBytes("profiled.jp2", data)
+if status != j2Ok:
+  quit status.describe
+var image: J2kImage
+let picture = decodeJ2k(data, image)
+if picture.written == 0:
+  quit picture.describe
+let spaces = picture.info.colourSpaces
+if spaces.len > 0 and spaces[0].kind == j2cIcc:
+  writeFile("profile.icc", data.bytes(spaces[0].iccProfile))
+  echo spaces[0].iccProfile.len, " bytes" # 132 bytes
+else:
+  echo "This picture has no colour profile. Nothing was written."
+```
 
 ## Size on paper
 

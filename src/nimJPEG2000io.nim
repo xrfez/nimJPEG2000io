@@ -4,13 +4,11 @@
 ##
 ## No call raises, on any input. A `J2kResult` says how a call ended.
 
-import std/[options, os, sequtils, syncio]
-when defined(posix):
-  import std/posix
+import std/[options, sequtils]
 import
   nimJPEG2000io/[
-    budget, channels, coding, decode, displayoutput, gaps, grid, jp2, layout, markers,
-    metadata, parts, pixels, tile, types,
+    budget, channels, coding, decode, displayoutput, files, gaps, grid, jp2, layout,
+    markers, metadata, parts, pixels, source, tile, types,
   ]
 
 export
@@ -19,7 +17,8 @@ export
   types.J2kColourSpace, types.J2kComponent, types.J2kChannelKind, types.J2kChannel,
   types.J2kOutputChannel, types.J2kDensity, types.J2kInfo, types.J2kResult,
   types.DefaultMaxWidth, types.DefaultMaxHeight, types.DefaultMaxSamples,
-  types.DefaultMaxBytes, types.DefaultMaxWork, types.ok, types.describe, types.`$`
+  types.DefaultMaxBytes, types.DefaultMaxWork, types.ok, types.describe, types.`$`,
+  files.readJ2kBytes, source.bytes, source.text
 
 const
   # Brands of files that hold more than JP2 does, as `Wrapper.brand` gives them.
@@ -597,67 +596,6 @@ proc decodeJ2k*(
   ## than `peekJ2k` counts.
   result = decodeImage(data, image, options, 0)
 
-proc openRegular(path: string, file: var File, size: var int64): bool =
-  if '\0' notin path:
-    when defined(posix):
-      # Open without waiting for a writer if the path leads to a FIFO.
-      let fd = posix.open(path.cstring, O_RDONLY or O_NONBLOCK or O_CLOEXEC)
-      if fd >= 0:
-        var info: Stat
-        if fstat(fd, info) == 0 and S_ISREG(info.st_mode):
-          if open(file, fd):
-            size = int64(info.st_size)
-            result = true
-        if not result:
-          discard posix.close(fd)
-    else:
-      if fileExists(path) and open(file, path):
-        try:
-          let info = getFileInfo(file)
-          if info.kind == pcFile:
-            size = info.size
-            result = true
-        except IOError, OSError:
-          discard
-        if not result:
-          close(file)
-
-proc readSized(file: File, size: int, data: var string): J2kStatus =
-  var bytes = newStringUninit(size)
-  try:
-    let got =
-      if size == 0:
-        0
-      else:
-        file.readBuffer(addr bytes[0], size)
-    var extra: char
-    if got == size and file.readBuffer(addr extra, 1) == 0 and
-        getFileInfo(file).size == size:
-      data = move(bytes)
-      result = j2Ok
-    else:
-      result = j2IoFailed
-  except IOError, OSError:
-    result = j2IoFailed
-
-proc loadFile(path: string, options: J2kOptions, data: var string): J2kStatus =
-  var limits: J2kLimits
-  result = limitsInForce(options, limits)
-  if result == j2Ok:
-    var
-      file: File
-      size: int64
-    if not openRegular(path, file, size):
-      result = j2IoFailed
-    else:
-      defer:
-        close(file)
-      # The string also needs its terminating byte.
-      if size > min(limits.maxBytes, int64(high(int)) - 1):
-        result = j2LimitReached
-      else:
-        result = readSized(file, int(size), data)
-
 proc readJ2kFile*(
     path: string, image: var J2kImage, options = J2kOptions()
 ): J2kResult {.raises: [].} =
@@ -665,10 +603,10 @@ proc readJ2kFile*(
   ## An open or read failure, a non-regular file, or a change in size while reading returns
   ## `j2IoFailed` and clears the image.
   ## `maxBytes` counts the file size checked before reading, the decode workspace and the output bytes.
-  var data: string
-  result.status = loadFile(path, options, data)
+  var data: seq[byte]
+  result.status = readJ2kBytes(path, data, options)
   if result.ok:
-    result = decodeImage(data.toOpenArrayByte(0, data.high), image, options, data.len)
+    result = decodeImage(data, image, options, data.len)
   else:
     image.clear()
 
@@ -677,13 +615,11 @@ proc peekJ2kFile*(path: string, options = J2kOptions()): J2kResult {.raises: [].
   ## the file cannot be read or its size changes while reading.
   ## `maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the
   ## workspace that the headers show and the output bytes.
-  var data: string
-  result.status = loadFile(path, options, data)
+  var data: seq[byte]
+  result.status = readJ2kBytes(path, data, options)
   if result.ok:
     var made: Prepared
-    made.prepare(
-      data.toOpenArrayByte(0, data.high), options, result, data.len, ownsOutput = true
-    )
+    made.prepare(data, options, result, data.len, ownsOutput = true)
 
 func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
   ## Makes the simplest picture of the size and pixel spacing in `info`: one component in one tile.
