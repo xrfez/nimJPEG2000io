@@ -6,6 +6,9 @@
 ##
 ## What is public is read from the `export` statements of src/nimJPEG2000io.nim: whole modules, modules
 ## with `except`, and single symbols.
+##
+## The comments stand on the page as they are written: Markdown, tables too; RST marks (`.. note::`)
+## stay marks. A name without a doc comment is told when the page is written.
 
 import std/[algorithm, json, os, osproc, sequtils, strutils, tables]
 
@@ -65,34 +68,6 @@ proc exported(source: string): Exported =
       else:
         result.symbols.add ("", last)
 
-proc plain(html: string): string =
-  ## The doc comment of `nim jsondoc`, back from HTML to Markdown.
-  var text = html.multiReplace(
-    ("<tt class=\"docutils literal\">", "`"),
-    ("<tt>", "`"),
-    ("</tt>", "`"),
-    ("<li>", "\n- "),
-    ("</p>", "\n\n"),
-    ("<strong>", "**"),
-    ("</strong>", "**"),
-    ("<em>", "*"),
-    ("</em>", "*"),
-    ("<pre", "\n```\n<pre"),
-    ("</pre>", "\n```\n"),
-  )
-  while true:
-    let first = text.find('<')
-    let last = text.find('>', first + 1)
-    if first < 0 or last < 0:
-      break
-    text.delete(first .. last)
-  text = text.multiReplace(
-    ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")
-  )
-  while "\n\n\n" in text:
-    text = text.replace("\n\n\n", "\n\n")
-  text.strip
-
 proc signature(entry: JsonNode): (string, string) =
   ## The declaration without the compiler's notes on effects, and what it raises, in words.
   var code = entry["code"].getStr.strip
@@ -111,7 +86,29 @@ proc signature(entry: JsonNode): (string, string) =
       code = code[0 ..< pragma].strip
   result[0] = code
 
-proc section(title: string, entries: seq[JsonNode]): string =
+proc commentInSource(source: seq[string], first: int): string =
+  ## The doc comment below the declaration that begins at line `first`. `nim jsondoc` (2.4.4) has none
+  ## for a routine that returns `lent` or `var` and whose body is one expression. It stops at the next
+  ## declaration: that one's comment is not this one's.
+  const others = [
+    "proc", "func", "method", "iterator", "converter", "template", "macro", "type",
+    "const", "let", "var", "when", "import", "export",
+  ]
+  for i in first - 1 ..< source.high:
+    let line = source[i].strip
+    if line.len == 0 or i >= first and line.split({' ', '('})[0] in others:
+      return
+    if line.endsWith("="):
+      for next in source[i + 1 .. ^1]:
+        let text = next.strip
+        if text.len == 0 and result.len == 0:
+          continue
+        if not text.startsWith("##") or text.startsWith("##["):
+          break
+        result.add text[(if text.startsWith("## "): 3 else: 2) .. ^1] & "\n"
+      return result.strip
+
+proc section(title: string, entries: seq[JsonNode], source: seq[string]): string =
   if entries.len == 0:
     return
   result = "\n## " & title & "\n"
@@ -119,7 +116,9 @@ proc section(title: string, entries: seq[JsonNode]): string =
     let (code, raises) = entry.signature
     result.add "\n### `" & entry["name"].getStr.strip(chars = {'`'}) &
       "`\n\n```nim fragment\n" & code & "\n```\n"
-    let description = entry{"description"}.getStr.plain
+    var description = entry{"description"}.getStr.strip
+    if description.len == 0 and entry["type"].getStr notin ["skType", "skConst"]:
+      description = source.commentInSource(entry["line"].getInt)
     if description.len > 0:
       result.add "\n" & description & "\n"
     if raises.len > 0:
@@ -139,6 +138,7 @@ proc apiText*(root: string): string =
       [
         getCurrentCompilerExe(),
         "jsondoc",
+        "--raw", # the comments as they are written, no HTML; Nim 2.2.0 does not know it
         "--project",
         "--docCmd:skip",
         "--hints:off",
@@ -183,14 +183,33 @@ proc apiText*(root: string): string =
       let whole = title in public.modules and name notin public.modules[title]
       if title == Main or whole or title notin public.modules and single(title, name):
         chosen.add entry
-    sections[title] = section(title, chosen)
+    let file = root / "src" / title.addFileExt("nim")
+    let source =
+      if chosen.len > 0 and fileExists(file):
+        readFile(file).splitLines
+      else:
+        @[]
+    sections[title] = section(title, chosen, source)
   var titles = toSeq(sections.keys)
   titles.sort
   for title in titles:
     result.add sections[title]
 
+proc withoutComment(page: string): seq[string] =
+  ## The names on `page` that have a declaration and nothing said about them, there or in it.
+  for part in page.split("\n### ")[1 .. ^1]:
+    if "## " in part.split("\n```\n", maxsplit = 1)[0]:
+      continue
+    let said = part.split("\n```\n", maxsplit = 1)[^1].split("\n## ")[0].strip
+    if said.len == 0 or said.startsWith("Raises") and '\n' notin said:
+      result.add part.splitLines[0]
+
 when isMainModule:
   let root = currentSourcePath().parentDir.parentDir
   createDir(root / "docs")
-  writeFile(root / "docs" / "api.md", apiText(root))
+  let page = apiText(root)
+  writeFile(root / "docs" / "api.md", page)
   echo "docs/api.md written"
+  let bare = page.withoutComment
+  if bare.len > 0:
+    echo "without a doc comment: ", bare.join(", ")

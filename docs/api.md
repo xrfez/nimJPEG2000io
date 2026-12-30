@@ -17,7 +17,8 @@ J2kImage = object
 
 Owns tightly packed rows of pixels, from top to bottom.
 
-Used again, it keeps the storage of the largest picture it has held, also after a failure, and no limit counts what is kept. Assign `J2kImage()` to give it back.
+Used again, it keeps the storage of the largest picture it has held, also after a failure,
+and no limit counts what is kept. Assign `J2kImage()` to give it back.
 
 ### `J2kDecoder`
 
@@ -25,9 +26,14 @@ Used again, it keeps the storage of the largest picture it has held, also after 
 J2kDecoder = object
 ```
 
-Keeps the memory of the samples from one decode to the next. That pays only for a program built with `-d:useMalloc` that decodes many pictures or regions of one size: it saves about a tenth of the time at best, often less. With Nim's own allocator it saves little or nothing, and the call without a decoder does as well.
+Keeps the memory of the samples from one decode to the next. That pays only for a program
+built with `-d:useMalloc` that decodes many pictures or regions of one size: it saves about
+a tenth of the time at best, often less. With Nim's own allocator it saves little or
+nothing, and the call without a decoder does as well.
 
-Between two calls it holds 8 to 19 bytes for each sample of the last picture, more for a small region, and no limit counts them. Assign `J2kDecoder()` to give them back. It can be moved, not copied, and serves one call at a time.
+Between two calls it holds 8 to 19 bytes for each sample of the last picture, more for a
+small region, and no limit counts them. Assign `J2kDecoder()` to give them back. It can be
+moved, not copied, and serves one call at a time.
 
 ### `peekJ2k`
 
@@ -35,11 +41,22 @@ Between two calls it holds 8 to 19 bytes for each sample of the last picture, mo
 proc peekJ2k(data: openArray[byte]; options = J2kOptions()): J2kResult
 ```
 
-Reads the headers in `data` and tells what the picture is and what `options` ask of it. No sample is decoded, nothing is allocated for samples, and `data` is not kept.
+Reads the headers in `data` and tells what the picture is and what `options` ask of it. No
+sample is decoded, nothing is allocated for samples, and `data` is not kept.
 
-The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only some tiles or a later part of the file are missing or damaged. They are told when nothing else is in the way, and a tile with settings that cannot be right before anything missing or damaged, wherever it stands.
+The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the
+first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or
+a limit of `options`. `info` is filled in either case, as far as the headers could be read.
+`j2Stopped` says that `options.stop` returned true, before all tiles were checked.
+`j2CutData` and `j2BadHeader` can also mean that only some tiles or a later part of the file
+are missing or damaged. They are told when nothing else is in the way, and a tile with settings
+that cannot be right before anything missing or damaged, wherever it stands.
 
-The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel buffer when the requested display format needs conversion. A refused display layout gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels. A decode into a `J2kImage` counts `outputSize` bytes more than this call, so it can end in `j2LimitReached` after `j2Ok` here.
+The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel
+buffer when the requested display format needs conversion. A refused display layout
+gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
+A decode into a `J2kImage` counts `outputSize` bytes more than this call, so it can end in
+`j2LimitReached` after `j2Ok` here.
 
 Raises nothing.
 
@@ -50,13 +67,36 @@ proc decodeJ2k(decoder: var J2kDecoder; data: openArray[byte];
                dst: var openArray[byte]; options = J2kOptions()): J2kResult
 ```
 
-Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes, rows from top to bottom without padding, and in each pixel the channels as `J2kInfo.outputChannels` lists them. `options.pixels` selects stored channels, codestream components, RGB, or straight RGBA. Display formats use one byte per channel. A longer `dst` is left as it is behind the picture, and a shorter one returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
+Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes,
+rows from top to bottom without padding, and in each pixel the channels as
+`J2kInfo.outputChannels` lists them. `options.pixels` selects stored channels, codestream
+components, RGB, or straight RGBA. Display formats use one byte per channel.
+A longer `dst` is left as it is behind the picture, and a shorter one
+returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
 
-`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`. A tile with its packet headers in its packets that were shortened within its own lengths gives what could be decoded, with `info.incomplete` set. One whose headers stand apart gives `j2CutData` when data end before the last wanted packet. The status still tells the first fault, if any.
+`written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after
+`j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and
+`j2DamagedData` when a part of the picture could be read: a code-block that tells its damage
+keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred
+places, or the middle of the range where nothing is known.
+A tile cut right behind its header, with none of its data, gives one flat tone and
+`j2CutData`.
+A tile with its packet headers in its packets that were shortened within its own lengths
+gives what could be decoded, with `info.incomplete` set. One whose headers stand apart
+gives `j2CutData` when data end before the last wanted packet. The status still tells the
+first fault, if any.
 
-Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear in stored or component output. `gaps` locates these tiles, and RGB and RGBA clear every channel there. If no tile of the request can be read, `written` is 0 and `dst` is untouched.
+Tiles are decoded one after the other, only those that hold pixels of the region, in the memory
+of the largest. Once one is written, `written` is the size of the output also after
+`j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not
+reached gives zero wherever its samples would appear in stored or component output.
+`gaps` locates these tiles, and RGB and RGBA clear every channel there. If no tile of the request
+can be read, `written` is 0 and `dst` is untouched.
 
-`info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: shortened tiles, faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
+`info` and `status` are those of `peekJ2k` with the same options, except for what only a decode
+finds out: shortened tiles, faults in the packets and the code-blocks, a limit reached or
+a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek
+calls cut or damaged.
 
 `decoder` changes nothing but the time a call takes.
 
@@ -80,7 +120,11 @@ proc decodeJ2k(data: openArray[byte]; image: var J2kImage;
                options = J2kOptions()): J2kResult
 ```
 
-Decodes bytes in memory into `image`, keeping any partial picture the status describes. A successful empty region keeps its output layout. A failure with `written` zero clears the image. Pixel storage is reused when it fits and does not overlap `data`. `maxBytes` counts the decode workspace and the requested output, `outputSize` bytes more than `peekJ2k` counts.
+Decodes bytes in memory into `image`, keeping any partial picture the status describes.
+A successful empty region keeps its output layout. A failure with `written` zero clears
+the image. Pixel storage is reused when it fits and does not overlap `data`.
+`maxBytes` counts the decode workspace and the requested output, `outputSize` bytes more
+than `peekJ2k` counts.
 
 Raises nothing.
 
@@ -90,7 +134,10 @@ Raises nothing.
 proc readJ2kFile(path: string; image: var J2kImage; options = J2kOptions()): J2kResult
 ```
 
-Reads and decodes a regular file into `image`, as `decodeJ2k` does for bytes in memory. An open or read failure, a non-regular file, or a change in size while reading returns `j2IoFailed` and clears the image. `maxBytes` counts the file size checked before reading, the decode workspace and the output bytes.
+Reads and decodes a regular file into `image`, as `decodeJ2k` does for bytes in memory.
+An open or read failure, a non-regular file, or a change in size while reading returns
+`j2IoFailed` and clears the image.
+`maxBytes` counts the file size checked before reading, the decode workspace and the output bytes.
 
 Raises nothing.
 
@@ -100,7 +147,10 @@ Raises nothing.
 proc peekJ2kFile(path: string; options = J2kOptions()): J2kResult
 ```
 
-Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if the file cannot be read or its size changes while reading. `maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the workspace that the headers show and the output bytes.
+Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if
+the file cannot be read or its size changes while reading.
+`maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the
+workspace that the headers show and the output bytes.
 
 Raises nothing.
 
@@ -110,9 +160,19 @@ Raises nothing.
 func outputSize(info: J2kInfo; options = J2kOptions()): int
 ```
 
-Returns the bytes that a decode with `options` writes: rows from top to bottom without padding. Stored pixels need info with `pixels == j2pStored`. RGB and RGBA need info from a stored, RGB or RGBA layout. Components are sized from `info.components`. If the needed layout is unavailable, this call returns 0. Without `atLeast`, the peek may have used a different region, reduction, callback or resource limits. With `atLeast`, use the info from a peek with the same `atLeast` and `region`.
+Returns the bytes that a decode with `options` writes: rows from top to bottom without
+padding. Stored pixels need info with `pixels == j2pStored`. RGB and RGBA need info
+from a stored, RGB or RGBA layout. Components are sized from `info.components`.
+If the needed layout is unavailable, this call returns 0. Without `atLeast`, the peek
+may have used a different region, reduction, callback or resource limits. With
+`atLeast`, use the info from a peek with the same `atLeast` and `region`.
 
-Returns 0 when no pixels would come of it: the region or reduction is not valid for the picture or holds no pixel, a limit is negative, the picture passes `maxWidth`, `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives `j2LimitReached`), or the peek could not read the required metadata. Even a refused picture can have a size. With explicit `reduce`, peek with the same options to check tiles or components with fewer levels than `info.mainLevels`.
+Returns 0 when no pixels would come of it: the region or reduction is not valid for the
+picture or holds no pixel, a limit is negative, the picture passes `maxWidth`,
+`maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives
+`j2LimitReached`), or the peek could not read the required metadata. Even a refused picture
+can have a size. With explicit `reduce`, peek with the same options to check tiles or
+components with fewer levels than `info.mainLevels`.
 
 Raises nothing.
 
@@ -209,7 +269,8 @@ Limit used when maxBytes is zero: 1 GiB of live workspace.
 DefaultMaxWork = 4294967296'i64
 ```
 
-Limit used when maxWork is zero: 2^32 decoding work units, 64 for each sample of DefaultMaxSamples.
+Limit used when maxWork is zero: 2^32 decoding work units, 64 for each sample of
+DefaultMaxSamples.
 
 ### `J2kPixels`
 
@@ -392,7 +453,8 @@ J2kChannel = object
   association*: uint16       ## Colour index, with 0 for the whole image and 65535 for no association.
 ```
 
-One definition of an output channel, after any component mapping (T.800 I.5.3.6) or display conversion.
+One definition of an output channel, after any component mapping (T.800 I.5.3.6)
+or display conversion.
 
 ### `J2kOutputChannel`
 
@@ -532,7 +594,10 @@ Reports the outcome and the image information obtained.
 func `$`(info: J2kInfo): string
 ```
 
-Summarizes the wrapper, dimensions, output channels and declared colour space on one line. When a request for RGB or RGBA succeeds, its pixels are named so, and "from" stands before a colour space that they were converted from. A refused one still describes the file's pixels. Uses the source dimensions when the output rectangle is unavailable.
+Summarizes the wrapper, dimensions, output channels and declared colour space on one line.
+When a request for RGB or RGBA succeeds, its pixels are named so, and "from" stands before a
+colour space that they were converted from. A refused one still describes the file's pixels.
+Uses the source dimensions when the output rectangle is unavailable.
 
 Raises nothing.
 
@@ -562,6 +627,7 @@ Raises nothing.
 func describe(r: J2kResult): string
 ```
 
-Returns a sentence about the outcome. An unsupported result names its feature, except j2fUnspecified, which reads like describe(status).
+Returns a sentence about the outcome. An unsupported result names its
+feature, except j2fUnspecified, which reads like describe(status).
 
 Raises nothing.
