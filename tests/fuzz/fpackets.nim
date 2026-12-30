@@ -35,8 +35,8 @@
 ## its headers apart; `apart-headers-end` lacks the last 8 bytes of these headers, and
 ## `apart-data-end` the last 100 of the data. `apart-sop-divided` is two empty packets whose
 ## headers stand apart, in two parts that divide the SOP in front of the first: a span that ends
-## inside that marker is `j2CutData`. An FF that ends a part, with 91 in the next, is left unread
-## and is not compared with the parts joined.
+## inside that marker is `j2CutData`. `apart-sop-first-byte` is the same with the FF alone in the
+## first part, and `apart-sop-empty-part` has a part without bytes behind that FF.
 ## What each named seed is named for is asserted at the start.
 ## From an empty corpus hardly an input reaches a block.
 ##
@@ -291,20 +291,6 @@ func divisionOf(data: openArray[byte]): Division {.raises: [].} =
       0
   result.spans = data.partsOf(head, int(data[15] shr 1) and 3, int64(data.len) + past)
 
-func sopUnread(data: openArray[byte], spans: openArray[Span]): bool {.raises: [].} =
-  ## Whether a part ends on FF and the next begins with 91. `skipSop` leaves that FF unread, so
-  ## the parts joined can take the marker and stop later. A cut further into the marker is
-  ## `j2CutData` and is not compared.
-  result = false
-  for i in 1 .. spans.high:
-    let
-      start = int(spans[i].offset)
-      prev = spans[i - 1]
-    if spans[i].len > 0 and prev.len > 0 and prev.offset + prev.len == int64(start) and
-        start > 0 and start < data.len and data[start - 1] == 0xFF and
-        data[start] == 0x91:
-      result = true
-
 func isWithinOne(part: Span, spans: openArray[Span]): bool {.raises: [].} =
   result = false
   for span in spans:
@@ -406,6 +392,11 @@ proc checkHeld(
     doAssert budget.charge(costMemory, rest) == j2Ok
     doAssert budget.releaseMemory(rest) == j2Ok
 
+type FirstReading = object ## What the first reading of an input gave.
+  ok: bool
+  past: int64 ## Where it ended.
+  count: int ## Of its blocks.
+
 proc checkSuccess(
     data: openArray[byte],
     spans: openArray[Span],
@@ -417,14 +408,13 @@ proc checkSuccess(
     headers: openArray[byte],
     headerBytes: int,
     budget: var Budget,
-    again: bool,
-    ended: int64,
-    count: int,
+    first: FirstReading,
 ) {.raises: [].} =
   ## A reading that succeeded: the same as the first, or the parts joined, and within its memory.
-  if again:
-    doAssert past.offset == ended and blocks.list.len == count, "Read again as before"
-  elif spans.len > 1 and not data.sopUnread(spans):
+  if first.ok:
+    doAssert past.offset == first.past and blocks.list.len == first.count,
+      "Read again as before"
+  elif spans.len > 1:
     checkInOnePart(
       data, spans, components, changes, memory, work, blocks, past, headers
     )
@@ -469,8 +459,7 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
       scratch: PacketScratch
       blocks: TileBlocks
       feature: J2kFeature
-      first = -1'i64 # Where the first reading ended.
-      count = 0
+      first: FirstReading
     let stop = proc(): bool {.gcsafe, raises: [].} =
       inc asked
       asked == last
@@ -514,12 +503,9 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
           data.toOpenArray(headers.a, headers.b),
           headerBytes,
           budget,
-          first >= 0,
           first,
-          count,
         )
-        first = past.offset
-        count = blocks.list.len
+        first = FirstReading(ok: true, past: past.offset, count: blocks.list.len)
       if reading == 0:
         result.first = status
       result.status = status
@@ -584,6 +570,24 @@ const Seeds = [
     parts: 2,
     split: 3,
   ),
+  seed(
+    "apart-sop-first-byte",
+    status: j2CutData,
+    sop: true,
+    noBytes: true,
+    apart: (2, 7),
+    parts: 2,
+    split: 1,
+  ),
+  seed(
+    "apart-sop-empty-part",
+    status: j2CutData,
+    sop: true,
+    noBytes: true,
+    apart: (2, 8),
+    parts: 3,
+    split: 1,
+  ),
 ]
 
 proc check(seed: Seed) {.raises: [].} =
@@ -622,6 +626,8 @@ proc check(seed: Seed) {.raises: [].} =
     doAssert division.spans[0].len == int64(seed.split), seed.name
     doAssert start + 1 < data.len and data[start] == 0xFF and data[start + 1] == 0x91,
       seed.name
+    for i in 1 ..< division.spans.high:
+      doAssert division.spans[i].len == 0, seed.name
   let outcome = fuzz(data)
   doAssert outcome.first == seed.status, seed.name
   # After a stop the second reading has only the work that is left.

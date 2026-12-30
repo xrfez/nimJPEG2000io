@@ -14,6 +14,7 @@
 ## of fparts: now it is named `ended before its last seed`, as its progress file does not end with
 ## `all seeds done`. Seen to fail with the output reset removed: a silent failure shows compiler output.
 ## Seen to fail in fpackets with each of these: `apart-sop-divided` compared with its parts joined,
+## `startBody` without its check for a lone FF (`apart-sop-first-byte` and `apart-sop-empty-part`),
 ## headers that stand apart not told to the reader, one bit alone choosing them, and a changed byte
 ## in each seed of parts, of layers and of a stop. In fcalls with `pixels` not set, and with
 ## `rgb-pixels` given 24 zero bytes in front, so byte 20 stayed clear.
