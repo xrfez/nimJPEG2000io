@@ -72,7 +72,8 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 - `mixedplanes.nim` is for a tile whose components have both wavelets: it says in which sample type its pixels are written, carries the rebuilt samples of the others over into that type, and counts what this takes.
 - `output.nim` turns a tile's samples of 1 to 38 bits into bytes at their place in the caller's buffer. It says what it refuses and accepts, and writes the tiles whose components have a sample for every pixel.
 - `display.nim` turns stored pixels, as `output.nim` leaves them, into RGB or RGBA of 8 bits: a plan for the picture first, which says what cannot be shown so without colour management, then any number of pixels at a time.
-- `displayoutput.nim` plans and accounts for display output, converts the assembled rows, and clears the rectangles of missing or unreached tiles.
+- `displayoutput.nim` plans and accounts for display output, converts the assembled rows, and clears the reported gaps.
+- `gaps.nim` counts the space reserved for missing tile rectangles and uses the channel writer's sample footprints to locate the gaps.
 - `rows.nim` counts, charges and holds the rows that `output.nim` and `spacedoutput.nim` work in, and tells which pixels a tile writes in a channel, for them and for the count of `tile.nim`.
 - `tile.nim` goes over the tiles that a request touches and that have packets to decode, asks each stage for what it refuses, and adds up the memory they hold together. The largest tile counts. It owns the rule which tile-parts of a tile are decoded.
 - `decode.nim` decodes the tiles of a request one after the other. It runs the stages of each, from its packets to the pixels in the caller's buffer, and says which faults a tile is written despite. It keeps the planes for the next tile or picture.
@@ -89,7 +90,7 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 6. `layout.nim`: the region and reduction, checked against the size, and the tiles they touch.
 7. `pixels.nim`: the stored layout. For a display request, `displayoutput.nim` plans its byte layout
    and reserves the stored buffer if conversion will need it. A limit that this layout passes is told
-   where one of the stored layout is.
+   where one of the stored layout is. `gaps.nim` counts the reservation for the missing tile rectangles.
 8. `tile.nim`, for each of these tiles, with `stop` asked between two of them: its settings, also that it has
    fewer levels than the request skips, what the output, the packets, their order and the coding passes refuse,
    and the memory it takes. Each stage counts its own memory; only the sum is made here. The largest tile has
@@ -115,8 +116,9 @@ for each tile that the request touches, in raster order:
    otherwise, and `mixedplanes.nim` carries each component of the other one over right behind its wavelet.
 5. `output.nim` and `spacedoutput.nim`, with `channelrows.nim` and `colour.nim`: the pixels, into the
    caller's buffer or the display conversion buffer.
-6. For conversion, `displayoutput.nim` reads the assembled rows after the tile loop, writes packed display
-   rows, and clears missing tile rectangles after conversion.
+6. For conversion, `displayoutput.nim` reads the assembled rows after the tile loop and writes packed display
+   rows. The entry module collects the gaps after a partial decode and passes those same rectangles to
+   `displayoutput.nim` to clear the display pixels.
 
 The first tile sets the whole stored output to zero before it writes. The display conversion runs only
 when one or more tiles wrote pixels. So a stop or a limit leaves the buffer untouched, or whole with zeros for the

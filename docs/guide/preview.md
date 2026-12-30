@@ -55,8 +55,9 @@ A call for a region decodes the tiles whose samples it shows, and every tile ins
 encloses those tiles, a corner included even when it supplies no sample. With spaced channels, a pixel
 beside a tile edge can show a sample from the neighbouring tile. A missing tile outside those needed by
 the region leaves its pixels intact and still gives `j2CutData`. If a tile needed by the region is missing,
-its samples appear as zero once another tile is written. If none can be read, `written` is 0.
-Memory is sized for the largest usable tile needed by the region.
+its samples appear as zero once another tile is written, and `gaps` locates the missing tile in the region's
+output. If none can be read, `written` is 0. Memory is sized for the largest usable tile needed by the
+region and reserves 32 bytes per requested tile when several tiles are needed.
 `info.firstTile` has the size of a tile, and `info.tilesAcross` and `info.tilesDown` count them.
 
 ## What can go wrong

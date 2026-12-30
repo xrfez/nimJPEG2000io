@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `J2kResult.gaps` locates tiles that were skipped or never reached. RGB and RGBA clear these
+  rectangles, including pixels that show a repeated sample across a tile seam.
 - Choose a preview with `J2kOptions.atLeast`, the minimum length of its longer side in pixels.
 - Load a file with `readJ2kFile`, inspect its headers with `peekJ2kFile`, or decode memory into a
   reusable `J2kImage`. `$` on `J2kInfo` gives a one-line picture summary.

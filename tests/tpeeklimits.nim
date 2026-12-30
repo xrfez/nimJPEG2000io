@@ -14,6 +14,7 @@
 ## `noStrideWithoutChannels` was seen to fail when `layOutPixels` reported the stride despite
 ## the memory limit on the output-channel list. CPRL could not decode at the peek's least
 ## memory while that order was refused.
+## `gapMemory` fails if the 32-byte reservation for each requested tile is left out.
 
 import std/[assertions, sequtils, strutils]
 import nimJPEG2000io
@@ -155,6 +156,21 @@ proc tileIsAddedToTheLists() =
         data.listsAndTile(memory) == j2Ok
     )
     doAssert data.leastMemory == needed, $count & " components"
+
+proc gapMemory() =
+  var picture = mosaic([tkPlain, tkPlain, tkPlain], 3)
+  for part in picture.parts.mitems:
+    part.packets = "\0\0"
+  let data = picture.toBytes.mapIt(char(it)).join
+  let withoutGaps = least(
+    proc(memory: int64): bool =
+      data.listsAndTile(memory) == j2Ok
+  )
+  let enough = withoutGaps + 3 * 32
+  doAssert data.leastMemory == enough, "one rectangle charged per requested tile"
+  doAssert picture.toBytes.decode(J2kOptions(maxBytes: enough)).r.ok
+  doAssert picture.toBytes.decode(J2kOptions(maxBytes: enough - 1)).r.written == 0,
+    "gap reservation must succeed before writing pixels"
 
 proc wideRowsAreCharged() =
   let narrow = siz(64, 9, @[Grey8, Grey8, Grey8]).stream
@@ -340,6 +356,7 @@ proc main*() =
   wideOutput()
   listsAreCharged()
   tileIsAddedToTheLists()
+  gapMemory()
   wideRowsAreCharged()
   memoryOfOtherChannels()
   memoryOfASample()
