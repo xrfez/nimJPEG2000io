@@ -195,7 +195,10 @@ type
 
   Span* = J2kSpan ## The name that the modules inside use for it.
 
-  J2kLab* = object ## L*, a* and b* are `(sample - offset) * range / (2^depth - 1)`.
+  J2kLab* = object
+    ## L*, a* and b* are `(sample - offset) * range / (2^depth - 1)` for an unsigned channel and
+    ## `(sample - offset / 2) * range / (2^(depth - 1) - 1)` for a signed one of at least 3 bits
+    ## (T.801 Equation M-18 and Table M.24bis).
     rangeL*, offsetL*, rangeA*, offsetA*, rangeB*, offsetB*: uint32
     illuminant*: uint32 ## The illuminant code, such as 0x00443530 for D50.
 

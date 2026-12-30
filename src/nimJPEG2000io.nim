@@ -209,9 +209,11 @@ func labDefaults(channels: Channels): J2kLab =
 proc tellChannels(
     made: var Prepared, data: openArray[byte], pixels: J2kPixels, r: var J2kResult
 ) =
-  ## Lists the channels. Their charge goes over to `r.info` with them.
+  ## Lists the channels and gives a Lab colour its numbers. The charge of the lists goes over to
+  ## `r.info` with them.
   let before = made.budget.memoryUsed
   r.note readChannels(data, made.wrapper, made.canvas, made.budget, made.channels)
+  # Before component output drops the definitions that the defaults need.
   for space in r.info.colourSpaces.mitems:
     if space.kind == j2cLab and made.channels.definitions.len > 0:
       let lab = made.wrapper.colour.lab

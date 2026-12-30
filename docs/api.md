@@ -420,7 +420,9 @@ J2kLab = object
   illuminant*: uint32        ## The illuminant code, such as 0x00443530 for D50.
 ```
 
-L*, a* and b* are `(sample - offset) * range / (2^depth - 1)`.
+L*, a* and b* are `(sample - offset) * range / (2^depth - 1)` for an unsigned channel and
+`(sample - offset / 2) * range / (2^(depth - 1) - 1)` for a signed one of at least 3 bits
+(T.801 Equation M-18 and Table M.24bis).
 
 ### `J2kColourSpace`
 

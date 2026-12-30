@@ -77,7 +77,8 @@ count per pixel. `picture.info.pixels` identifies the layout described by `outpu
 For CIELab, `picture.info.colourSpaces[0].lab` gives the ranges, offsets and illuminant.
 In `picture.info.channels`, the `j2chColour` associations 1, 2 and 3 identify L\*, a\*
 and b\*. For each stored channel, use its depth from `outputChannels` and its range and
-offset from `lab` to calculate `(sample - offset) * range / (2^depth - 1)`. Use
+offset from `lab` to calculate `(sample - offset) * range / (2^depth - 1)`. If the channel
+is `signed`, which is rare, it is `(sample - offset / 2) * range / (2^(depth - 1) - 1)`. Use
 floating-point arithmetic so that samples below the offset produce negative values.
 
 For example, with the unsigned 8-bit defaults, samples 255, 128 and 96 give
