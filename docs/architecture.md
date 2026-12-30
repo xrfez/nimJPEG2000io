@@ -86,9 +86,10 @@ How the code is laid out and why. Keep it true: change it in the same commit as 
 3. `markers.nim` with `codingbytes.nim`, `changes.nim` and `packed.nim`: the main header.
 4. `parts.nim`: the tile-parts, the coding styles and packet orders of single tiles, and where the packet
    headers stand that are not in the packets.
-5. `channels.nim`: what each channel is and where it comes from.
+5. `channels.nim`: what each channel is and where it comes from. Component output still validates
+   the channel boxes, then uses one channel per codestream component.
 6. `layout.nim`: the region and reduction, checked against the size, and the tiles they touch.
-7. `pixels.nim`: the stored layout. For a display request, `displayoutput.nim` plans its byte layout
+7. `pixels.nim`: the stored or component layout. For a display request, `displayoutput.nim` plans its byte layout
    and reserves the stored buffer if conversion will need it. A limit that this layout passes is told
    where one of the stored layout is. `gaps.nim` charges the memory and the work for the rectangles of
    missing tiles.
@@ -131,7 +132,7 @@ of its own: each belongs to a stage.
 
 `outputSize` has no headers, only a `J2kInfo`. It plans the simplest picture of that size and that pixel spacing
 with the same `layout.nim`, and compares the reduction with the levels itself. It counts bytes using
-`pixels.nim` for stored output and `displayoutput.nim` for display output.
+`pixels.nim` for stored and component output and `displayoutput.nim` for display output.
 
 ## Layers and import rules
 The library uses the standard library only. The entry module `src/nimJPEG2000io.nim` reads files

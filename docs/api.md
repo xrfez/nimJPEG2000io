@@ -215,7 +215,7 @@ Limit used when maxWork is zero: 2^32 decoding work units, 64 for each sample of
 
 ```nim fragment
 J2kPixels = enum
-  j2pStored,                ## Keep the file's sample values, sizes and channel order.
+  j2pStored,                ## Keep the file's channel order and sample sizes, looking up any palette.
   j2pRgb8,                  ## One byte each for red, green and blue, in that order.
   j2pRgba8,                 ## Red, green, blue and opacity, one byte each. Opacity 255 means solid.
   j2pComponents ## One channel per codestream component, in codestream order, without palette lookup,

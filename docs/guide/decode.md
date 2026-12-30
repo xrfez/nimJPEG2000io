@@ -64,8 +64,9 @@ a separate buffer for the stored pixels in the requested region and size. It cou
 
 ## What comes out
 
-With the default `j2pStored`, the output contains samples in the file's format. `image.channels`
-counts channels per pixel. `picture.info.pixelStride` gives the byte count per pixel.
+With the default `j2pStored`, the output follows the file's channel mapping and looks up any
+palette. `image.channels` counts channels per pixel. `picture.info.pixelStride` gives the byte
+count per pixel. `picture.info.pixels` identifies the layout described by `outputChannels`.
 
 The program reads `photo.jp2`, asks what it holds, and decodes it. The comments show what it prints when that
 is `tests/fixtures/rgb53.jp2`.
@@ -146,7 +147,35 @@ for place in places:
 A grey picture has colour 1 alone. A bare codestream names nothing: every `kind` is `j2chUnspecified`, and
 what the channels mean, you have to know.
 
-A palette is already looked up: you get its colours, not the numbers of its entries.
+## Palette entry numbers
+
+Use `j2pComponents` when you supply the colour table yourself, for example with an `/Indexed`
+colour space in a PDF. The output gives one channel per codestream component in codestream
+order. The file's palette, channel mapping and opacity definitions only affect the stored and
+display layouts. `info.paletteEntries` still reports the number of entries in the file's
+palette. Keep `reduce` at zero when reading indices. `atLeast` keeps palette pictures at full
+resolution as well.
+
+This example reads the first entry number in an unsigned, single-component picture of up to 8
+bits, such as `tests/fixtures/pal53rgb.jp2`.
+
+```nim
+import nimJPEG2000io
+
+var image: J2kImage
+let picture = readJ2kFile("indexed.jp2", image, J2kOptions(pixels: j2pComponents))
+if picture.written == 0:
+  quit picture.describe
+if image.channels != 1:
+  quit "Expected one codestream component"
+let channel = picture.info.outputChannels[0]
+if channel.signed or channel.depth > 8:
+  quit "Expected one unsigned component of up to 8 bits"
+echo int(image.pixels[0]) # First palette entry number
+```
+
+Wider or signed indices use the same byte widths, little-endian order and sign extension as
+stored samples. Apply the bounds of your own colour table before looking up an entry.
 
 ## Opacity
 
@@ -170,7 +199,7 @@ so colour edges look blocky when you zoom in. A channel's
 `xRepeat` and `yRepeat` say over how many pixels across and down; both are 1 when each pixel has a sample of
 its own.
 
-With `j2pStored`, take the pixels whose absolute output positions are multiples of the channel's
+With `j2pStored` or `j2pComponents`, take the pixels whose absolute output positions are multiples of the channel's
 repeat counts. Add the column to `info.output.x` and the row to `info.output.y` to get those positions.
 The pixels to their right and below repeat the stored samples.
 

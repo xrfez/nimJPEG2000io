@@ -63,7 +63,7 @@ const
 type
   J2kPixels* = enum
     ## How the bytes in each output pixel are arranged.
-    j2pStored ## Keep the file's sample values, sizes and channel order.
+    j2pStored ## Keep the file's channel order and sample sizes, looking up any palette.
     j2pRgb8 ## One byte each for red, green and blue, in that order.
     j2pRgba8 ## Red, green, blue and opacity, one byte each. Opacity 255 means solid.
     j2pComponents
