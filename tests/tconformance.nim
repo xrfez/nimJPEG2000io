@@ -2,8 +2,10 @@
 ## Seen to fail with PGX header and length checks, component grid alignment, tolerances,
 ## resolution reduction, decoder status and expected-pass checks removed.
 ## Seen to fail with corpus ownership checks removed and the 149-row p0_14 limit restored.
-## Seen to fail with the partial-folder refusal, the trailing-slash symlink check, the
-## stored-width sample read, the reference sign and size checks, and inherited GIT_DIR removed.
+## Seen to fail with the stored-width sample read, the reference sign, width and height
+## checks, and inherited GIT_DIR removed.
+## Seen to fail with each refusal of an existing path removed (before the fetch, at the
+## partial folder, right before the rename), and with a name taken out of Expected.
 
 import std/[assertions, tempfiles]
 when defined(posix):
@@ -12,7 +14,11 @@ when defined(posix):
 const ConformanceTest = true
 include ../tools/conformance
 
-const FixtureDir = currentSourcePath().parentDir / "fixtures"
+const
+  FixtureDir = currentSourcePath().parentDir / "fixtures"
+  PassingStreams = ["p0_01", "p0_04", "p0_09", "p0_10", "p0_14", "p0_16", "p1_04"]
+  # Tells the stand-in for git what to put at the corpus path during the fetch.
+  AppearsVar = "J2K_TEST_APPEARS"
 
 proc writePgx(
     path: string,
@@ -120,6 +126,10 @@ proc testComparison() =
   otherSize.height = 2
   doAssertRaises ValueError:
     discard compare(pixels, info, 0, otherSize, limit)
+  var otherHeight = reference
+  otherHeight.height = 1
+  doAssertRaises ValueError:
+    discard compare(pixels, info, 0, otherHeight, limit)
   let
     wideLimit: Limits = (1'i64, 1'i64, 0'i64, 0.0)
     wideInfo = J2kInfo(
@@ -165,7 +175,6 @@ proc testCorpus(dir: string) =
     executable = getAppFilename()
     occupied = dir / "occupied"
     repo = dir / "repo"
-    nested = repo / "nested"
     trace = dir / "git.trace"
   createDir(occupied)
   writeFile(occupied / "keep", "user file")
@@ -182,62 +191,115 @@ proc testCorpus(dir: string) =
     delEnv("GIT_TRACE")
     delEnv("GIT_ALLOW_PROTOCOL")
 
-  let nonempty = run(executable, occupied, ["."])
+  proc refuses(workingDir, folder: string) =
+    let refused = run(executable, workingDir, [folder])
+    doAssert refused.code == 1 and "not a corpus folder: " in refused.output and
+      "give a path that does not exist yet" in refused.output,
+      folder & " was accepted: " & refused.output
+    doAssert not fileExists(trace), "Git ran for the refused path " & folder
+
+  refuses(occupied, ".")
   doAssert readFile(occupied / "keep") == "user file" and
     not dirExists(occupied / ".git") and not dirExists(occupied & ".part"),
     "occupied folder changed"
-  doAssert nonempty.code == 1 and "refusing to populate corpus folder" in nonempty.output,
-    nonempty.output
-  let unrelated = run(executable, repo, ["."])
-  doAssert (readFile(config), readFile(head)) == original,
-    "unrelated repository changed"
-  doAssert unrelated.code == 1 and
-    "refusing to populate corpus folder" in unrelated.output, unrelated.output
-  doAssert not fileExists(trace), "Git ran in a refused folder"
-
-  createDir(nested)
+  refuses(repo, ".")
+  let empty = repo / "empty"
+  createDir(empty)
+  refuses(empty, ".")
+  refuses(repo, "empty")
+  writeFile(repo / "file", "user file")
+  refuses(repo, "file")
+  doAssert readFile(repo / "file") == "user file", "existing file changed"
   when defined(posix):
-    createSymlink(nested, repo / "linked")
-    for link in ["linked", "linked/"]:
-      let linked = run(executable, repo, [link])
-      doAssert linked.code == 1 and "refusing to populate corpus folder" in linked.output,
-        link & " was accepted: " & linked.output
-      doAssert not dirExists(nested / ".git"), "symlink target was populated: " & link
-      doAssert not dirExists(repo / "linked.part"), "symlink started a fetch: " & link
-      doAssert not fileExists(trace), "Git ran in a refused folder"
+    createSymlink(empty, repo / "linked")
+    createSymlink(repo / "nowhere", repo / "dangling")
+    for link in ["linked", "linked/", "dangling"]:
+      refuses(repo, link)
+  for entry in walkDir(empty):
+    doAssert false, "empty folder was filled: " & entry.path
 
   putEnv("GIT_COMMON_DIR", repo / ".git")
   defer:
     delEnv("GIT_COMMON_DIR")
-  # A fetch that stops leaves the folder as it was and a sibling to delete.
-  let first = run(executable, repo, ["nested"])
-  doAssert (readFile(config), readFile(head)) == original, "parent repository changed"
-  doAssert "git fetch failed" in first.output, first.output
-  doAssert first.code == 1
-  doAssert dirExists(nested) and not dirExists(nested / ".git"),
-    "failed fetch wrote the corpus folder"
-  doAssert dirExists(nested & ".part"), "partial fetch folder missing"
-  doAssert "https://github.com/uclouvain/openjpeg-data" in
-    readFile((nested & ".part") / ".git" / "config"),
-    "fetch did not start in the sibling folder"
-  removeFile(trace)
-  let again = run(executable, repo, ["nested"])
-  doAssert again.code == 1 and "delete the unfinished corpus folder" in again.output and
-    (nested & ".part") in again.output, again.output
-  doAssert not fileExists(trace), "Git ran instead of naming the partial folder"
-  doAssert not dirExists(nested / ".git"), "second run wrote the corpus folder"
-  let fresh = repo / "fresh"
-  let missing = run(executable, repo, ["fresh"])
-  doAssert "git fetch failed" in missing.output, missing.output
+  # A fetch that stops leaves no corpus folder, and a sibling for the user to delete.
+  let
+    fresh = repo / "fresh"
+    part = fresh & ".part"
+    first = run(executable, repo, ["fresh"])
+  doAssert first.code == 1 and "git fetch failed" in first.output, first.output
   doAssert not dirExists(fresh), "failed fetch created the corpus folder"
-  doAssert dirExists(fresh & ".part"), "partial fetch folder missing for a new folder"
+  doAssert "https://github.com/uclouvain/openjpeg-data" in
+    readFile(part / ".git" / "config"), "fetch did not start in the sibling folder"
   removeFile(trace)
-  let missingAgain = run(executable, repo, ["fresh"])
-  doAssert missingAgain.code == 1 and
-    "delete the unfinished corpus folder" in missingAgain.output and
-    (fresh & ".part") in missingAgain.output, missingAgain.output
-  doAssert not fileExists(trace), "Git ran instead of naming the partial folder"
+
+  proc refusesPart(folder: string) =
+    let refused = run(executable, repo, [folder])
+    doAssert refused.code == 1 and
+      repo / folder & ".part is in the way; if it is an unfinished fetch" in
+      refused.output, refused.output
+    doAssert not fileExists(trace), "Git ran instead of naming the partial folder"
+    doAssert not dirExists(repo / folder), "refused run created the corpus folder"
+
+  refusesPart("fresh")
+  writeFile(repo / "other.part", "user file")
+  refusesPart("other")
+  doAssert readFile(repo / "other.part") == "user file",
+    "file at the .part path changed"
   doAssert (readFile(config), readFile(head)) == original, "parent repository changed"
+
+proc standInForGit(args: seq[string]) =
+  ## Runs in the `.part` folder: its checkout makes the two picture folders, and what
+  ## AppearsVar names turns up at the corpus path meanwhile.
+  if "checkout" in args:
+    createDir(InputDir)
+    createDir(BaselineDir)
+    let place = getCurrentDir().changeFileExt("")
+    case getEnv(AppearsVar)
+    of "file":
+      writeFile(place, "user file")
+    of "folder":
+      createDir(place)
+      writeFile(place / "keep", "user file")
+    of "empty":
+      createDir(place)
+    else:
+      discard
+
+proc testRename(dir: string) =
+  let
+    executable = getAppFilename()
+    bin = dir / "bin"
+    path = getEnv("PATH")
+  createDir(bin)
+  copyFileWithPermissions(executable, bin / "git".addFileExt(ExeExt))
+  putEnv("PATH", bin & PathSep & path)
+  defer:
+    putEnv("PATH", path)
+    delEnv(AppearsVar)
+
+  for appears in ["file", "folder", "empty"]:
+    putEnv(AppearsVar, appears)
+    let place = dir / "during-" & appears
+    let late = run(executable, "", [place])
+    doAssert late.code == 1 and place & " appeared during the fetch" in late.output,
+      late.output
+    case appears
+    of "file":
+      doAssert readFile(place) == "user file", "file that appeared was changed"
+    of "folder":
+      doAssert readFile(place / "keep") == "user file" and
+        not dirExists(place / InputDir), "folder that appeared was changed"
+    else:
+      doAssert dirExists(place) and not dirExists(place / InputDir),
+        "empty folder that appeared was replaced"
+    doAssert dirExists(place & ".part" / InputDir), "fetched corpus is gone"
+
+  putEnv(AppearsVar, "")
+  let place = dir / "whole"
+  let whole = run(executable, "", [place])
+  doAssert place / InputDir / "COPYRIGHT" in whole.output, whole.output
+  doAssert dirExists(place / InputDir) and dirExists(place / BaselineDir) and
+    not dirExists(place & ".part"), "finished fetch was not renamed"
 
 proc testP014(dir: string) =
   let
@@ -343,6 +405,9 @@ proc testTable(dir: string) =
   testP014(dir)
 
 let args = commandLineParams()
+if getAppFilename().splitFile.name == "git":
+  standInForGit(args)
+  quit 0
 if args.len != 0:
   if args.len == 3 and args[0] == "--decode" and getFileSize(args[2]) == 0:
     # No matching fixture for the Expected streams other than p0_09. Supply successful
@@ -360,9 +425,11 @@ let dir = createTempDir("j2k-conformance-", "")
 try:
   testPgx(dir)
   testComparison()
+  doAssert Expected == PassingStreams, "streams that must pass"
   doAssertRaises IOError:
     discard outputBuffer(0)
   testCorpus(dir)
+  testRename(dir)
   testTable(dir)
   when defined(linux):
     let sparse = dir / "oversized.j2k"

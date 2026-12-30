@@ -2,8 +2,9 @@
 ##
 ##   nim c -d:release -r tools/conformance.nim <folder>
 ##
-## Git fills a missing or empty corpus folder by renaming a finished sibling checkout
-## into place. A leftover partial folder is named and refused; nothing there is deleted.
+## The folder must not exist yet: Git fetches the corpus into a sibling folder, which is
+## renamed when it is whole. Later runs with that folder use it without a network. Any
+## other existing folder is refused, and nothing in it is changed.
 ## Each decode runs in its own process. Peak live image buffers are bounded by 3 GiB of
 ## decoder workspace plus 256 MiB each for the stream, output, and one reference. Git and
 ## process/allocator overhead are outside these bounds.
@@ -377,7 +378,7 @@ proc main(args: seq[string]): int =
   elif args.len == 1:
     result = table(absolutePath(args[0]))
   else:
-    echo "Usage: conformance <folder>"
+    echo "Usage: conformance <folder>   (must not exist yet, or be a corpus fetched before)"
     result = 1
 
 when isMainModule and not declared(ConformanceTest):

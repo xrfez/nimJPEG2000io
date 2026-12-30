@@ -1,6 +1,7 @@
 ## Prepares the pinned T.803 conformance corpus in a dedicated checkout.
-## A missing or empty folder is filled from a sibling checkout that is renamed into
-## place only when the checkout is whole. A leftover partial folder is refused.
+## The corpus folder must not exist yet: the fetch goes into a new sibling folder, which
+## is renamed into place when the checkout is whole. Nothing that is there already is
+## filled, replaced or deleted.
 
 import std/[os, osproc, strtabs, strutils]
 
@@ -8,7 +9,9 @@ const
   CorpusUrl = "https://github.com/uclouvain/openjpeg-data"
   CorpusCommit = "39524bd3a601d90ed8e0177559400d23945f96a9"
   InputDir* = "input" / "conformance"
+    ## Where the streams and their COPYRIGHT notice lie in the corpus folder.
   BaselineDir* = "baseline" / "conformance"
+    ## Where the reference pictures (PGX) lie in the corpus folder.
 
 proc git(dir: string, args: varargs[string]) =
   # Repository settings inherited from a Git hook must not redirect these commands.
@@ -25,7 +28,6 @@ proc git(dir: string, args: varargs[string]) =
     raise newException(IOError, "git " & args[0] & " failed: " & output.strip())
 
 proc fetchCorpus(dir: string) =
-  createDir(dir)
   git(dir, "init", "--template=")
   git(dir, "config", "remote.origin.url", CorpusUrl)
   git(
@@ -40,28 +42,43 @@ proc fetchCorpus(dir: string) =
   )
   git(dir, "checkout", "--detach", CorpusCommit)
 
+proc isTaken(path: string): bool =
+  # Any kind of entry counts, also a pipe or a link that leads nowhere.
+  try:
+    discard getFileInfo(path, followSymlink = false)
+    result = true
+  except OSError:
+    result = false
+
 proc prepareCorpus*(dir: string) =
-  ## Uses `dir` when both picture folders are already there. Otherwise fills a missing
-  ## or empty folder from a sibling checkout named with `.part`, renamed into place only
-  ## after checkout. Raises IOError for other existing data, a symbolic link where a
-  ## missing or empty folder was asked for, a missing parent, or a leftover `.part`
-  ## (the tool does not delete it).
+  ## Uses `dir` as it is when both picture folders are there. Otherwise `dir` must not
+  ## exist: the corpus is fetched into `dir` with `.part` added and renamed when it is
+  ## whole. Raises IOError when anything else is at either path or the parent folder is
+  ## missing, and IOError or OSError when the fetch or the rename fails. A fetch that
+  ## ended early stays at the `.part` path.
   let
     place = dir.normalizedPath
     part = place & ".part"
-    refusal = "refusing to populate corpus folder containing existing data: " & place
-    ready = dirExists(place / InputDir) and dirExists(place / BaselineDir)
-  if not ready:
-    if symlinkExists(place):
-      raise newException(IOError, refusal)
+  if not (dirExists(place / InputDir) and dirExists(place / BaselineDir)):
+    if isTaken(place):
+      raise newException(
+        IOError,
+        "not a corpus folder: " & place & "; give a path that does not exist yet",
+      )
     if not dirExists(place.parentDir):
       raise newException(IOError, "corpus parent folder is missing: " & place.parentDir)
-    if dirExists(place):
-      for entry in walkDir(place, relative = true):
-        raise newException(IOError, refusal & " (" & entry.path & ")")
-    if symlinkExists(part) or dirExists(part) or fileExists(part):
-      raise newException(IOError, "delete the unfinished corpus folder: " & part)
+    if isTaken(part) or existsOrCreateDir(part):
+      raise newException(
+        IOError,
+        part & " is in the way; if it is an unfinished fetch of this tool, delete it; " &
+          "else choose another folder",
+      )
     fetchCorpus(part)
-    if dirExists(place):
-      removeDir(place)
-    moveDir(part, place)
+    if isTaken(place):
+      raise newException(
+        IOError, place & " appeared during the fetch; the fetched corpus is at " & part
+      )
+    # Not moveDir: where the system refuses the rename because a folder has appeared,
+    # its fallback on Windows copies into that folder. moveFile renames a folder too, and
+    # fails; at most an empty folder is replaced (POSIX).
+    moveFile(part, place)
