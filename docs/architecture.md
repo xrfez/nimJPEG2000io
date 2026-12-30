@@ -3,7 +3,8 @@
 How the code is laid out and why. Keep it true: change it in the same commit as the code.
 
 ## Modules
-- `src/nimJPEG2000io.nim` owns the public calls, reads files, and runs the stages below in order.
+- `src/nimJPEG2000io.nim` owns the public calls and runs the stages below in order.
+- `files.nim` opens a regular file and reads it whole, within the byte limit: a path and options in, the bytes and a status out.
 - `tables.nim` holds the probability states and coefficient contexts of the entropy decoder
   (T.800 Annexes C and D).
 - `mq.nim` decodes decisions from one bounded arithmetic segment with resettable contexts (T.800 Annex C). It restores the interval with a counted shift and refills the code register at byte boundaries.

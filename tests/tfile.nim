@@ -15,7 +15,7 @@ when defined(posix):
 import nimJPEG2000io
 from decoding import be, box
 from peeking import Signature, least, leastMemory
-import nimJPEG2000io as fileInternals {.all.}
+import nimJPEG2000io/files as fileInternals {.all.}
 
 const Fixtures = currentSourcePath().parentDir / "fixtures"
 
