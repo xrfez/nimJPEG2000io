@@ -10,9 +10,9 @@ type DisplayOutput* = object
   buffered: bool
 
 func displayChannels*(pixels: J2kPixels): int64 {.raises: [].} =
-  ## Bytes per display pixel, or zero for the stored format.
+  ## Bytes per display pixel, or zero for stored channels and codestream components.
   case pixels
-  of j2pStored: 0
+  of j2pStored, j2pComponents: 0
   of j2pRgb8: 3
   of j2pRgba8: 4
 
@@ -64,6 +64,7 @@ proc planOutput*(
 proc tellDisplay*(info: var J2kInfo, pixels: J2kPixels) {.raises: [].} =
   ## Replaces the layout after the request has passed the header checks.
   let count = int(pixels.displayChannels)
+  info.pixels = pixels
   info.storedChannels = info.outputChannels.len
   info.pixelStride = int64(count)
   if info.outputChannels.len != count:

@@ -10,7 +10,7 @@ For tasks and examples start at [index.md](index.md).
 ```nim fragment
 J2kImage = object
   width*, height*: int       ## Dimensions in pixels.
-  channels*: int ## Channels per pixel. RGB and RGBA use one byte per channel. For stored pixels, use
+  channels*: int ## Channels per pixel. RGB and RGBA use one byte per channel. For other layouts, use
                  ## `J2kResult.info.pixelStride` for the bytes per pixel and `outputChannels` for their layout.
   pixels*: seq[byte]         ## The output bytes, with no padding between rows.
 ```
@@ -50,11 +50,11 @@ proc decodeJ2k(decoder: var J2kDecoder; data: openArray[byte];
                dst: var openArray[byte]; options = J2kOptions()): J2kResult
 ```
 
-Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes, rows from top to bottom without padding, and in each pixel the channels as `J2kInfo.outputChannels` lists them. `options.pixels` selects stored samples, RGB, or straight RGBA. Display formats use one byte per channel. A longer `dst` is left as it is behind the picture, and a shorter one returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
+Decodes the picture in `data`, or what `options` ask of it, into `dst`: `outputSize` bytes, rows from top to bottom without padding, and in each pixel the channels as `J2kInfo.outputChannels` lists them. `options.pixels` selects stored channels, codestream components, RGB, or straight RGBA. Display formats use one byte per channel. A longer `dst` is left as it is behind the picture, and a shorter one returns `j2BufferTooSmall`, with `info` to tell the size that is needed.
 
 `written` is the size of the output, or 0 when `dst` was not touched. It is not 0 after `j2Ok`, unless the output is empty, and after `j2CutData`, `j2BadHeader`, `j2BadPacket` and `j2DamagedData` when a part of the picture could be read: a code-block that tells its damage keeps the bit-planes above it, and what is missing has zero coefficients, which gives blurred places, or the middle of the range where nothing is known. A tile cut right behind its header, with none of its data, gives one flat tone and `j2CutData`. A tile with its packet headers in its packets that were shortened within its own lengths gives what could be decoded, with `info.incomplete` set. One whose headers stand apart gives `j2CutData` when data end before the last wanted packet. The status still tells the first fault, if any.
 
-Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear in stored output. `gaps` locates these tiles, and RGB and RGBA clear every channel in those rectangles. If no tile of the request can be read, `written` is 0 and `dst` is untouched.
+Tiles are decoded one after the other, only those that hold pixels of the region, in the memory of the largest. Once one is written, `written` is the size of the output also after `j2Stopped` and `j2LimitReached`. Every tile that is missing, has invalid settings, or was not reached gives zero wherever its samples would appear in stored or component output. `gaps` locates these tiles, and RGB and RGBA clear every channel there. If no tile of the request can be read, `written` is 0 and `dst` is untouched.
 
 `info` and `status` are those of `peekJ2k` with the same options, except for what only a decode finds out: shortened tiles, faults in the packets and the code-blocks, a limit reached or a stop on the way, and a short `dst`. A limit or a stop is told also for a file that a peek calls cut or damaged.
 
@@ -110,9 +110,9 @@ Raises nothing.
 func outputSize(info: J2kInfo; options = J2kOptions()): int
 ```
 
-Returns the bytes that a decode with `options` writes: rows from top to bottom without padding, three bytes per RGB pixel, four per RGBA pixel, or `info.pixelStride` per stored pixel. Without `atLeast`, the peek may have used a different region, reduction, format, callback or resource limits. With `atLeast`, use the info from a peek with the same `atLeast` and `region`. To size stored pixels from a successful RGB or RGBA peek, peek again with `j2pStored`. This call returns 0 when the stored layout is unavailable.
+Returns the bytes that a decode with `options` writes: rows from top to bottom without padding. Stored pixels need info with `pixels == j2pStored`. RGB and RGBA need info from a stored, RGB or RGBA layout. Components are sized from `info.components`. If the needed layout is unavailable, this call returns 0. Without `atLeast`, the peek may have used a different region, reduction, callback or resource limits. With `atLeast`, use the info from a peek with the same `atLeast` and `region`.
 
-Returns 0 when no pixels would come of it: the region or reduction is not valid for the picture or holds no pixel, a limit is negative, the picture passes `maxWidth`, `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives `j2LimitReached`), or the peek did not get as far as the channels. Even a refused picture can have a size. With explicit `reduce`, peek with the same options to check tiles or components with fewer levels than `info.mainLevels`.
+Returns 0 when no pixels would come of it: the region or reduction is not valid for the picture or holds no pixel, a limit is negative, the picture passes `maxWidth`, `maxHeight` or `maxSamples`, the size does not fit an `int` (where a peek gives `j2LimitReached`), or the peek could not read the required metadata. Even a refused picture can have a size. With explicit `reduce`, peek with the same options to check tiles or components with fewer levels than `info.mainLevels`.
 
 Raises nothing.
 
@@ -217,7 +217,10 @@ Limit used when maxWork is zero: 2^32 decoding work units, 64 for each sample of
 J2kPixels = enum
   j2pStored,                ## Keep the file's sample values, sizes and channel order.
   j2pRgb8,                  ## One byte each for red, green and blue, in that order.
-  j2pRgba8                   ## Red, green, blue and opacity, one byte each. Opacity 255 means solid.
+  j2pRgba8,                 ## Red, green, blue and opacity, one byte each. Opacity 255 means solid.
+  j2pComponents ## One channel per codestream component, in codestream order, without palette lookup,
+                ## component mapping or channel definitions. Palette indices keep their depth, sign and
+                ## value, even outside the palette's range.
 ```
 
 How the bytes in each output pixel are arranged.
@@ -226,7 +229,7 @@ How the bytes in each output pixel are arranged.
 
 ```nim fragment
 J2kOptions = object
-  pixels*: J2kPixels         ## Choose packed colour bytes for display or keep the file's samples (the default).
+  pixels*: J2kPixels         ## Choose stored channels (the default), packed colour for display, or codestream components.
   reduce*: int ## Highest resolution levels to skip. Each step halves width and height.
                ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
                ## Zero keeps the full resolution. A negative value, or one above the bound, is an
@@ -402,7 +405,7 @@ J2kOutputChannel = object
   xRepeat*, yRepeat*: int64 ## Pixels that one sample of this channel covers, across and down. Always 1 by 1 in RGB and
                             ## RGBA output, also where the file has fewer samples of a colour than pixels.
                             ## 
-                            ## In stored output (`j2pStored`) this is the spacing of the channel's
+                            ## For stored channels and codestream components this is the spacing of the channel's
                             ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
                             ## its own; else each sample is written unchanged to all its pixels. A sample stands
                             ## itself where the pixel's position on the output grid (`output.x` plus the column,
@@ -437,14 +440,16 @@ J2kInfo = object
   wrapper*: J2kWrapper       ## What stands around the codestream.
   colourSpaces*: seq[J2kColourSpace] ## The one colour that a JP2 reader goes by: the first that T.800 defines, or else the
                                      ## first number. In a JPX file any ICC profile counts as defined. Empty for a bare
-                                     ## codestream and for a file that names none.
+                                     ## codestream and for a file that names none. With a palette, this is the colour space of
+                                     ## its entries.
   channels*: seq[J2kChannel] ## RGB and RGBA output list red, green and blue as colours 1, 2 and 3, followed by
-                             ## straight opacity for the whole pixel in RGBA. Otherwise these are the file's definitions.
+                             ## straight opacity for the whole pixel in RGBA. Stored output lists the file's definitions.
                              ## Never empty once the main header and the channel boxes were read. With no
                              ## channel definition box in a JP2, one entry per channel: colour 1, 2, 3 in order
                              ## (T.800 I.5.3.6), as many as the colour space has where that is known, and
                              ## j2chUnspecified with association 65535 past them.
-                             ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
+                             ## Component output and a bare codestream give one unspecified entry per channel,
+                             ## with association 65535.
                              ## The entries are in no fixed order: `index` tells which channel each one is about.
   paletteEntries*: int64 ## Number of entries in the palette used by the stored channels, known once the main
                          ## header and channel mappings have been read. Zero before the headers are read that far,
@@ -455,11 +460,13 @@ J2kInfo = object
                    ## by 2 to the power of the reduction selected by `reduce` or `atLeast`, each bound rounded
                    ## up. An invalid request gives all zero, including when a tile has fewer levels than an
                    ## explicit `reduce`. If an earlier error prevents tile checks, `mainLevels` bounds `reduce`.
+  pixels*: J2kPixels ## The layout that `outputChannels` describe. This is the requested layout, or
+                     ## `j2pStored` when RGB or RGBA was refused.
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order. RGB and RGBA have unsigned, 8-bit
-                                         ## channels without repeats. Stored output and refused pictures describe the file's samples.
+                                         ## channels without repeats. The `pixels` field identifies the layout.
   pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
   storedChannels*: int64 ## Number of channels the file's own pixels have, when `outputChannels` and `pixelStride`
-                         ## describe RGB or RGBA in their place. Zero when these describe the file's own pixels.
+                         ## describe RGB or RGBA in their place. Zero for stored or component output.
   incomplete*: bool ## A tile being decoded ran out of packet bytes in its last part despite complete part
                     ## lengths, all its announced parts and an EOC. A tile whose packet headers stand apart is
                     ## not this case: data that end before its last wanted packet stay `j2CutData`. A damaged

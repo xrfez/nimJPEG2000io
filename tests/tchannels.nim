@@ -10,6 +10,7 @@
 ## the rule of one channel a colour in a JPX file, and the reset of the list. With a palette, a
 ## mapping, colours in another order or either sort of opacity refused again, the blocks below
 ## that have one fail at `sound`.
+## Continuing after a refused component source list fails at `componentListLimit`.
 
 import std/[assertions, os, sequtils, strutils]
 import nimJPEG2000io/[budget, channels, grid, jp2, types]
@@ -519,6 +520,15 @@ block limits:
     doAssert read(Boxes(), two, work = work).status == j2LimitReached, $work
   for memory in [0, 2 * SourceBytes - 1, DefaultMemory - 1]:
     doAssert read(Boxes(), two, memory = memory).status == j2LimitReached, $memory
+
+block componentListLimit:
+  # Continuing after the source list is refused would succeed with no definitions.
+  var
+    budget: Budget
+    channels: Channels
+  doAssert initBudget(2 * (SourceBytes + RowBytes), 1, 0, budget) == j2Ok
+  doAssert listComponentChannels(canvas(8, 8), budget, channels) == j2LimitReached,
+    "component list refusal stays"
 
 block claimsGivenBack:
   # What is left of the limit afterwards is all but the two lists that stay.

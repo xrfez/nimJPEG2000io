@@ -55,6 +55,10 @@ proc releaseMemory*(budget: var Budget, n: int64): J2kStatus {.raises: [].} =
     budget.used[costMemory] -= n
     result = j2Ok
 
+func memoryUsed*(budget: Budget): int64 {.inline, raises: [].} =
+  ## The bytes currently charged for live storage.
+  budget.used[costMemory]
+
 proc ask*(stop: StopAsked): J2kStatus {.raises: [].} =
   ## Asks once, and returns `j2Stopped` when the answer is true. Nil is not asked.
   if stop != nil and stop(): j2Stopped else: j2Ok

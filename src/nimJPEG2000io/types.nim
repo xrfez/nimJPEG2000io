@@ -66,11 +66,15 @@ type
     j2pStored ## Keep the file's sample values, sizes and channel order.
     j2pRgb8 ## One byte each for red, green and blue, in that order.
     j2pRgba8 ## Red, green, blue and opacity, one byte each. Opacity 255 means solid.
+    j2pComponents
+      ## One channel per codestream component, in codestream order, without palette lookup,
+      ## component mapping or channel definitions. Palette indices keep their depth, sign and
+      ## value, even outside the palette's range.
 
   J2kOptions* = object
     ## Selects the region, resolution, pixel format and resource limits for an operation.
     pixels*: J2kPixels
-      ## Choose packed colour bytes for display or keep the file's samples (the default).
+      ## Choose stored channels (the default), packed colour for display, or codestream components.
     reduce*: int
       ## Highest resolution levels to skip. Each step halves width and height.
       ## The bound is mainLevels unless a component of a tile that the request touches has fewer.
@@ -230,7 +234,7 @@ type
       ## Pixels that one sample of this channel covers, across and down. Always 1 by 1 in RGB and
       ## RGBA output, also where the file has fewer samples of a colour than pixels.
       ##
-      ## In stored output (`j2pStored`) this is the spacing of the channel's
+      ## For stored channels and codestream components this is the spacing of the channel's
       ## component divided by `J2kInfo.pixelSpacing`. 1 by 1 when every pixel has a sample of
       ## its own; else each sample is written unchanged to all its pixels. A sample stands
       ## itself where the pixel's position on the output grid (`output.x` plus the column,
@@ -264,15 +268,17 @@ type
     colourSpaces*: seq[J2kColourSpace]
       ## The one colour that a JP2 reader goes by: the first that T.800 defines, or else the
       ## first number. In a JPX file any ICC profile counts as defined. Empty for a bare
-      ## codestream and for a file that names none.
+      ## codestream and for a file that names none. With a palette, this is the colour space of
+      ## its entries.
     channels*: seq[J2kChannel]
       ## RGB and RGBA output list red, green and blue as colours 1, 2 and 3, followed by
-      ## straight opacity for the whole pixel in RGBA. Otherwise these are the file's definitions.
+      ## straight opacity for the whole pixel in RGBA. Stored output lists the file's definitions.
       ## Never empty once the main header and the channel boxes were read. With no
       ## channel definition box in a JP2, one entry per channel: colour 1, 2, 3 in order
       ## (T.800 I.5.3.6), as many as the colour space has where that is known, and
       ## j2chUnspecified with association 65535 past them.
-      ## For a bare codestream, one entry per channel, of kind j2chUnspecified.
+      ## Component output and a bare codestream give one unspecified entry per channel,
+      ## with association 65535.
       ## The entries are in no fixed order: `index` tells which channel each one is about.
     paletteEntries*: int64
       ## Number of entries in the palette used by the stored channels, known once the main
@@ -285,14 +291,17 @@ type
       ## by 2 to the power of the reduction selected by `reduce` or `atLeast`, each bound rounded
       ## up. An invalid request gives all zero, including when a tile has fewer levels than an
       ## explicit `reduce`. If an earlier error prevents tile checks, `mainLevels` bounds `reduce`.
+    pixels*: J2kPixels
+      ## The layout that `outputChannels` describe. This is the requested layout, or
+      ## `j2pStored` when RGB or RGBA was refused.
     outputChannels*: seq[J2kOutputChannel]
       ## One record per output channel, in output order. RGB and RGBA have unsigned, 8-bit
-      ## channels without repeats. Stored output and refused pictures describe the file's samples.
+      ## channels without repeats. The `pixels` field identifies the layout.
     pixelStride*: int64
       ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
     storedChannels*: int64
       ## Number of channels the file's own pixels have, when `outputChannels` and `pixelStride`
-      ## describe RGB or RGBA in their place. Zero when these describe the file's own pixels.
+      ## describe RGB or RGBA in their place. Zero for stored or component output.
     incomplete*: bool
       ## A tile being decoded ran out of packet bytes in its last part despite complete part
       ## lengths, all its announced parts and an EOC. A tile whose packet headers stand apart is
@@ -371,17 +380,22 @@ func `$`*(info: J2kInfo): string {.raises: [].} =
   let channels =
     if count == 0:
       "unknown channels"
-    elif info.storedChannels > 0:
-      (if count == 4: "RGBA" else: "RGB") & " of 8 bits"
     else:
-      let depth = info.outputChannels[0].depth
-      let unit = if count == 1: " channel of " else: " channels of "
-      let bits =
-        if info.outputChannels.allIt(it.depth == depth):
-          $depth & (if depth == 1: " bit" else: " bits")
-        else:
-          "mixed depths"
-      $count & unit & bits
+      case info.pixels
+      of j2pRgb8:
+        "RGB of 8 bits"
+      of j2pRgba8:
+        "RGBA of 8 bits"
+      of j2pStored, j2pComponents:
+        let depth = info.outputChannels[0].depth
+        let unit = if info.pixels == j2pComponents: " component" else: " channel"
+        let plural = if count == 1: "" else: "s"
+        let bits =
+          if info.outputChannels.allIt(it.depth == depth):
+            $depth & (if depth == 1: " bit" else: " bits")
+          else:
+            "mixed depths"
+        $count & unit & plural & " of " & bits
   let colour =
     if info.colourSpaces.len == 0:
       j2cUnknown
@@ -396,7 +410,10 @@ func `$`*(info: J2kInfo): string {.raises: [].} =
     of j2cIcc: "ICC profile"
   # sRGB, a profile's colours and unknown ones are passed on, so they still describe the pixels.
   let origin =
-    if info.storedChannels > 0 and colour in {j2cGrey, j2cSycc}: "from " else: ""
+    if info.pixels in {j2pRgb8, j2pRgba8} and colour in {j2cGrey, j2cSycc}:
+      "from "
+    else:
+      ""
   result = wrapper & ", " & size & ", " & channels & ", " & origin & name
 
 func limitInForce*(value, defaultLimit: int64): int64 {.inline, raises: [].} =
