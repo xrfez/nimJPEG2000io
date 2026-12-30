@@ -31,6 +31,7 @@ proc decoded(
 ): J2kStatus =
   var feature: J2kFeature
   var incomplete: bool
+  var last: int64
   doAssert picture.check.isAccepted # And no tile is bad, which the `{}` below says.
   dst = newSeq[byte](picture.format.totalBytes)
   result = work.decodeTiles(
@@ -47,6 +48,7 @@ proc decoded(
     dst,
     emitted,
     incomplete,
+    last,
     feature,
   )
 
@@ -231,6 +233,7 @@ proc onlyPlanesAreHeld() =
     dst = newSeq[byte](whole.format.totalBytes)
     emitted: bool
     incomplete: bool
+    last: int64
     budget = budgetOf()
     feature: J2kFeature
 
@@ -249,6 +252,7 @@ proc onlyPlanesAreHeld() =
       dst,
       emitted,
       incomplete,
+      last,
       feature,
     )
     doAssert emitted

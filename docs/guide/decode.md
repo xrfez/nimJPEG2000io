@@ -8,13 +8,18 @@ fourth byte of straight opacity. The rows are tightly packed, from top to bottom
 ```nim
 import nimJPEG2000io
 
-let file = readFile("photo.jp2")
+let data = readFile("photo.jp2")
 let options = J2kOptions(pixels: j2pRgba8)
-template data: untyped = file.toOpenArrayByte(0, file.high)
-let peek = peekJ2k(data, options)
+let peek = peekJ2k(data.toOpenArrayByte(0, data.high), options) # reads the headers only
+
 var pixels = newSeq[byte](outputSize(peek.info, options))
-let picture = decodeJ2k(data, pixels, options)
-if picture.written == 0: quit picture.describe
+let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels, options)
+if picture.written == 0:
+  quit picture.describe # no picture
+if not picture.ok:
+  echo "Only part of the picture: ", picture.describe
+elif picture.info.incomplete:
+  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
 ```
 
 Grey becomes three equal colour bytes. Signed and wider samples are scaled to 0 through 255,
@@ -28,7 +33,8 @@ stored with premultiplied opacity. RGB drops opacity and keeps the colour values
 stored opacity. If some tiles were decoded, a missing tile is black in RGB and transparent
 black in RGBA. Check `picture.ok` and `picture.info.incomplete` to decide how to show the result.
 
-An already packed 8-bit RGB picture can go directly into the caller's buffer. Conversion uses
+With `j2pRgb8`, a picture stored as red, green and blue of 8 bits goes directly into the caller's
+buffer, with or without an ICC profile. Any other picture is converted, which uses
 a separate buffer for the stored pixels in the requested region and size. It counts toward
 `maxBytes`, including during a peek. `maxSamples` must cover both the stored and display layouts.
 

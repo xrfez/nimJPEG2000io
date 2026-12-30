@@ -2,6 +2,7 @@
 ## With display planning bypassed, the grey fixture reports one stored channel.
 ## The missing-tile and stop checks fail if zero stored bytes are converted as ordinary samples.
 ## The spaced RGB fixture fails if packed RGB bypasses clearing missing tiles.
+## The profile's memory fails if its values are converted by way of a second buffer.
 ## Refusals, sample and memory bounds, and output sizing fail when their checks are bypassed.
 
 import std/[assertions, sequtils, strutils]
@@ -86,6 +87,8 @@ func displayReference(
 proc checkLayout(info, stored: J2kInfo, count: int) =
   doAssert info.pixelStride == count and info.outputChannels.len == count and
     info.channels.len == count, "peek must describe packed display rows"
+  doAssert stored.storedChannels == 0 and
+    info.storedChannels == stored.outputChannels.len, "the file's own channel count"
   for i, sample in info.outputChannels:
     doAssert sample ==
       J2kOutputChannel(offset: i, depth: 8, bytes: 1, xRepeat: 1, yRepeat: 1),
@@ -157,18 +160,25 @@ proc fixtures() =
     Picture(name: "rgb53tiles.jp2", order: [0, 1, 2], alpha: -1), 1, region
   )
 
+proc leastBytes(data: seq[byte], pixels: J2kPixels, forDecode: bool): int64 =
+  least(
+    proc(memory: int64): bool =
+      let options = J2kOptions(pixels: pixels, maxBytes: memory)
+      if forDecode:
+        data.decode(options).r.ok
+      else:
+        peekJ2k(data, options).ok
+  )
+
 proc refusals() =
   let source = fixture("rgb53.jp2").toText.codestream
   let profile = wrapped(source, 61, 43, "\x02\x00\x00" & repeat('\0', 16) & "RGB ")
   let profiled = profile.decode(J2kOptions(pixels: j2pRgb8))
   doAssert profiled.r.ok and profiled.r.info.colourSpaces[0].kind == j2cIcc and
     profiled.pixels == reference("rgb53.jp2", 0).sampleBytes, "RGB profile is reported"
-  let storedMemory = least(
-    proc(bytes: int64): bool =
-      peekJ2k(profile, J2kOptions(maxBytes: bytes)).ok
-  )
-  doAssert peekJ2k(profile, J2kOptions(pixels: j2pRgb8, maxBytes: storedMemory)).status ==
-    j2LimitReached, "only plain RGB can bypass display conversion"
+  for forDecode in [false, true]:
+    doAssert profile.leastBytes(j2pRgb8, forDecode) ==
+      profile.leastBytes(j2pStored, forDecode), "RGB with a profile needs no scratch"
   for signature in ["CMYK", "Lab "]:
     let
       data = wrapped(source, 61, 43, "\x02\x00\x00" & repeat('\0', 16) & signature)
@@ -265,24 +275,14 @@ proc missingSpacedRgb() =
 proc memoryLimits() =
   let data = fixture("rgb53lrcp.jp2")
   var decoder: J2kDecoder
-  for mode in [false, true]:
-    let forDecode = mode
-    proc minimum(pixels: J2kPixels): int64 =
-      least(
-        proc(memory: int64): bool =
-          let options = J2kOptions(pixels: pixels, maxBytes: memory)
-          if forDecode:
-            data.decode(options).r.ok
-          else:
-            peekJ2k(data, options).ok
-      )
-
+  for forDecode in [false, true]:
     let
-      stored = minimum(j2pStored)
-      rgba = minimum(j2pRgba8)
+      stored = data.leastBytes(j2pStored, forDecode)
+      rgba = data.leastBytes(j2pRgba8, forDecode)
       options = J2kOptions(pixels: j2pRgba8, maxBytes: rgba)
       bytes = 61 * 43 * 4
-    doAssert minimum(j2pRgb8) == stored, "packed RGB should need no scratch"
+    doAssert data.leastBytes(j2pRgb8, forDecode) == stored,
+      "packed RGB should need no scratch"
     doAssert rgba - stored == 61 * 43 * 3 + sizeof(J2kChannel) + sizeof(
       J2kOutputChannel
     ), "workspace includes the stored buffer and one more channel"
@@ -325,6 +325,11 @@ proc sampleLimitsAndSize() =
       J2kOptions(pixels: j2pRgba8, reduce: 1, region: J2kRect(width: 10, height: 12))
   doAssert outputSize(rgb.info, other) == 5 * 6 * 4,
     "different format, region and reduction"
+  let
+    grey = peekJ2k(fixture("grey53.jp2"), J2kOptions(pixels: j2pRgba8))
+    size = grey.info.output.width * grey.info.output.height * 3
+  doAssert outputSize(grey.info, J2kOptions(pixels: j2pRgb8, maxSamples: size)) == size,
+    "the channels of another display format do not count"
   let noChannels =
     J2kInfo(image: J2kRect(width: 20, height: 20), pixelSpacing: 1, mainLevels: 1)
   doAssert outputSize(noChannels, other) == 0, "unread channels give no display size"

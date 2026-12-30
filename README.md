@@ -27,15 +27,21 @@ Nim 2.4.2 or newer.
 ```nim
 import nimJPEG2000io
 
-let file = readFile("photo.jp2")
+let data = readFile("photo.jp2")
 let options = J2kOptions(pixels: j2pRgb8)
-template data: untyped = file.toOpenArrayByte(0, file.high)
-var pixels = newSeq[byte](outputSize(peekJ2k(data, options).info, options))
-let picture = decodeJ2k(data, pixels, options)
-if picture.written == 0: quit picture.describe
-if not picture.ok: echo picture.describe
-if picture.info.incomplete: echo "The file is missing some detail"
-echo picture.info.output.width, " x ", picture.info.output.height
+let peek = peekJ2k(data.toOpenArrayByte(0, data.high), options) # reads the headers only
+
+var pixels = newSeq[byte](outputSize(peek.info, options))
+let picture = decodeJ2k(data.toOpenArrayByte(0, data.high), pixels, options)
+if picture.written == 0:
+  quit picture.describe # no picture
+if not picture.ok:
+  echo "Only part of the picture: ", picture.describe
+elif picture.info.incomplete:
+  echo "The whole picture, but less sharp: the file was made smaller by leaving detail out"
+
+let size = picture.info.output
+echo size.width, " x ", size.height
 # tests/fixtures/rgb53.jp2 as photo.jp2: 61 x 43
 ```
 

@@ -1,11 +1,9 @@
 ## Plans the display layout and converts the assembled stored rows.
 
-from std/importutils import privateAccess
 import
   ./[
     budget, channels, coding, decode, display, grid, layout, parts, pixels, tile, types
   ]
-from ./decode {.all.} import decodeTile, goOn
 
 type DisplayOutput* = object
   ## The layout and scratch storage needed after decoding a request.
@@ -19,16 +17,6 @@ func displayChannels*(pixels: J2kPixels): int64 {.raises: [].} =
   of j2pStored: 0
   of j2pRgb8: 3
   of j2pRgba8: 4
-
-func storedChannels*(info: J2kInfo): int64 {.raises: [].} =
-  ## Samples per pixel in the stored layout, as used by the sample limit.
-  privateAccess(J2kInfo)
-  if info.storedChannelCount > 0: info.storedChannelCount else: info.outputChannels.len
-
-func hasDisplayLayout*(info: J2kInfo): bool {.raises: [].} =
-  ## Whether the stored layout was replaced by the requested display layout.
-  privateAccess(J2kInfo)
-  info.storedChannelCount > 0
 
 func displayBytes*(
     width, height, channels: int64, bytes: var int64
@@ -63,7 +51,7 @@ proc planOutput*(
     let extra = max(0'i64, count - int64(stored.channels.len))
     result = budget.charge(costOutputSamples, output.bytes div count * extra)
   if result == j2Ok:
-    output.buffered = not output.conversion.directRgb(info)
+    output.buffered = not output.conversion.directRgb
     let lists =
       max(0'i64, count - int64(info.outputChannels.len)) * sizeof(J2kOutputChannel) +
       max(0'i64, count - int64(info.channels.len)) * sizeof(J2kChannel)
@@ -75,9 +63,8 @@ proc planOutput*(
 
 proc tellDisplay*(info: var J2kInfo, pixels: J2kPixels) {.raises: [].} =
   ## Replaces the layout after the request has passed the header checks.
-  privateAccess(J2kInfo)
   let count = int(pixels.displayChannels)
-  info.storedChannelCount = info.outputChannels.len
+  info.storedChannels = info.outputChannels.len
   info.pixelStride = int64(count)
   if info.outputChannels.len != count:
     info.outputChannels = @[]
@@ -151,32 +138,24 @@ proc decodeDisplay*(
     incomplete: var bool,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
-  ## Uses the same tile decoder as stored output, keeping the last tile that finished.
+  ## Decodes as `decodeTiles` does, and leaves the display pixels in `dst`.
   ## Separate channels can repeat samples across tile boundaries, so conversion waits for all
   ## the stored rows. Clear missing rectangles after assembling the output. Even packed RGB
   ## can have samples repeated across the boundary of a missing tile.
   var
     src: seq[byte] = @[]
-    fault = j2Ok
-    last = -1'i64
-  template decodeInto(buffer: untyped) =
-    for tile in plan.touched:
-      if uint16(tile) notin badTiles:
-        result = fault.goOn work.decodeTile(
-          data, canvas, styles, index, plan, stored, channels, tile, stop, budget,
-          buffer, emitted, incomplete, feature,
-        )
-        if result != j2Ok:
-          break
-        last = tile
-    if result == j2Ok:
-      result = fault
-
+    last: int64
   if output.buffered:
     src = newSeqUninit[byte](int(stored.totalBytes))
-    decodeInto(src)
+    result = work.decodeTiles(
+      data, canvas, styles, index, plan, stored, channels, badTiles, stop, budget, src,
+      emitted, incomplete, last, feature,
+    )
   else:
-    decodeInto(dst)
+    result = work.decodeTiles(
+      data, canvas, styles, index, plan, stored, channels, badTiles, stop, budget, dst,
+      emitted, incomplete, last, feature,
+    )
   if emitted:
     let rowBytes = output.bytes div stored.height
     if output.buffered:

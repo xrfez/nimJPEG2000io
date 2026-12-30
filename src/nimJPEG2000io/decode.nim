@@ -314,6 +314,7 @@ proc decodeTiles*(
     dst: var openArray[byte],
     emitted: var bool,
     incomplete: var bool,
+    last: var int64,
     feature: var J2kFeature,
 ): J2kStatus {.raises: [].} =
   ## Decodes the tiles that the request touches, one after the other in raster order, and writes
@@ -329,6 +330,8 @@ proc decodeTiles*(
   ## coefficients, and one whose bytes end early or are damaged has what `decodeBlock` says. Any
   ## failure outside `TileFaults` ends the decode at once and is returned in place of a fault.
   ## `incomplete` is set if packets in a tile end early at a boundary allowed by T.800 B.11.
+  ## `last` is the last tile that was finished, one without `usableParts` included, or -1 when
+  ## none was. No tile behind it was written.
   ##
   ## `stop` is asked in each tile while its packets are read, as `readPackets` tells, before each
   ## code-block, before the wavelet of each component and before the pixels are written, and not
@@ -340,6 +343,7 @@ proc decodeTiles*(
   var fault = j2Ok
   emitted = false
   incomplete = false
+  last = -1
   result = j2Ok
   for tile in plan.touched:
     if uint16(tile) notin badTiles:
@@ -349,4 +353,5 @@ proc decodeTiles*(
       )
       if result != j2Ok:
         return
+      last = tile
   result = fault

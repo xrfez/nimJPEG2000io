@@ -178,10 +178,10 @@ proc planDisplay*(
       feature = j2fUnspecified
       result = j2Ok
 
-func directRgb*(plan: DisplayPlan, info: J2kInfo): bool {.raises: [].} =
-  ## The stored bytes already give the requested RGB without applying a colour profile.
-  plan.kernel == dkRgb8 and
-    (info.colourSpaces.len == 0 or info.colourSpaces[0].kind == j2cSrgb)
+func directRgb*(plan: DisplayPlan): bool {.raises: [].} =
+  ## Whether the stored bytes already are the requested RGB, as nothing would change them. The
+  ## values of an RGB profile are taken as they are.
+  plan.kernel == dkRgb8
 
 func code(src: openArray[byte], pixel: int, s: DisplaySample): int64 {.inline.} =
   let at = pixel + s.offset

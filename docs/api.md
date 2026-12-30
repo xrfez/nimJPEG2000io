@@ -400,6 +400,8 @@ J2kInfo = object
   outputChannels*: seq[J2kOutputChannel] ## One record per output channel, in output order. RGB and RGBA have unsigned, 8-bit
                                          ## channels without repeats. Stored output and refused pictures describe the file's samples.
   pixelStride*: int64        ## Bytes per interleaved pixel. Rows are tightly packed. Zero when `outputChannels` is empty.
+  storedChannels*: int64 ## Number of channels the file's own pixels have, when `outputChannels` and `pixelStride`
+                         ## describe RGB or RGBA in their place. Zero when these describe the file's own pixels.
   incomplete*: bool ## A tile being decoded ran out of packet bytes in its last part despite complete part
                     ## lengths, all its announced parts and an EOC. A damaged packet header that makes packets
                     ## overrun the last part can look the same as a shortened tile. A peek reads no packets,

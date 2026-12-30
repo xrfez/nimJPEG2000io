@@ -298,6 +298,7 @@ proc decodePrepared(
     var
       emitted = false
       incomplete = false
+      last: int64 # Only the display conversion needs it.
       feature = j2fUnspecified
     let status =
       if options.pixels != j2pStored:
@@ -310,7 +311,7 @@ proc decodePrepared(
         work.decodeTiles(
           data, made.canvas, made.styles, made.index, made.plan, made.format,
           made.channels, made.badTiles, options.stop, made.budget, dst, emitted,
-          incomplete, feature,
+          incomplete, last, feature,
         )
     if status in TileFaults:
       # What the headers told comes first.
@@ -429,12 +430,13 @@ func outputSize*(info: J2kInfo, options = J2kOptions()): int {.raises: [].} =
         width = request.output.x1 - request.output.x0
         height = request.output.y1 - request.output.y0
         count = options.pixels.displayChannels
+        stored =
+          if info.storedChannels == 0: info.outputChannels.len else: info.storedChannels
       var bytes: int64
       status = displayBytes(width, height, count, bytes)
-      if status == j2Ok and
-          bytes div count <= limits.maxSamples div max(count, info.storedChannels):
+      if status == j2Ok and bytes div count <= limits.maxSamples div max(count, stored):
         result = int(bytes)
-  elif status == j2Ok and not info.hasDisplayLayout:
+  elif status == j2Ok and info.storedChannels == 0:
     var sources = newSeqOfCap[ChannelSource](info.outputChannels.len)
     for channel in info.outputChannels:
       sources.add ChannelSource(
