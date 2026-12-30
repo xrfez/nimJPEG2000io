@@ -15,7 +15,8 @@
 ## `all seeds done`. Seen to fail with the output reset removed: a silent failure shows compiler output.
 ## Seen to fail in fpackets with each of these: `apart-sop-divided` compared with its parts joined,
 ## headers that stand apart not told to the reader, one bit alone choosing them, and a changed byte
-## in each seed of parts, of layers and of a stop. In fcalls with `pixels` not set.
+## in each seed of parts, of layers and of a stop. In fcalls with `pixels` not set, and with
+## `rgb-pixels` given 24 zero bytes in front, so byte 20 stayed clear.
 
 import std/[algorithm, assertions, monotimes, os, osproc, sequtils, strutils, times]
 
@@ -29,11 +30,12 @@ const
     ## In a target's folder: each seed's path, before it runs.
   DoneMark = "all seeds done" ## The driver's last line, after the last seed.
   CallsZeros = 24
-    ## Zero bytes before each seed of fcalls: its default options, as its header tells.
+    ## Zero bytes before each seed of fcalls but `rgb-pixels`, which already holds its options.
   Driver = """
 ## Does for one target what libFuzzer does: calls its initialize, then gives it each file.
-## The first argument is the count of zero bytes to put before each file, the second the progress
-## file: the path of each file goes there, flushed, before the file runs, and `$2` after the last.
+## The first argument is the count of zero bytes to put before each file but one named rgb-pixels,
+## which already holds them. The second is the progress file: the path of each file goes there,
+## flushed, before the file runs, and `$2` after the last.
 import std/[strutils, syncio]
 import $1
 
@@ -58,7 +60,9 @@ proc main(argc: cint, argv: cstringArray): cint {.cdecl, exportc: "main", raises
       # Flushed: a program that is killed leaves the name of the seed it was on.
       progress.writeLine path
       progress.flushFile
-      var input = newString(parseInt($$argv[1])) & readFile(path)
+      var input = readFile(path)
+      if not path.endsWith("rgb-pixels"):
+        input = newString(parseInt($$argv[1])) & input
       discard testOneInput(
         cast[ptr UncheckedArray[byte]](cstring(input)), csize_t(input.len)
       )

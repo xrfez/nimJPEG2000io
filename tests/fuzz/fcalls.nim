@@ -10,7 +10,8 @@
 ##     --passL:-fsanitize=fuzzer,address,undefined tests/fuzz/fcalls.nim
 ##   mkdir corpus
 ##   for f in tests/fixtures/*.j[p2]* tests/fuzz/seeds/fcalls/*; do
-##     (head -c 24 /dev/zero; cat "$f") > corpus/$(basename "$f")
+##     if [ "$(basename "$f")" = rgb-pixels ]; then cp "$f" corpus/
+##     else (head -c 24 /dev/zero; cat "$f") > corpus/$(basename "$f"); fi
 ##   done
 ##   bin/fcalls -max_len=4096 -max_total_time=60 corpus
 ## A release build keeps every check on, and runs many times as many inputs as a debug one.
@@ -18,7 +19,8 @@
 ## seeds/fcalls are what none of the reference pictures is: one with a colour profile, a JPX
 ## file that is refused for a box behind its codestream, with another height in its ihdr box than
 ## in SIZ, and `comment-overrun`, a JP2 file of four tiles whose main header has bytes behind its
-## comment that are no marker.
+## comment that are no marker. `rgb-pixels` already holds its 24 option bytes, with bits 1 and 2 of
+## byte 20 set, and a one-pixel greyscale picture behind them: copy it as it is.
 
 import nimJPEG2000io
 
@@ -76,7 +78,9 @@ proc initialize(
     argc: ptr cint, argv: ptr ptr cstring
 ): cint {.cdecl, exportc: "LLVMFuzzerInitialize", raises: [].} =
   nimMain()
-  # No seed sets the pixels, so what byte 20 gives is asked here.
+  # What byte 20 gives. `rgb-pixels` sets it too, and is not given 24 zero bytes in front.
+  const rgb = staticRead("seeds/fcalls/rgb-pixels")
+  doAssert rgb.len > 20 and (int(rgb[20]) shr 1 and 3) == 1
   var options: array[OptionBytes, byte]
   for code, pixels in [j2pStored, j2pRgb8, j2pRgba8, j2pStored]:
     options[20] = byte(code shl 1)

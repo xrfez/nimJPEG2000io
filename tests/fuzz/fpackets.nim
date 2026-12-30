@@ -34,7 +34,9 @@
 ## grey53roiwholecomponent, with the shift of its RGN. `apart` holds the first tile of grey53ppt,
 ## its headers apart; `apart-headers-end` lacks the last 8 bytes of these headers, and
 ## `apart-data-end` the last 100 of the data. `apart-sop-divided` is two empty packets whose
-## headers stand apart, in two parts that divide the SOP in front of the first.
+## headers stand apart, in two parts that divide the SOP in front of the first: a span that ends
+## inside that marker is `j2CutData`. An FF that ends a part, with 91 in the next, is left unread
+## and is not compared with the parts joined.
 ## What each named seed is named for is asserted at the start.
 ## From an empty corpus hardly an input reaches a block.
 ##
@@ -289,18 +291,19 @@ func divisionOf(data: openArray[byte]): Division {.raises: [].} =
       0
   result.spans = data.partsOf(head, int(data[15] shr 1) and 3, int64(data.len) + past)
 
-func dividesSop(
-    data: openArray[byte], components: openArray[TileComponent], spans: openArray[Span]
-): bool {.raises: [].} =
-  ## Whether a part may start inside an SOP in front of a body alone: FF 91 stands up to five
-  ## bytes before it. Such a marker is read over only where the parts are joined.
+func sopUnread(data: openArray[byte], spans: openArray[Span]): bool {.raises: [].} =
+  ## Whether a part ends on FF and the next begins with 91. `skipSop` leaves that FF unread, so
+  ## the parts joined can take the marker and stop later. A cut further into the marker is
+  ## `j2CutData` and is not compared.
   result = false
-  if data.headersApart and components.len > 0 and components[0].style.packets.sop:
-    for i in 1 .. spans.high:
-      let start = int(spans[i].offset)
-      for at in max(start - 5, 0) ..< min(start, data.len - 1):
-        if data[at] == 0xFF and data[at + 1] == 0x91:
-          result = true
+  for i in 1 .. spans.high:
+    let
+      start = int(spans[i].offset)
+      prev = spans[i - 1]
+    if spans[i].len > 0 and prev.len > 0 and prev.offset + prev.len == int64(start) and
+        start > 0 and start < data.len and data[start - 1] == 0xFF and
+        data[start] == 0x91:
+      result = true
 
 func isWithinOne(part: Span, spans: openArray[Span]): bool {.raises: [].} =
   result = false
@@ -403,6 +406,30 @@ proc checkHeld(
     doAssert budget.charge(costMemory, rest) == j2Ok
     doAssert budget.releaseMemory(rest) == j2Ok
 
+proc checkSuccess(
+    data: openArray[byte],
+    spans: openArray[Span],
+    components: openArray[TileComponent],
+    changes: openArray[OrderChange],
+    memory, work: int64,
+    blocks: TileBlocks,
+    past: PacketPlace,
+    headers: openArray[byte],
+    headerBytes: int,
+    budget: var Budget,
+    again: bool,
+    ended: int64,
+    count: int,
+) {.raises: [].} =
+  ## A reading that succeeded: the same as the first, or the parts joined, and within its memory.
+  if again:
+    doAssert past.offset == ended and blocks.list.len == count, "Read again as before"
+  elif spans.len > 1 and not data.sopUnread(spans):
+    checkInOnePart(
+      data, spans, components, changes, memory, work, blocks, past, headers
+    )
+  checkHeld(components, changes, headerBytes, memory - blocks.spans.charged, budget)
+
 type Outcome = object ## What the last reading of an input gave.
   first: J2kStatus ## That of the first reading, which has all of the work.
   status: J2kStatus
@@ -474,31 +501,25 @@ proc fuzz(data: openArray[byte]): Outcome {.raises: [].} =
         doAssert status != j2Ok and blocks.list.len == 0
       check(spans, components, blocks)
       if status == j2Ok:
-        if first >= 0:
-          doAssert past.offset == first and blocks.list.len == count,
-            "Read again as before"
-        elif spans.len > 1 and not data.dividesSop(components, spans):
-          checkInOnePart(
-            data,
-            spans,
-            components,
-            styles.changesOf(0),
-            memory,
-            work,
-            blocks,
-            past,
-            data.toOpenArray(headers.a, headers.b),
-          )
-        first = past.offset
-        count = blocks.list.len
         let headerBytes = if data.headersApart: headers.len else: division.body
-        checkHeld(
+        checkSuccess(
+          data,
+          spans,
           components,
           styles.changesOf(0),
+          memory,
+          work,
+          blocks,
+          past,
+          data.toOpenArray(headers.a, headers.b),
           headerBytes,
-          memory - blocks.spans.charged,
           budget,
+          first >= 0,
+          first,
+          count,
         )
+        first = past.offset
+        count = blocks.list.len
       if reading == 0:
         result.first = status
       result.status = status
@@ -521,7 +542,8 @@ type Seed = object ## A kept seed and what it is named for.
   status: J2kStatus
   noBytes: bool ## No block gets any.
   layers: int ## Where the name tells them.
-  parts: int ## Where there are several. One of them is empty.
+  parts: int ## Where there are several. Of three-layers, one is empty.
+  split: int ## Where a part boundary cuts an SOP, after this many of its bytes.
   blocks: int ## Code-blocks in each layer, where the name is about them.
   apart: tuple[headers, data: int] ## Lengths, where the headers stand apart.
 
@@ -553,6 +575,15 @@ const Seeds = [
   seed("apart", apart: (38, 961)),
   seed("apart-headers-end", status: j2CutData, apart: (30, 961)),
   seed("apart-data-end", status: j2CutData, apart: (38, 861)),
+  seed(
+    "apart-sop-divided",
+    status: j2CutData,
+    sop: true,
+    noBytes: true,
+    apart: (2, 7),
+    parts: 2,
+    split: 3,
+  ),
 ]
 
 proc check(seed: Seed) {.raises: [].} =
@@ -586,12 +617,17 @@ proc check(seed: Seed) {.raises: [].} =
   if data.headersApart:
     doAssert (division.headers.len, division.body) == seed.apart, seed.name
   doAssert division.spans.len == max(seed.parts, 1), seed.name
+  if seed.split > 0:
+    let start = int(division.spans[0].offset)
+    doAssert division.spans[0].len == int64(seed.split), seed.name
+    doAssert start + 1 < data.len and data[start] == 0xFF and data[start + 1] == 0x91,
+      seed.name
   let outcome = fuzz(data)
   doAssert outcome.first == seed.status, seed.name
   # After a stop the second reading has only the work that is left.
   doAssert outcome.status == seed.status or seed.status == j2Stopped, seed.name
   doAssert (outcome.bytes == 0) == seed.noBytes, seed.name
-  if seed.parts > 0:
+  if seed.parts > 0 and seed.layers > 0:
     # The packets of three-layers, divided. Read to the end, the last part is reached, so every
     # division lies between two packets; else one lies inside a packet.
     var joined: string
