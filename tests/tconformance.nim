@@ -1,6 +1,7 @@
 ## Exercises the offline corpus path with a repository fixture and PGX references.
 ## Seen to fail with PGX header and length checks, component grid alignment, tolerances,
 ## resolution reduction, decoder status and expected-pass checks removed.
+## Seen to fail with corpus ownership checks removed and the 149-row p0_14 limit restored.
 
 import std/[assertions, tempfiles]
 when defined(posix):
@@ -109,6 +110,100 @@ proc testComparison() =
   doAssertRaises ValueError:
     discard compare(pixels, info, 0, wrong, limit)
 
+proc testCompletedCorpus(nested, trace: string) =
+  let commit = run(
+    "git",
+    nested,
+    [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c",
+      "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Local checkout",
+    ],
+  )
+  doAssert commit.code == 0, commit.output
+  for packed in [false, true]:
+    if packed:
+      let pack = run("git", nested, ["pack-refs", "--all", "--prune"])
+      doAssert pack.code == 0, pack.output
+    removeFile(trace)
+    let completed = run(getAppFilename(), nested, ["."])
+    doAssert completed.code == 1 and
+      "refusing to populate corpus folder" in completed.output,
+      "repository with a checked-out commit was accepted"
+    doAssert not fileExists(trace), "Git ran in a refused folder"
+
+proc testCorpus(dir: string) =
+  let
+    executable = getAppFilename()
+    occupied = dir / "occupied"
+    repo = dir / "repo"
+    nested = repo / "nested"
+    trace = dir / "git.trace"
+  createDir(occupied)
+  writeFile(occupied / "keep", "user file")
+  createDir(repo)
+  let init = run("git", repo, ["init", "--initial-branch=unrelated"])
+  doAssert init.code == 0, init.output
+  let config = repo / ".git" / "config"
+  let head = repo / ".git" / "HEAD"
+  let original = (readFile(config), readFile(head))
+
+  putEnv("GIT_ALLOW_PROTOCOL", "file")
+  putEnv("GIT_TRACE", trace)
+  defer:
+    delEnv("GIT_TRACE")
+    delEnv("GIT_ALLOW_PROTOCOL")
+
+  let nonempty = run(executable, occupied, ["."])
+  doAssert readFile(occupied / "keep") == "user file" and
+    not dirExists(occupied / ".git"), "occupied folder changed"
+  doAssert nonempty.code == 1 and "refusing to populate corpus folder" in nonempty.output,
+    nonempty.output
+  let unrelated = run(executable, repo, ["."])
+  doAssert (readFile(config), readFile(head)) == original,
+    "unrelated repository changed"
+  doAssert unrelated.code == 1 and
+    "refusing to populate corpus folder" in unrelated.output, unrelated.output
+  doAssert not fileExists(trace), "Git ran in a refused folder"
+
+  createDir(nested)
+  when defined(posix):
+    createSymlink(nested, repo / "linked")
+    let linked = run(executable, repo, ["linked"])
+    doAssert linked.code == 1 and "refusing to populate corpus folder" in linked.output,
+      "symlink destination was accepted"
+    doAssert not fileExists(trace), "Git ran in a refused folder"
+
+  putEnv("GIT_COMMON_DIR", repo / ".git")
+  defer:
+    delEnv("GIT_COMMON_DIR")
+  for name in ["nested", "nested", "fresh"]:
+    let fetch = run(executable, repo, [name])
+    doAssert (readFile(config), readFile(head)) == original, "parent repository changed"
+    doAssert "git fetch failed" in fetch.output, fetch.output
+    doAssert fetch.code == 1 and
+      "https://github.com/uclouvain/openjpeg-data" in
+      readFile(repo / name / ".git" / "config"),
+      "nested folder did not start or resume its own fetch"
+  delEnv("GIT_COMMON_DIR")
+
+  testCompletedCorpus(nested, trace)
+
+proc testP014(dir: string) =
+  let
+    side = 49
+    pixels = newSeq[byte](side * side)
+    samples = newSeq[int](side * side)
+    channel = J2kOutputChannel(bytes: 1, depth: 8, xRepeat: 1, yRepeat: 1)
+    info = J2kInfo(
+      output: J2kRect(width: side, height: side),
+      pixelStride: 1,
+      outputChannels: @[channel, channel, channel],
+    )
+  for component in 0 .. 2:
+    writePgx(referencePath(dir, "p0_14", component, 0), side, side, 8, samples)
+  let judged = judge(dir, "p0_14", StreamNames.find("p0_14"), 0, pixels, info)
+  doAssert judged.code == 0, judged.status
+
 proc testTable(dir: string) =
   let input = dir / InputDir
   let baseline = dir / BaselineDir
@@ -194,6 +289,7 @@ proc testTable(dir: string) =
   let absent = run(executable, "", [dir / "missing" / "corpus"])
   doAssert absent.code == 1 and "corpus parent folder is missing" in absent.output,
     absent.output
+  testP014(dir)
 
 let args = commandLineParams()
 if args.len != 0:
@@ -215,6 +311,7 @@ try:
   testComparison()
   doAssertRaises IOError:
     discard outputBuffer(0)
+  testCorpus(dir)
   testTable(dir)
   when defined(linux):
     let sparse = dir / "oversized.j2k"

@@ -2,12 +2,14 @@
 ##
 ##   nim c -d:release -r tools/conformance.nim <folder>
 ##
-## Git populates an empty corpus folder. Each decode runs in its own process. Peak live
-## image buffers are bounded by 3 GiB of decoder workspace plus 256 MiB each for the stream,
-## output, and one reference. Git and process/allocator overhead are outside these bounds.
+## Git populates a missing or empty corpus folder and resumes its own unfinished fetch.
+## Each decode runs in its own process. Peak live image buffers are bounded by 3 GiB of
+## decoder workspace plus 256 MiB each for the stream, output, and one reference. Git and
+## process/allocator overhead are outside these bounds.
 
 import std/[algorithm, monotimes, os, osproc, streams, strutils, times]
 import nimJPEG2000io
+import ./conformance_corpus
 
 type
   Limits = tuple[width, height, peak: int64, mse: float64]
@@ -20,10 +22,6 @@ type
 const
   MaxBytes = 3'i64 shl 30
   BufferLimit = 256'i64 shl 20
-  CorpusUrl = "https://github.com/uclouvain/openjpeg-data"
-  CorpusCommit = "39524bd3a601d90ed8e0177559400d23945f96a9"
-  InputDir = "input" / "conformance"
-  BaselineDir = "baseline" / "conformance"
   StreamNames = [
     "p0_01", "p0_02", "p0_03", "p0_04", "p0_05", "p0_06", "p0_07", "p0_08", "p0_09",
     "p0_10", "p0_11", "p0_12", "p0_13", "p0_14", "p0_15", "p0_16", "p1_01", "p1_02",
@@ -32,58 +30,61 @@ const
   Expected = ["p0_01", "p0_09", "p0_10", "p0_14", "p0_16", "p1_04"]
   Tolerances = block:
     let components = [
-      ("p0_01", (128'i64, 128'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_02", (64'i64, 126'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_03", (256'i64, 256'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_04", (640'i64, 480'i64, 5'i64, 0.776)), # T.803 C.6
-      ("p0_04", (640'i64, 480'i64, 4'i64, 0.626)), # T.803 C.6
-      ("p0_04", (640'i64, 480'i64, 6'i64, 1.070)), # T.803 C.6
-      ("p0_05", (1024'i64, 1024'i64, 2'i64, 0.302)), # T.803 C.6
-      ("p0_05", (1024'i64, 1024'i64, 2'i64, 0.307)), # T.803 C.6
-      ("p0_05", (512'i64, 512'i64, 2'i64, 0.269)), # T.803 C.6
-      ("p0_05", (512'i64, 512'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_06", (513'i64, 129'i64, 635'i64, 11287.0)), # T.803 C.6
-      ("p0_06", (257'i64, 129'i64, 403'i64, 6124.0)), # T.803 C.6
-      ("p0_06", (513'i64, 65'i64, 378'i64, 3968.0)), # T.803 C.6
-      ("p0_06", (257'i64, 65'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_07", (2048'i64, 2048'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_07", (2048'i64, 2048'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_07", (2048'i64, 2048'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_08", (257'i64, 1536'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_08", (257'i64, 1536'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_08", (257'i64, 1536'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_09", (17'i64, 37'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_10", (64'i64, 64'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_10", (64'i64, 64'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_10", (64'i64, 64'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_11", (128'i64, 1'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_12", (3'i64, 5'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_14", (49'i64, 149'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_14", (49'i64, 49'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_14", (49'i64, 49'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_15", (256'i64, 256'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p0_16", (128'i64, 128'i64, 0'i64, 0.0)), # T.803 C.6
-      ("p1_01", (61'i64, 99'i64, 0'i64, 0.0)), # T.803 C.7
-      ("p1_02", (640'i64, 480'i64, 5'i64, 0.765)), # T.803 C.7
-      ("p1_02", (640'i64, 480'i64, 4'i64, 0.616)), # T.803 C.7
-      ("p1_02", (640'i64, 480'i64, 6'i64, 1.051)), # T.803 C.7
-      ("p1_03", (1024'i64, 1024'i64, 2'i64, 0.300)), # T.803 C.7
-      ("p1_03", (1024'i64, 1024'i64, 2'i64, 0.210)), # T.803 C.7
-      ("p1_03", (512'i64, 512'i64, 1'i64, 0.200)), # T.803 C.7
-      ("p1_03", (512'i64, 512'i64, 0'i64, 0.0)), # T.803 C.7
-      ("p1_04", (1024'i64, 1024'i64, 624'i64, 3080.0)), # T.803 C.7
-      ("p1_05", (512'i64, 512'i64, 40'i64, 8.458)), # T.803 C.7
-      ("p1_05", (512'i64, 512'i64, 40'i64, 9.716)), # T.803 C.7
-      ("p1_05", (512'i64, 512'i64, 40'i64, 10.154)), # T.803 C.7
-      ("p1_06", (12'i64, 12'i64, 2'i64, 0.600)), # T.803 C.7
-      ("p1_06", (12'i64, 12'i64, 2'i64, 0.600)), # T.803 C.7
-      ("p1_06", (12'i64, 12'i64, 2'i64, 0.600)), # T.803 C.7
-      ("p1_07", (2'i64, 12'i64, 0'i64, 0.0)), # T.803 C.7
-      ("p1_07", (8'i64, 12'i64, 0'i64, 0.0)), # T.803 C.7
+      # T.803 Table C.6
+      ("p0_01", (128'i64, 128'i64, 0'i64, 0.0)),
+      ("p0_02", (64'i64, 126'i64, 0'i64, 0.0)),
+      ("p0_03", (256'i64, 256'i64, 0'i64, 0.0)),
+      ("p0_04", (640'i64, 480'i64, 5'i64, 0.776)),
+      ("p0_04", (640'i64, 480'i64, 4'i64, 0.626)),
+      ("p0_04", (640'i64, 480'i64, 6'i64, 1.070)),
+      ("p0_05", (1024'i64, 1024'i64, 2'i64, 0.302)),
+      ("p0_05", (1024'i64, 1024'i64, 2'i64, 0.307)),
+      ("p0_05", (512'i64, 512'i64, 2'i64, 0.269)),
+      ("p0_05", (512'i64, 512'i64, 0'i64, 0.0)),
+      ("p0_06", (513'i64, 129'i64, 635'i64, 11287.0)),
+      ("p0_06", (257'i64, 129'i64, 403'i64, 6124.0)),
+      ("p0_06", (513'i64, 65'i64, 378'i64, 3968.0)),
+      ("p0_06", (257'i64, 65'i64, 0'i64, 0.0)),
+      ("p0_07", (2048'i64, 2048'i64, 0'i64, 0.0)),
+      ("p0_07", (2048'i64, 2048'i64, 0'i64, 0.0)),
+      ("p0_07", (2048'i64, 2048'i64, 0'i64, 0.0)),
+      ("p0_08", (257'i64, 1536'i64, 0'i64, 0.0)),
+      ("p0_08", (257'i64, 1536'i64, 0'i64, 0.0)),
+      ("p0_08", (257'i64, 1536'i64, 0'i64, 0.0)),
+      ("p0_09", (17'i64, 37'i64, 0'i64, 0.0)),
+      ("p0_10", (64'i64, 64'i64, 0'i64, 0.0)),
+      ("p0_10", (64'i64, 64'i64, 0'i64, 0.0)),
+      ("p0_10", (64'i64, 64'i64, 0'i64, 0.0)),
+      ("p0_11", (128'i64, 1'i64, 0'i64, 0.0)),
+      ("p0_12", (3'i64, 5'i64, 0'i64, 0.0)),
+      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)),
+      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)),
+      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)),
+      ("p0_13", (1'i64, 1'i64, 0'i64, 0.0)),
+      # The first reference PGX header gives 49 by 49, correcting the table's 49 by 149.
+      ("p0_14", (49'i64, 49'i64, 0'i64, 0.0)),
+      ("p0_14", (49'i64, 49'i64, 0'i64, 0.0)),
+      ("p0_14", (49'i64, 49'i64, 0'i64, 0.0)),
+      ("p0_15", (256'i64, 256'i64, 0'i64, 0.0)),
+      ("p0_16", (128'i64, 128'i64, 0'i64, 0.0)),
+      # T.803 Table C.7
+      ("p1_01", (61'i64, 99'i64, 0'i64, 0.0)),
+      ("p1_02", (640'i64, 480'i64, 5'i64, 0.765)),
+      ("p1_02", (640'i64, 480'i64, 4'i64, 0.616)),
+      ("p1_02", (640'i64, 480'i64, 6'i64, 1.051)),
+      ("p1_03", (1024'i64, 1024'i64, 2'i64, 0.300)),
+      ("p1_03", (1024'i64, 1024'i64, 2'i64, 0.210)),
+      ("p1_03", (512'i64, 512'i64, 1'i64, 0.200)),
+      ("p1_03", (512'i64, 512'i64, 0'i64, 0.0)),
+      ("p1_04", (1024'i64, 1024'i64, 624'i64, 3080.0)),
+      ("p1_05", (512'i64, 512'i64, 40'i64, 8.458)),
+      ("p1_05", (512'i64, 512'i64, 40'i64, 9.716)),
+      ("p1_05", (512'i64, 512'i64, 40'i64, 10.154)),
+      ("p1_06", (12'i64, 12'i64, 2'i64, 0.600)),
+      ("p1_06", (12'i64, 12'i64, 2'i64, 0.600)),
+      ("p1_06", (12'i64, 12'i64, 2'i64, 0.600)),
+      ("p1_07", (2'i64, 12'i64, 0'i64, 0.0)),
+      ("p1_07", (8'i64, 12'i64, 0'i64, 0.0)),
     ]
     var byStream: array[StreamNames.len, seq[Limits]]
     for (name, limit) in components:
@@ -219,31 +220,6 @@ proc run(
     child.close()
   result.output = child.outputStream.readAll().strip()
   result.code = child.waitForExit()
-
-proc git(dir: string, args: varargs[string]) =
-  let (output, code) = run("git", dir, args)
-  if code != 0:
-    raise newException(IOError, "git " & args[0] & " failed: " & output)
-
-proc prepareCorpus(dir: string) =
-  if not (dirExists(dir / InputDir) and dirExists(dir / BaselineDir)):
-    if not dirExists(dir.parentDir):
-      raise newException(IOError, "corpus parent folder is missing: " & dir.parentDir)
-    createDir(dir)
-    git(dir, "init")
-    git(dir, "config", "remote.origin.url", CorpusUrl)
-    git(
-      dir,
-      "sparse-checkout",
-      "set",
-      InputDir.replace('\\', '/'),
-      BaselineDir.replace('\\', '/'),
-    )
-    git(
-      dir, "fetch", "--depth=1", "--filter=blob:none", "--no-tags", "origin",
-      CorpusCommit,
-    )
-    git(dir, "checkout", "--detach", CorpusCommit)
 
 proc referencePath(dir, name: string, component, reduce: int): string =
   let stem = dir / BaselineDir / ("c1" & name)
