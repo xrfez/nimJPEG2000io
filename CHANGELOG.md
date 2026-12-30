@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- JPM and JP3D refusals now report `j2fJpm` and `j2fJp3d`. Add the new names or an
+  `else` branch to exhaustive cases over `J2kFeature`.
+
 - CMYK (EnumCS 12) and CIELab (EnumCS 14) now report `j2cCmyk` and `j2cLab`.
   Update checks for `j2cUnknown` with either code. Add the new names or an `else`
   branch to exhaustive cases over `J2kColourKind`.

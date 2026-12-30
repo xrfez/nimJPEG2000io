@@ -30,6 +30,8 @@ const
   MarkerSod* = 0xFF93'u16 ## SOD, start of data.
   MarkerEoc* = 0xFFD9'u16 ## EOC, end of codestream.
 
+  MarkerNsi = 0xFF54'u16 # NSI, additional image and tile size for JP3D (T.809).
+
   # The marker segments of Part 2 and what each one is for (T.801 Table A.2).
   Part2Markers = [
     (code: 0xFF5A'u16, name: "QPD", feature: j2fPart2AnnexA),
@@ -52,15 +54,18 @@ const
   }
 
   MarkersUnsupportedFeatures* =
-    {j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified} + Part2MarkerFeatures
+    {j2fHighThroughput, j2fPart2AnnexA, j2fUnspecified, j2fJp3d} + Part2MarkerFeatures
     ## What a main header can name and `readMainHeader` refuses. `j2fPart2AnnexA` stands for
     ## Part 2 as Rsiz signals it and for its quantisation markers, `j2fUnspecified` for a
-    ## capability of a part unknown here. A marker of Part 2 is refused whatever Rsiz says.
+    ## capability of a part unknown here. Part 2 markers and the JP3D signals are
+    ## refused whatever Rsiz says.
 
   # T.800 Table A.10, note 1.
   RsizPart2 = 0x8000'u16
   RsizCap = 0x4000'u16
-  PcapPart15 = 1'u32 shl (32 - 15) # T.800 Table A.11ter counts from the top bit.
+  # T.800 Table A.11ter counts from the top bit.
+  PcapPart10 = 1'u32 shl (32 - 10)
+  PcapPart15 = 1'u32 shl (32 - 15)
   SizFixedBytes = 38 # T.800 equation A-1.
 
 type
@@ -271,8 +276,10 @@ proc readCap(
         result = j2BadHeader
       else:
         header.pcap = pcap
-        # Without the bit in Rsiz the file asks for a best effort (A.5.2).
-        if (pcap and not PcapPart15) != 0 and (header.rsiz and RsizCap) != 0:
+        if (pcap and PcapPart10) != 0:
+          header.refuse(j2fJp3d, MarkerCap)
+        elif (pcap and not PcapPart15) != 0 and (header.rsiz and RsizCap) != 0:
+          # Without the bit in Rsiz the file asks for a best effort (T.800 A.5.2).
           header.refuse(j2fUnspecified, MarkerCap)
         if (pcap and PcapPart15) != 0:
           header.extensions.incl extHt
@@ -303,6 +310,8 @@ proc collect(
       result = readQcd(data, segment.content, header.extensions, budget, styles)
   of MarkerCap:
     result = readCap(data, segment.content, styles, header)
+  of MarkerNsi:
+    header.refuse(j2fJp3d, segment.marker)
   of MarkerCoc:
     result =
       readCoc(data, segment.content, components, header.extensions, budget, styles)

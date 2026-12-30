@@ -12,6 +12,8 @@
 ## `reusedRecords` was seen to fail without the refusal of styles that hold a charge.
 ## `componentSettings`, `manySettings` and `mixedPictures` were seen to fail with COC and QCC
 ## refused, and without `finish`.
+## The JP3D check fails with the CAP or NSI refusal taken out, or with JP3D removed from
+## the exported set of refusals.
 
 import std/[algorithm, assertions, sequtils]
 import nimJPEG2000io/[budget, coding, grid, markers, source, types]
@@ -421,6 +423,28 @@ block highThroughput:
   let both = Soc & rsiz(0x4000) & capabilities(Part15 or 1, 2) & Cod & Qcd & Sot
   let r = refused(both, j2fUnspecified, 0xFF50, "Part 15 with another part")
   doAssert r.header.extensions == {extHt}
+
+block threeDimensions:
+  const Part10 = 0x0040_0000'u32
+  let cap = capabilities(Part10, 1)
+  let nsi = segment(
+    0xFF54,
+    u16(3) & u16(0) & u16(2) & u16(0) & u16(0) & u16(0) & u16(2) & u16(0) & u16(0) &
+      @[1'u8],
+  )
+  let tail = Cod & Qcd & Sot
+  for value in [0, 0x4000]:
+    discard refused(Soc & rsiz(value) & cap & tail, j2fJp3d, 0xFF50, "Part 10 CAP")
+  discard refused(Soc & Siz & nsi & tail, j2fJp3d, 0xFF54, "NSI")
+  discard refused(Soc & Siz & cap & nsi & tail, j2fJp3d, 0xFF50, "CAP before NSI")
+  for (marker, code) in [(cap, 0xFF50), (nsi, 0xFF54)]:
+    discard refused(
+      Soc & Siz & Dco & marker & tail, j2fPart2AnnexB, 0xFF70, "DCO before " & $code
+    )
+    discard refused(
+      Soc & rsiz(0x8000) & marker & tail, j2fPart2AnnexA, 0xFF51, "SIZ before " & $code
+    )
+  expect(Soc & Siz & nsi[0 ..< nsi.high], j2CutData, 0xFF54, "cut NSI")
 
 block capabilityFaults:
   let ht = capabilities(0x0002_0000, 1)

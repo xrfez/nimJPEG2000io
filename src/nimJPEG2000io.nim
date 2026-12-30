@@ -26,6 +26,7 @@ const
   MotionBrand = 0x6D6A_7032'u32 # 'mjp2'
   SimpleMotionBrand = 0x6D6A_3273'u32 # 'mj2s'
   HighThroughputBrand = 0x6A70_6820'u32 # 'jph '
+  JpmBrand = 0x6A70_6D20'u32 # 'jpm '
 
 type
   J2kImage* = object
@@ -98,6 +99,8 @@ func brandFeature(wrapper: Wrapper): J2kFeature =
     case wrapper.brand
     of MotionBrand, SimpleMotionBrand:
       result = j2fMotionJpeg2000
+    of JpmBrand:
+      result = j2fJpm
     of HighThroughputBrand:
       result = j2fHighThroughput
     else:

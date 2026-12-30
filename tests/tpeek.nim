@@ -15,6 +15,7 @@
 ## The levels of a refused header: seen to fail with `coding.finish` clearing the header whole.
 ## Density checks fail without the resolution read in `readWrapper`, without the bounds on
 ## the pair, or without recording the work limit from the resolution read.
+## The JPM refusal gives an unspecified feature without the JPM brand dispatch.
 
 import std/[assertions, importutils, os, strutils, tempfiles]
 import nimJPEG2000io
@@ -239,6 +240,57 @@ proc brands() =
     doAssert outputSize(info) == 0, "without the channels no size can be said"
     # Cut behind the brand, it is cut, not refused.
     file(brand = brand)[0 .. 25].expect(j2CutData)
+
+proc namedRefusals() =
+  let folder = createTempDir("refusal-", "")
+  defer:
+    removeDir(folder)
+  let
+    path = folder / "picture.jp2"
+    jpm = file(brand = "jpm ")
+    ftyp = box("ftyp", "jpm " & be(0, 4) & "jpm ")
+    start = siz(1, 9, @[Grey8])
+    cap = "\xFF\x50\x00\x08" & be(0x0040_0000, 4) & be(0, 2)
+    nsi =
+      "\xFF\x54\x00\x15" & be(3, 2) & be(2, 4) & be(0, 4) & be(2, 4) & be(0, 4) & "\1"
+  for (compatible, wrapper) in [("jp2 ", j2wJp2), ("jpx ", j2wJpx)]:
+    let data = jpm.replace(ftyp, box("ftyp", "jpm " & be(0, 4) & "jpm " & compatible))
+    doAssert data.expect(j2Ok).info.wrapper == wrapper
+  discard jpm[0 .. 25].expect(j2CutData)
+  var
+    image: J2kImage
+    decoder: J2kDecoder
+    pixels: seq[byte]
+  for (data, marker, feature, name) in [
+    (jpm, 0, j2fJpm, "the JPM document format (Part 6)"),
+    (
+      (start & cap).stream,
+      0xFF50,
+      j2fJp3d,
+      "JPEG 2000 in three dimensions (JP3D, Part 10)",
+    ),
+    (
+      file(codestream = (start & nsi).stream),
+      0xFF54,
+      j2fJp3d,
+      "JPEG 2000 in three dimensions (JP3D, Part 10)",
+    ),
+  ]:
+    let peek = data.peek
+    doAssert peek.status == j2UnsupportedFeature, name & ": " & $peek.status
+    doAssert peek.feature == feature, name & ": wrong feature"
+    doAssert uint16(marker) == peek.marker, name & ": wrong marker"
+    doAssert peek.describe == "This decoder does not support " & name & ".",
+      peek.describe
+    template bytes(): untyped =
+      data.toOpenArrayByte(0, data.high)
+
+    doAssert decoder.decodeJ2k(bytes, pixels) == peek
+    doAssert decodeJ2k(bytes, pixels) == peek
+    doAssert decodeJ2k(bytes, image) == peek
+    writeFile(path, data)
+    doAssert peekJ2kFile(path) == peek
+    doAssert readJ2kFile(path, image) == peek
 
 proc jpxFiles() =
   let plain = file(brand = "jpx ")
@@ -563,6 +615,7 @@ proc main*() =
   paletteColumns()
   channelLists()
   brands()
+  namedRefusals()
   jpxFiles()
   densities()
   densityBounds()

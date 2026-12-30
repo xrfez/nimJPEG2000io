@@ -5,7 +5,7 @@
 | It does not | Do this instead |
 |---|---|
 | write JPEG 2000 | Use another program, such as OpenJPEG's `opj_compress`. |
-| decode Part 2 coding extensions, Motion JPEG 2000, High-throughput JPEG 2000 or [JPX outside the supported subset](../README.md#what-is-refused) | Use a decoder that supports the file's features. |
+| decode Part 2 coding extensions, Motion JPEG 2000, JPM, JP3D, High-throughput JPEG 2000 or [JPX outside the supported subset](../README.md#what-is-refused) | Use a decoder that supports the file's features. |
 | show CMYK, Lab or an unsupported colour or opacity layout as RGB or RGBA (`j2fDisplayChannels`), or apply an ICC profile | Ask for `j2pStored`. Check `info.colourSpaces` for `j2cCmyk`, `j2cLab` or an ICC profile, and convert the samples with colour management when needed. |
 | blend a picture with opacity over a background | The opacity is a channel of its own: [blend it yourself](guide/decode.md#opacity). |
 | decode directly from a stream | Read the stream into memory and pass the bytes to `decodeJ2k`. For a regular file, use `readJ2kFile` to decode or `peekJ2kFile` to inspect its headers. |
@@ -16,6 +16,10 @@
 A refusal has the status `j2UnsupportedFeature`, and `describe` names the feature where it is known. All names
 are those of [`J2kFeature`](api.md); `j2fUnspecified` stands for a feature without one, such as an unknown file
 brand. `peekJ2k` tells it before you allocate anything.
+
+A JPM brand reports `j2fJpm`. JP2 compatibility or a supported JPX first picture lets
+the file open. A codestream signals `j2fJp3d` through the Part 10 CAP bit or an NSI
+marker in the main header. An earlier header refusal keeps its feature name.
 
 A damaged file is not always noticed. JPEG 2000 has no checksum, so a changed byte often gives wrong pixels
 with the status `j2Ok`. If you must know that the bytes are whole, check a hash of your own.
