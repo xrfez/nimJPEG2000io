@@ -40,12 +40,13 @@ const
     ## In a target's folder: each seed's path, before it runs.
   DoneMark = "all seeds done" ## The driver's last line, after the last seed.
   CallsZeros = 24
-    ## Zero bytes before each seed of fcalls but `rgb-pixels`, which already holds its options.
+    ## Zero bytes before each seed of fcalls but those whose name ends in `rgb-pixels`, which
+    ## already hold their options.
   Driver = """
 ## Does for one target what libFuzzer does: calls its initialize, then gives it each file.
-## The first argument is the count of zero bytes to put before each file but one named rgb-pixels,
-## which already holds them. The second is the progress file: the path of each file goes there,
-## flushed, before the file runs, and `$2` after the last.
+## The first argument is the count of zero bytes to put before each file but those whose name ends
+## in rgb-pixels, which already hold them. The second is the progress file: the path of each file
+## goes there, flushed, before the file runs, and `$2` after the last.
 import std/[strutils, syncio]
 import $1
 
