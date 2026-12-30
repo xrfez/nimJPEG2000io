@@ -32,7 +32,7 @@ let picture = readJ2kFile("photo.jp2", image, J2kOptions(pixels: j2pRgb8))
 if not picture.ok:
   echo picture.describe
 if picture.written > 0:
-  echo picture.info # JP2, 61 x 43 pixels, 3 channels of 8 bits, sRGB
+  echo image.width, " x ", image.height, ", ", image.pixels.len, " bytes" # 61 x 43, 7869 bytes
 ```
 
 Build with `-d:release` for speed with Nim's runtime checks enabled. On a processor with AVX2

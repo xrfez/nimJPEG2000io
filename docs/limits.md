@@ -198,8 +198,10 @@ A file of a few hundred bytes can claim billions of pixels. What it can cost you
   through 32 bits, or eight through 38 bits.
 - **The memory of the operation.** `maxBytes` counts workspace, including the lists in `info` and the
   stored-pixel buffer used for display conversion. Both file calls also count the file size before
-  reading it, and both `J2kImage` decodes count the requested output bytes. Caller-supplied byte
-  buffers and the memory a kept `J2kDecoder` holds between calls are outside the operation's budget.
+  reading it. They and `decodeJ2k` into a `J2kImage` count the requested output bytes. `peekJ2k` does not:
+  such a decode counts `outputSize` bytes more. Outside the operation's budget are caller-supplied byte
+  buffers, the storage that a `J2kImage` keeps from a larger picture and the memory that a kept
+  `J2kDecoder` holds between calls.
   See [`J2kOptions.maxBytes`](api.md).
 - **Time.** Set a deadline with `stop`, for a peek as well as for a decode. It is asked again and again while
   the tiles of a picture are checked and while it is decoded;

@@ -28,7 +28,11 @@ const
   HighThroughputBrand = 0x6A70_6820'u32 # 'jph '
 
 type
-  J2kImage* = object ## Owns tightly packed rows of pixels, from top to bottom.
+  J2kImage* = object
+    ## Owns tightly packed rows of pixels, from top to bottom.
+    ##
+    ## Used again, it keeps the storage of the largest picture it has held, also after a failure,
+    ## and no limit counts what is kept. Assign `J2kImage()` to give it back.
     width*, height*: int ## Dimensions in pixels.
     channels*: int
       ## Channels per pixel. RGB and RGBA use one byte per channel. For stored pixels, use
@@ -312,6 +316,8 @@ proc peekJ2k*(data: openArray[byte], options = J2kOptions()): J2kResult {.raises
   ## The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel
   ## buffer when the requested display format needs conversion. A refused display layout
   ## gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
+  ## A decode into a `J2kImage` counts `outputSize` bytes more than this call, so it can end in
+  ## `j2LimitReached` after `j2Ok` here.
   var made: Prepared
   result = J2kResult()
   made.prepare(data, options, result)
@@ -437,6 +443,8 @@ proc decodeImage(
       if image.pixels.capacity >= bytes:
         image.pixels.setLenUninit(bytes)
       else:
+        # The old pixels go first, so that old and new are never held together.
+        image.pixels = @[]
         image.pixels = newSeqUninit[byte](bytes)
       made.decodePrepared(work, data, image.pixels, options, result)
   if result.written > 0 or result.ok:
@@ -453,7 +461,8 @@ proc decodeJ2k*(
   ## Decodes bytes in memory into `image`, keeping any partial picture the status describes.
   ## A successful empty region keeps its output layout. A failure with `written` zero clears
   ## the image. Pixel storage is reused when it fits and does not overlap `data`.
-  ## `maxBytes` counts the decode workspace and the requested output bytes.
+  ## `maxBytes` counts the decode workspace and the requested output, `outputSize` bytes more
+  ## than `peekJ2k` counts.
   result = decodeImage(data, image, options, 0)
 
 proc openRegular(path: string, file: var File, size: var int64): bool =
@@ -534,12 +543,15 @@ proc readJ2kFile*(
 proc peekJ2kFile*(path: string, options = J2kOptions()): J2kResult {.raises: [].} =
   ## Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if
   ## the file cannot be read or its size changes while reading.
-  ## `maxBytes` counts the file size checked before reading and the workspace counted by `peekJ2k`.
+  ## `maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the
+  ## workspace that the headers show and the output bytes.
   var data: string
   result.status = loadFile(path, options, data)
   if result.ok:
     var made: Prepared
-    made.prepare(data.toOpenArrayByte(0, data.high), options, result, data.len)
+    made.prepare(
+      data.toOpenArrayByte(0, data.high), options, result, data.len, ownsOutput = true
+    )
 
 func standIn(info: J2kInfo, canvas: var Canvas): J2kStatus =
   ## Makes the simplest picture of the size and pixel spacing in `info`: one component in one tile.

@@ -10,14 +10,16 @@ let picture = readJ2kFile("photo.jp2", image, J2kOptions(pixels: j2pRgb8))
 if not picture.ok:
   echo picture.describe
 if picture.written > 0:
-  echo picture.info # JP2, 61 x 43 pixels, 3 channels of 8 bits, sRGB
+  echo image.width, " x ", image.height, ", ", image.pixels.len, " bytes" # 61 x 43, 7869 bytes
 ```
 
 `image.width` and `image.height` describe the requested output. `image.pixels` keeps any partial
 picture. A failure with `written` zero clears the image. A successful empty region keeps its
 layout with zero pixel bytes. Reuse the same `image` when loading more pictures to reuse its storage.
+It keeps the storage of the largest one until you assign `J2kImage()`.
 Use `decodeJ2k(data, image, options)` when you already have the bytes, or `peekJ2kFile(path, options)`
-when you only need the headers. These calls return a status and raise no exceptions.
+when you only need the headers. `echo picture.info` tells in one line what was read:
+`JP2, 61 x 43 pixels, RGB of 8 bits, sRGB`. These calls return a status and raise no exceptions.
 
 Request `j2pRgb8` for three bytes per pixel in red, green, blue order, or `j2pRgba8` for a
 fourth byte of straight opacity. The rows are tightly packed, from top to bottom.

@@ -2,11 +2,16 @@
 ## input, reuse, limits and cancellation. The first build failed before the new calls existed.
 ## Seen to fail with the file or output charge, reuse or overlap check, partial or empty output,
 ## failure resets, regular-file checks, size preflight, or exact-read checks removed in turn.
+## `peekBudget` was seen to fail with the output left out of a file peek's count,
+## `storageGoesFirst` with the old pixels kept until the new are made, and the summaries with
+## the converted colours told as the file's, without "from", and with "1 bits".
 
 import std/[algorithm, assertions, os, strutils, tempfiles]
 when defined(posix):
   import std/posix
 import nimJPEG2000io
+from decoding import be, box
+from peeking import Signature, least, leastMemory
 import nimJPEG2000io as fileInternals {.all.}
 
 const Fixtures = currentSourcePath().parentDir / "fixtures"
@@ -28,14 +33,15 @@ proc checkImage(image: J2kImage, r: J2kResult, pixels: seq[byte], name: string) 
   else:
     doAssert image == J2kImage(), name & ": stale image"
 
-proc fixtures(image: var J2kImage) =
-  var paths: seq[string]
+proc pictures(): seq[string] =
   for path in walkFiles(Fixtures / "*"):
     if splitFile(path).ext in [".jp2", ".j2k", ".jpf"]:
-      paths.add path
-  paths.sort()
-  doAssert paths.len > 0
-  for path in paths:
+      result.add path
+  result.sort()
+  doAssert result.len > 0
+
+proc fixtures(image: var J2kImage) =
+  for path in pictures():
     let data = readFile(path)
     for mode in [j2pStored, j2pRgb8, j2pRgba8]:
       let
@@ -81,6 +87,20 @@ proc reuse(image: var J2kImage) =
   let absent = decodeJ2k([], image)
   doAssert absent == peekJ2k([]) and image == J2kImage(),
     "empty bytes left the previous image"
+
+proc storageGoesFirst() =
+  # The allocator gives a block that was just freed to the next request of its size. The old
+  # pixels are one byte too short, in a block that is as large as that of the new ones.
+  let
+    data = readFile(Fixtures / "rgb53.jp2")
+    options = J2kOptions(pixels: j2pRgb8, region: J2kRect(width: 5, height: 4))
+  var image = J2kImage(pixels: newSeq[byte](59))
+  doAssert image.pixels.capacity == 59
+  let storage = cast[uint](addr image.pixels[0])
+  let r = decodeJ2k(data.toOpenArrayByte(0, data.high), image, options)
+  doAssert r.ok and r.written == 60
+  doAssert cast[uint](addr image.pixels[0]) == storage,
+    "the old pixels were held while the new were made"
 
 proc aliasedInput() =
   let data = readFile(Fixtures / "rgb53tiles.jp2")
@@ -134,14 +154,54 @@ proc limits(image: var J2kImage) =
         last = options.maxBytes
       else:
         first = options.maxBytes + 1
-    options.maxBytes = first + data.len
+    options.maxBytes = first + dst.len + data.len
     doAssert peekJ2kFile(path, options).ok, "exact file peek budget"
     dec options.maxBytes
     doAssert peekJ2kFile(path, options).status == j2LimitReached,
-      "peek did not charge file bytes"
+      "file peek did not charge the file and the output"
   doAssert peekJ2kFile(path, J2kOptions(maxBytes: data.len)).status == j2LimitReached,
     "a zero remaining budget became the default"
   doAssert peekJ2kFile(path, J2kOptions(maxBytes: -1)).status == j2InvalidRequest
+
+proc packetBytes(data: string): int64 =
+  ## What a decode needs beyond its peek: the lists that grow with the packets, which no
+  ## header shows.
+  const Most = 1 shl 16 # A decode that has enough is slow, so none is tried with more.
+  let peek = data.leastMemory
+  var dst = newSeq[byte](outputSize(peekJ2k(data.toOpenArrayByte(0, data.high)).info))
+  result =
+    least(
+      proc(memory: int64): bool =
+        memory >= peek + Most or (
+          memory >= peek and
+          decodeJ2k(
+            data.toOpenArrayByte(0, data.high), dst, J2kOptions(maxBytes: memory)
+          ).status != j2LimitReached
+        )
+    ) - peek
+  doAssert result < Most, "a fixture has longer lists: raise Most"
+
+proc peekBudget(path: string, image: var J2kImage) =
+  ## The least `maxBytes` of a file peek beside that of the decode of the same file.
+  let packets = packetBytes(readFile(path))
+  for mode in J2kPixels:
+    var options = J2kOptions(pixels: mode)
+    let
+      name = path.extractFilename & " " & $mode
+      peek = least(
+        proc(memory: int64): bool =
+          options.maxBytes = memory
+          peekJ2kFile(path, options).status != j2LimitReached
+      )
+    options.maxBytes = peek
+    # A picture that is refused has no packets read.
+    if peekJ2kFile(path, options).status != j2UnsupportedFeature:
+      options.maxBytes += packets
+    doAssert readJ2kFile(path, image, options).status != j2LimitReached,
+      name & ": a file peek counts less than the headers show"
+    dec options.maxBytes
+    doAssert readJ2kFile(path, image, options).status == j2LimitReached,
+      name & ": a file peek counts more than the headers show"
 
 proc fileErrors(folder: string, image: var J2kImage) =
   let
@@ -274,6 +334,8 @@ proc summaries() =
     "JP2, 61 x 43 pixels, 3 channels of 8 bits, sRGB"
   doAssert $peekJ2kFile(Fixtures / "grey53s10.j2k").info ==
     "Codestream, 31 x 23 pixels, 1 channel of 10 bits, unknown colour space"
+  doAssert $peekJ2kFile(Fixtures / "grey53u1.j2k").info ==
+    "Codestream, 31 x 22 pixels, 1 channel of 1 bit, unknown colour space"
   doAssert ($peekJ2kFile(Fixtures / "jpx53colour.jpf").info).startsWith("JPX, ")
   let path = Fixtures / "rgb53.jp2"
   let refused = peekJ2kFile(path, J2kOptions(maxWidth: 1))
@@ -294,6 +356,42 @@ proc summaries() =
   info.outputChannels[0].depth = 12
   doAssert $info == "JP2, 61 x 43 pixels, 3 channels of mixed depths, ICC profile"
 
+proc displaySummaries() =
+  let
+    data = readFile(Fixtures / "rgb53.jp2")
+    colr = data.find("colr")
+  # The last byte is the number of the colour space: 16 is sRGB, 18 is sYCC.
+  doAssert colr >= 0 and data[colr + 4 .. colr + 10] == "\1\0\0\0\0\0\x10"
+  var sycc = data
+  sycc[colr + 10] = '\x12'
+  let profile =
+    Signature & box("ftyp", "jp2 \0\0\0\0jp2 ") &
+    box(
+      "jp2h",
+      box("ihdr", be(43, 4) & be(61, 4) & "\0\3\7\7\0\0") &
+        box("colr", "\2\0\0" & repeat('\0', 16) & "RGB "),
+    ) & box("jp2c", readFile(Fixtures / "rgb53raw.j2k"))
+  for (bytes, mode, line) in [
+    (data, j2pRgb8, "JP2, 61 x 43 pixels, RGB of 8 bits, sRGB"),
+    (data, j2pRgba8, "JP2, 61 x 43 pixels, RGBA of 8 bits, sRGB"),
+    (sycc, j2pStored, "JP2, 61 x 43 pixels, 3 channels of 8 bits, sYCC"),
+    (sycc, j2pRgb8, "JP2, 61 x 43 pixels, RGB of 8 bits, from sYCC"),
+    (sycc, j2pRgba8, "JP2, 61 x 43 pixels, RGBA of 8 bits, from sYCC"),
+    (profile, j2pRgb8, "JP2, 61 x 43 pixels, RGB of 8 bits, ICC profile"),
+    (
+      readFile(Fixtures / "grey53.jp2"),
+      j2pRgb8,
+      "JP2, 61 x 43 pixels, RGB of 8 bits, from greyscale",
+    ),
+    (
+      readFile(Fixtures / "rgb53raw.j2k"),
+      j2pRgb8,
+      "Codestream, 61 x 43 pixels, RGB of 8 bits, unknown colour space",
+    ),
+  ]:
+    let peek = peekJ2k(bytes.toOpenArrayByte(0, bytes.high), J2kOptions(pixels: mode))
+    doAssert peek.ok and $peek.info == line, $peek.info & " instead of " & line
+
 proc main*() =
   let folder = createTempDir("file-", "")
   defer:
@@ -301,12 +399,17 @@ proc main*() =
   var image: J2kImage
   fixtures(image)
   reuse(image)
+  when not defined(useMalloc): # AddressSanitizer holds back what was freed.
+    storageGoesFirst()
   aliasedInput()
   limits(image)
+  for path in pictures():
+    peekBudget(path, image)
   changedFile(folder)
   fileErrors(folder, image)
   stop(image)
   summaries()
+  displaySummaries()
 
 when isMainModule:
   main()

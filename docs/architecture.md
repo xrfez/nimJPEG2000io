@@ -129,7 +129,7 @@ with the same `layout.nim`, and compares the reduction with the levels itself. I
 ## Layers and import rules
 The library uses the standard library only. The entry module `src/nimJPEG2000io.nim` reads files
 and passes their bytes to the same stages used for in-memory input. The shared budget counts file
-bytes before parsing and `J2kImage` output bytes before checking tile memory.
+bytes before parsing, and the output bytes of a `J2kImage` or a file peek before checking tile memory.
 Modules under `src/nimJPEG2000io/` work on bytes in memory. Imports are acyclic, with `types.nim`
 at the bottom.
 

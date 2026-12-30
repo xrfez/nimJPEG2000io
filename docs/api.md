@@ -17,6 +17,8 @@ J2kImage = object
 
 Owns tightly packed rows of pixels, from top to bottom.
 
+Used again, it keeps the storage of the largest picture it has held, also after a failure, and no limit counts what is kept. Assign `J2kImage()` to give it back.
+
 ### `J2kDecoder`
 
 ```nim fragment
@@ -37,7 +39,7 @@ Reads the headers in `data` and tells what the picture is and what `options` ask
 
 The status is what `decodeJ2k` would end with as far as the headers show it: `j2Ok`, or the first thing that is in the way, as a feature that is not decoded yet, named in `feature`, or a limit of `options`. `info` is filled in either case, as far as the headers could be read. `j2Stopped` says that `options.stop` returned true, before all tiles were checked. `j2CutData` and `j2BadHeader` can also mean that only some tiles or a later part of the file are missing or damaged. They are told when nothing else is in the way, and a tile with settings that cannot be right before anything missing or damaged, wherever it stands.
 
-The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel buffer when the requested display format needs conversion. A refused display layout gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels.
+The lists in `info` are copies, and count towards `maxBytes`. So does the stored pixel buffer when the requested display format needs conversion. A refused display layout gives `j2fDisplayChannels` after any limit or header problem and describes the stored pixels. A decode into a `J2kImage` counts `outputSize` bytes more than this call, so it can end in `j2LimitReached` after `j2Ok` here.
 
 Raises nothing.
 
@@ -78,7 +80,7 @@ proc decodeJ2k(data: openArray[byte]; image: var J2kImage;
                options = J2kOptions()): J2kResult
 ```
 
-Decodes bytes in memory into `image`, keeping any partial picture the status describes. A successful empty region keeps its output layout. A failure with `written` zero clears the image. Pixel storage is reused when it fits and does not overlap `data`. `maxBytes` counts the decode workspace and the requested output bytes.
+Decodes bytes in memory into `image`, keeping any partial picture the status describes. A successful empty region keeps its output layout. A failure with `written` zero clears the image. Pixel storage is reused when it fits and does not overlap `data`. `maxBytes` counts the decode workspace and the requested output, `outputSize` bytes more than `peekJ2k` counts.
 
 Raises nothing.
 
@@ -98,7 +100,7 @@ Raises nothing.
 proc peekJ2kFile(path: string; options = J2kOptions()): J2kResult
 ```
 
-Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if the file cannot be read or its size changes while reading. `maxBytes` counts the file size checked before reading and the workspace counted by `peekJ2k`.
+Reads a regular file and reports its headers as `peekJ2k` does. Returns `j2IoFailed` if the file cannot be read or its size changes while reading. `maxBytes` counts what `readJ2kFile` counts: the file size checked before reading, the workspace that the headers show and the output bytes.
 
 Raises nothing.
 
@@ -271,8 +273,9 @@ J2kOptions = object
   maxSamples*: int64 ## Maximum samples across all channels, in both the stored and requested layouts.
                      ## The larger count applies. Zero means DefaultMaxSamples.
                      ## A negative value is an invalid request. Judged as maxWidth is.
-  maxBytes*: int64 ## Maximum live workspace bytes, plus the file size for the file calls and the requested
-                   ## output bytes for decodes into a `J2kImage`. Zero means DefaultMaxBytes.
+  maxBytes*: int64 ## Maximum live workspace bytes, plus the file size and the requested output bytes for the
+                   ## file calls. Zero means DefaultMaxBytes. A decode of bytes in memory into a `J2kImage`
+                   ## counts the output too, `outputSize` bytes more than `peekJ2k` with the same options.
                    ## A negative value is an invalid request. A large picture takes 16 to 19 bytes for each
                    ## output sample today (8 without a wavelet level), and up to 28 with the smallest
                    ## code-blocks. At 19 the default ends at 56 million samples, before DefaultMaxSamples.
@@ -465,7 +468,8 @@ J2kResult = object
   status*: J2kStatus ## A peek reports the same header-derived status as a decode, including feature refusals
                      ## and the memory that the headers let one count. What only the packets tell is in no
                      ## peek: damage inside them, the work they take, and the memory for the lists of their
-                     ## pieces and for a block whose bytes come in several. So a decode can still end in
+                     ## pieces and for a block whose bytes come in several. Nor does `peekJ2k` count the pixels
+                     ## of a `J2kImage`, as `peekJ2kFile` does. So a decode can still end in
                      ## j2LimitReached, j2BadPacket, j2CutData or j2DamagedData after a peek with j2Ok.
   info*: J2kInfo             ## Filled as far as the headers were read, including on refusal.
   written*: int ## Bytes of `dst` that the call set: 0, and `dst` is as it was, or the whole output
@@ -498,7 +502,7 @@ Reports the outcome and the image information obtained.
 func `$`(info: J2kInfo): string
 ```
 
-Summarizes the wrapper, dimensions, output channels and declared colour space on one line. Uses the source dimensions when the output rectangle is unavailable.
+Summarizes the wrapper, dimensions, output channels and declared colour space on one line. Pixels asked for as RGB or RGBA are named so, and "from" stands before a colour space that they were converted from. Uses the source dimensions when the output rectangle is unavailable.
 
 Raises nothing.
 
